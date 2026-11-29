@@ -5,6 +5,8 @@
   내 크롬 · 내 파일 · 내 그래픽카드로 일하고, 결과와 함께 어디를 보고 했는지 돌려줍니다.
 </p>
 
+<p align="center"><i>생각은 비싸도, 실행까지 비쌀 필요는 없다.</i></p>
+
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <img alt="Windows 10/11 x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D4">
