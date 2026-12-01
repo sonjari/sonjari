@@ -34,16 +34,18 @@ dependencies = [
 
 [[package]]
 name = "alture-jarvis-hud"
-version = "0.4.53"
+version = "0.4.61"
 dependencies = [
  "base64 0.22.1",
  "rfd",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "tempfile",
  "ureq",
  "windows 0.61.3",
  "windows-sys 0.61.2",

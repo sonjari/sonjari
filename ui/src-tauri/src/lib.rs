@@ -21,6 +21,7 @@ use std::os::windows::process::CommandExt;
 
 mod claude_agent;
 mod mac_setup;
+mod mover;
 mod mac_update;
 mod notify;
 mod package;
@@ -2251,6 +2252,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             backend_bootstrap,
+            mover::mover_click,
             app_package_status,
             startup_task,
             retry_backend,

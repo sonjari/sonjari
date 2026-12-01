@@ -21,6 +21,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .evidence import WRITE_EFFECTS
+
 # 모델 창에 실제로 들어가는 전사의 상한. **여기가 진짜 상한이다** —
 # `ollama_num_ctx` 를 아무리 올려도 이 값을 안 올리면 아무것도 안 바뀐다.
 # 한글·코드 실측 약 2자 = 1토큰이므로 180,000자 ≈ 90,000토큰이고, 이는
@@ -217,7 +219,7 @@ _TOOL_SCHEMA_CHARS_PER_TOKEN = 3.0
 #: 여기 없는 칸(말투·계약·코드 계약·중계·자사 데이터·사용자 프로필·사고 도구 목록)은 같은 모드의 판끼리 글자까지 같아야 한다.
 #: ★ 「사용자 맥락」(`user_context`)은 여기 넣지 않는다 — 사용자가 관리하는 **프로필**이라 판이 바뀌어도 같은 글이다.
 #:   처음엔 이름만 보고 옮겼더니 판마다 그 1천여 토큰을 다시 읽었다(새 판 첫 호출 4,556토큰 · 2.0초).
-_PER_JOB_SECTIONS = frozenset({"skill_note", "repo_card", "now"})
+_PER_JOB_SECTIONS = frozenset({"skill_note", "repo_card", "now", "handoff_reference"})
 
 _THINKING_STREAM_CHARS = 20_000
 
@@ -673,12 +675,30 @@ def _forced_self_check_call(
 
     이미 불렀으면 실패했더라도 다시 밀지 않는다 — 같은 실패가 반복될 뿐이다.
     커밋 쪽 `attempted` 규칙과 같다.
+
+    ★ 2026-11-27 **이 판이 이미 산출물을 써 냈으면 밀지 않는다.** 이 장치는 「아무것도 안 보고 몸 상태를 지어내는 판」을
+      막으려고 있다. 쿠팡 · 네이버 · 11번가 가격 비교 과제(6e330c37)는 라우터 오판(「장바구니 」의 「니 」)으로 이 표시를 달고
+      들어와, 엑셀을 다 쓰고 답하려던 18째 걸음에 점검이 밀려 들어갔고 답이 「모든 기관이 정상입니다」로 **통째로 바뀌었다.**
+      파일을 써 낸 판은 이미 다른 일을 한 판이다 — 거기에 점검을 끼우면 결과만 덮는다.
+      운영 기록 역검증: 라우터가 점검 판으로 본 판 중 점검 전에 파일을 쓴 판은 이 한 판뿐이고, 「점검 결과를 파일로」인 판은 0.
     """
     if not asked_for_self_check:
         return None
     if any(str(step.get("tool") or "") == _SELF_CHECK_TOOL for step in steps):
         return None
+    if any(_wrote_a_deliverable(step) for step in steps):
+        return None
     return _SELF_CHECK_TOOL, {}
+
+
+def _wrote_a_deliverable(step: dict[str, Any]) -> bool:
+    """이 걸음이 이 PC 에 무언가를 **써 냈는가**(증거 원장의 효과로 — 도구 이름 목록으로 가르지 않는다)."""
+    if step.get("ok") is not True and str(step.get("ok")) != "True":
+        return False
+    record = step.get("evidence_record")
+    if not isinstance(record, dict) or not record.get("ok", True):
+        return False
+    return str(record.get("effect") or "") in WRITE_EFFECTS
 
 
 _OPEN_ASK = re.compile(r"열어|열고|열기|띄워|들어가|접속|이동해|\bopen\b|go to|navigate", re.I)
@@ -701,6 +721,42 @@ def _forced_open_call(prompt: str, steps: list[dict[str, Any]]) -> tuple[str, di
     if not urls or not _OPEN_ASK.search(text) or _OPEN_REFUSED.search(text):
         return None
     return "browser_open", {"url": urls[0].rstrip(".,")}
+
+
+_PUBLISH_HOLD = re.compile(
+    r"직전까지|직전에서|올리지\s*(?:마|말)|게시하지\s*(?:마|말)|발행하지\s*(?:마|말)|공유하지\s*(?:마|말)|"
+    r"누르지\s*(?:마|말)|초안만|채우기만|채워만|don'?t\s+(?:post|publish|share)|draft\s+only",
+    re.I,
+)
+
+
+def _forced_publish_call(prompt: str, steps: list[dict[str, Any]]) -> tuple[str, dict[str, Any]] | None:
+    """레시피가 발행 단추 앞에서 멈췄는데(`awaiting_publish`) 발행을 안 부르고 답하려 하면 **대신 부른다** (2026-11-26).
+
+    ★ 안내문으로는 안 된다는 기록이 이미 있다 — 09-30 코드 벤치에서 「browser_click_confirmed 로 요청하라」는 글만
+      돌아오자 모델이 안 불러 승인 카드가 영영 안 떴다. 인자는 앞선 site_run 의 site · action 그대로라 지어낼 자리가 없고,
+      이 부름이 하는 일은 **승인 카드를 띄우는 것까지**다 — 누름은 사람이 사진을 보고 정한다.
+      요청이 「직전까지 · 올리지 마 · 초안만」이면 밀지 않는다. 그 뒤에 site_publish 를 한 번이라도 불렀으면(실패했어도) 밀지 않는다.
+    """
+    if _PUBLISH_HOLD.search(str(prompt or "")):
+        return None
+    for index in range(len(steps) - 1, -1, -1):
+        step = steps[index]
+        tool = str(step.get("tool") or "")
+        if tool == "site_publish":
+            return None
+        if tool != "site_run":
+            continue
+        evidence = step.get("evidence") or {}
+        if str(evidence.get("status") or "") != "awaiting_publish":
+            return None
+        arguments = step.get("arguments") or {}
+        site = str(arguments.get("site") or evidence.get("site") or "")
+        action = str(arguments.get("action") or evidence.get("action") or "")
+        if not site or not action:
+            return None
+        return "site_publish", {"site": site, "action": action}
+    return None
 
 
 # 예고만 하고 끝나는 답변. 라우터(runtime._general_route)와 이 루프가 같은 판정을 쓴다.

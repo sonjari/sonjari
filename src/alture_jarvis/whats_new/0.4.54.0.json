@@ -1,0 +1,69 @@
+{
+  "ko": {
+    "changes": "이번에 고친 것\n- 3D 생성 팩: 그림 한 장을 주면 색 입힌 3D 와 프린트용 모양을 같이 만듭니다. 바닥이 넓은데 살짝 떠 있는 피규어는 바닥을 조금 평평하게 잘라, 바닥 전체 밑에 서포트가 깔리지 않게 합니다. 썬 파일에 서포트가 얼마나 들어가는지도 알려 줍니다.\n- 3D 생성 팩: 치수만 말하면 모델 없이 몇 초 만에 부품을 만드는 도구가 생겼습니다(첫 레시피: 고양이 화장실 모래 털이판).\n- 입력칸 + 단추: 파일 첨부 단추 자리에 + 단추가 생겼습니다. 파일 첨부와, 켜 둔 팩의 일(3D 로 만들기 · 치수 부품 · 짧은 영상)을 여기서 고릅니다.\n- 3D 생성 팩(윈도우): 줄무늬 동물 사진용 모델을 같이 받습니다(약 11GB 더).\n- 켜자마자 본체가 꺼지던 일을 피했습니다(카메라 인식 부품을 켠 뒤 조금 있다 읽습니다).",
+    "tour": "이미 되는데 잘 모르시는 것\n- 3D 생성 팩 · 영상 생성 팩 — 기본으로 꺼져 있습니다. 설정 › 팩에서 켜야 보입니다.\n- 클로드 · 코덱스에서 Sonjari 쓰기 — 웹 조사 · 파일 일을 손자리에게 맡겨 클로드 사용 한도를 아낍니다(설정 › 연결).",
+    "slides": [
+      {
+        "title": "그림 한 장이 프린트할 피규어로",
+        "body": "캐릭터 그림을 주면 색 입힌 3D 와 프린트용 모양을 같이 만들고, 바닥과 서포트까지 프린트에 맞게 손봅니다.",
+        "try": "3D 생성 팩을 켜고 그림 한 장과 함께 「10cm 피규어로 뽑게 만들어 줘」라고 해 보세요",
+        "visual": {
+          "kind": "image",
+          "src": "whats_new/0.4.54.0/1_character.png",
+          "alt": "흰 고양이 캐릭터 그림 한 장이 색 입힌 3D 모델로, 다시 회색 프린트용 모양으로 바뀌는 세 단계."
+        }
+      },
+      {
+        "title": "치수만 말하면 부품",
+        "body": "모델 없이 숫자로 만들어 같은 치수는 늘 같은 파일이 나옵니다. 프린터 판보다 크면 맞게 나눠 줍니다.",
+        "try": "3D 생성 팩을 켜고 「고양이 화장실 모래 털이판, 가로 30 세로 25cm 로」라고 해 보세요",
+        "visual": {
+          "kind": "image",
+          "src": "whats_new/0.4.54.0/2_litter_mat.png",
+          "alt": "가로 30 · 세로 25 · 높이 4cm 모래 털이판이 프린터 판에 맞게 두 조각으로 나뉜 렌더. 왼쪽 조각은 윗판을 들어 올려 속이 보인다."
+        }
+      },
+      {
+        "title": "+ 단추로 바로 시작",
+        "body": "입력칸 왼쪽 + 단추에서 파일을 붙이거나, 켜 둔 팩의 일(3D · 치수 부품 · 영상)을 골라 바로 시작합니다.",
+        "try": "+ 단추를 눌러 보세요"
+      }
+    ]
+  },
+  "en": {
+    "changes": "Fixed in this update\n- English screens: pack descriptions, settings, Unity checks, the tool list and more were left in Korean. They are translated now — sorry for missing this.\n- 3D generation pack: give it one drawing and it makes both a colored 3D model and a shape to print. A figure with a wide bottom that floats slightly is cut flat at the bottom, so support is not laid under the whole base. It also reports how much support the sliced file uses.\n- 3D generation pack: a parts tool that builds a part from numbers in seconds, no model needed (first recipe: a cat litter mat).\n- A + button in the message box: it replaces the attach button. Attach files or start a job from a pack you turned on (make 3D, measured part, short video).\n- 3D generation pack (Windows): also downloads a model for striped animal photos (about 11 GB more).\n- Avoided the backend quitting right after start (the camera recognition component now loads a little later).",
+    "tour": "Already works, but easy to miss\n- 3D generation pack and video generation pack: off by default. Turn them on in Settings › Packs to see them.\n- Use Sonjari from Claude or Codex: hand web research and file work to Sonjari and save your Claude usage (Settings › Connections).",
+    "slides": [
+      {
+        "title": "We're sorry — parts of the English screen were still in Korean",
+        "body": "In English mode, some screens showed Korean text: pack descriptions, settings, Unity checks, tool lists and more. We should have checked this carefully before shipping, and we missed it. This update translates them. We also added a check that fails our tests if Korean is left on an English screen, and we will run it before every release from now on.",
+        "only_lang": "en"
+      },
+      {
+        "title": "One drawing becomes a figure you can print",
+        "body": "Give it a character drawing and it makes a colored 3D model and a shape to print, and prepares the base and support for printing.",
+        "try": "Turn on the 3D generation pack and send a drawing with \"make this a 10 cm figure I can print\"",
+        "visual": {
+          "kind": "image",
+          "src": "whats_new/0.4.54.0/1_character_en.png",
+          "alt": "A white cat character drawing turning into a colored 3D model, then into a gray shape for printing."
+        }
+      },
+      {
+        "title": "Say the size, get the part",
+        "body": "Parts are built from numbers, no model, so the same size always gives the same file. If it is bigger than the printer bed, it is split to fit.",
+        "try": "Turn on the 3D generation pack and ask for \"a cat litter mat, 30 by 25 cm\"",
+        "visual": {
+          "kind": "image",
+          "src": "whats_new/0.4.54.0/2_litter_mat_en.png",
+          "alt": "A 30 by 25 by 4 cm litter mat split into two pieces that fit the printer bed. The left piece has its top grate lifted to show the inside."
+        }
+      },
+      {
+        "title": "Start from the + button",
+        "body": "Use the + button left of the message box to attach a file or start a job from a pack you turned on (3D, measured part, video).",
+        "try": "Press the + button"
+      }
+    ]
+  }
+}

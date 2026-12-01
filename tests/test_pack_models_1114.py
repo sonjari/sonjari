@@ -535,8 +535,12 @@ def test_the_real_gen3d_pack_has_one_runner_per_machine_and_the_runner_dirs_matc
         runners = [m for m in parsed if m["kind"] == "binary" and platform_fits(m["platform"], here)]
         assert len(runners) == 1, (system, runners)
         assert runners[0]["dir"] == BIN_DIRS[system], "실행기가 받히는 자리와 실행기를 찾는 자리가 같아야 한다"
-        weights = [m for m in parsed if m["kind"] == "weights"]
+        weights = [m for m in parsed if m["kind"] == "weights" and m["required"]]
         assert weights and all(platform_fits(m["platform"], here) for m in weights)
+    # 11-24: Pixal3D 무게는 윈도우만 · 꼭 필요한 칸 아님(맥 실행기로는 안 재 봄)
+    pix = next(m for m in parsed if m["id"] == "pixal3d-f16")
+    assert not pix["required"] and platform_fits(pix["platform"], WIN) and not platform_fits(pix["platform"], MAC)
+    assert pix["source"]["revision"] == "51de7d1764f4b735c4e3aaea40e5ba60c18ca707", "공개 저장소는 커밋으로 못 박는다"
     mac = next(m for m in parsed if m["platform"].startswith("macos"))
     # 11-14 대표 승인: 맥 판은 우리 공개 저장소 릴리스(sonjari/sonjari · 빌드 경로 · 사용자 이름 지운 판)에서 받는다.
     assert mac["source"] == {"github_release": "sonjari/sonjari", "tag": "trellis-cpp-metal-v0.8.1",

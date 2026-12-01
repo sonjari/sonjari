@@ -1615,6 +1615,16 @@
 .pm-actions { display: flex; }
 .pm-actions > button { display: inline-flex; align-items: center; gap: 6px; }
 .pm-total { color: inherit; opacity: 0.7; }
+/* 그림 모델 받기 카드(11-25) — 팩 받기 줄(pm-*)을 그대로 쓰고 바깥 틀 · 머리 · 단추 줄만 더한다. */
+.genimage-card { display: grid; gap: 10px; padding: 14px 16px; border-radius: var(--r-2, 12px); background: rgb(var(--surface-1)); box-shadow: var(--lift-1); }
+.genimage-card-head { display: flex; align-items: center; gap: 8px; color: rgb(var(--text-1)); }
+.genimage-card-head > strong { font-size: var(--fs-3, 15px); font-weight: 600; }
+.genimage-card-close { margin-left: auto; display: inline-flex; align-items: center; }
+.genimage-card-line { margin: 0; font-size: var(--fs-2); color: rgb(var(--text-2)); }
+.genimage-card-where { color: rgb(var(--text-3)); word-break: break-all; }
+.genimage-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.genimage-card-actions > button { display: inline-flex; align-items: center; gap: 6px; }
+.genimage-card-consent { flex: 1 1 100%; font-size: var(--fs-1); color: rgb(var(--text-3)); }
 .pack-ok { color: rgb(var(--ok)); flex: none; }
 .pack-todo { color: rgb(var(--text-4)); flex: none; }
 .pack-okay { font-style: normal; color: rgb(var(--ok)); }

@@ -84,6 +84,10 @@ _NOT_A_SOURCE = frozenset(
         "페이지", "관리", "메뉴", "탭", "설정", "목록", "수정",  # 「화면」은 위에 이미 있다
         # 들어가는 곳이지만 사이트가 아닌 것 — 사람이 실제로 들어가는 자리들.
         "회의", "수업", "교실", "사이트", "자리", "단톡방", "채팅방",
+        # ★ 보는 방향 · 구도 — 「정면에서 살짝 비스듬히」 (2026-11-27 PC 판 bd51df44). 그림 팩에 구도를 적은 요청이 「정면」을 출처로 세워,
+        #   답 끝에 「⚠ 정면 목록만 보고 쓴 것입니다 … 목록 화면에서 옮긴 것이거나 추측」이 붙었다(그 판은 그림을 만들고 열어 잰 판이다).
+        "정면", "후면", "앞면", "뒷면", "옆면", "윗면", "아랫면", "위쪽", "아래쪽", "앞쪽", "뒤쪽", "옆쪽",
+        "왼쪽", "오른쪽", "바깥", "안쪽", "가까이", "멀리", "옆", "위", "아래",
     }
 )
 
@@ -467,7 +471,7 @@ def table_cells(line: str) -> list[str]:
 #:   운영 complete 2,128판에 대 봄: 새로 「일부」가 되는 판 6 — 하나씩 읽어 모두 실제로 덜 끝난 판(권한 오류 · 허용 폴더 밖 · 입력란 못 찾음 등).
 _ADMITS_NOT_DONE = re.compile(
     r"(?:찾|확인|입력|열|읽|누르|클릭|채우|넣|접속|진행|만들|생성|저장|작성|실행|내려받|다운로드)[가-힣]{0,3}\s*"
-    r"(?:수\s*(?:가\s*)?없었|수\s*없습니다|지\s*못했|지\s*못\s*했|못\s*했|못했)"
+    r"(?:수\s*(?:가\s*)?없었|수\s*없습니다|지\s*못했|지\s*못\s*했|못\s*했|못했)(?!지만)"
 )
 #: 영어로 **하지 못했다**고 말하는 꼴 (2026-10-03 Online-Mind2Web B 판). 「I was unable to complete the task」·「I have to stop
 #: here」·「I've hit a wall」로 답한 세 판(AdoptAPet·NVIDIA·Apple)이 대조표 칸이 우연히 다 차서 complete 로 나갔다 — 한국어 그물만 있었다.
@@ -482,6 +486,57 @@ _ADMITS_NOT_DONE_EN = re.compile(
     #   「yet」이 붙은 꼴만 — 「I have not logged in or paid」(시킨 대로 안 한 것)는 자백이 아니다. 운영 영어 답 3,543개: 새로 걸림 2 · 둘 다 실제로 못 한 판.
     r"|i\s+(?:have\s+not|haven['’]t)\s+[^.!?\n]{1,80}?\byet)\b"
 )
+#: 한국어로 **하지 못했다**고 말하는 꼴 — 동사 목록이 아니라 **모양 + 누가 못 했나**로 (2026-12-01 · 판 52136852).
+#: 「여수 웅천 CGV 를 찾았지만, 극장 상세 페이지로 **이동하지 못했습니다** … 죄송합니다」가 complete 로 나갔다. 같은 날 같은 과제의
+#: 판 9309d8d8 은 「상영 편성과 시간을 **확인하지 못했습니다**」라 partial — 둘을 가른 것은 동사 하나(확인은 목록에 있고 이동은 없다)였다.
+#: 위 `_ADMITS_NOT_DONE` 은 동사 목록이 닫혀 있어 이동 · 검색 · 조사 · 가져오 · 접근 · 도달 · 완수 … 가 빠질 때마다 샜다
+#: (영어 쪽은 10-03 에 같은 병을 「동사 목록이 아니라 모양으로」 고쳤다). 한국어는 임자말이 흔히 빠지므로 영어의 「I」 대신
+#: **이 문장에 다른 임자말(「X가 · X이」)이 없을 것** — 곧 못 한 이가 말한 이 자신일 것 — 을 본다. 「`page_count`가 … 세지 못했다」
+#: 「mock 이 파일을 바꾸지 못했습니다」(코드 판의 버그 설명)는 그래서 안 걸린다.
+#: 안 거는 것: 관형 · 인용 · 조건 · 물음(못했을 · 못했다는 · 못했다면 · 못했으면 · 못했나), 같은 문장이나 바로 다음 문장에
+#: 「대신 · 우회」로 해낸 길을 말한 것(수단이 막혔지 일이 막힌 게 아니다), 「처음 · 앞서」 한 시도가 막힌 뒤 고친 이야기.
+#: 역검증(12-01 · 운영 jobs 사본): complete 2,653판 중 새로 걸리는 판 22 — 하나씩 읽어 모두 실제로 덜 끝난 판(헛걸림 0).
+#:   모양만 보면 42판이 걸렸고 그중 헛걸림이던 「page_count가 … 세지 못했다」 · 「도달하지 못했다는 평가」 · 「통과하지 못했을 케이스」 ·
+#:   「UIA 로 건드릴 수 없었습니다. 그래서 … 대신」 · 「처음 두 번 … 완주하지 못했고 … 고쳤다」 · 「급여가 … 면접 후 결정이라 표기하지 못했습니다」 가
+#:   위 조건으로 빠졌다. 놓치는 것(진짜 자백인데 문장에 다른 임자말이 있는 꼴)은 예전처럼 complete 로 남는다 — 넓히기보다 헛걸림 0 을 지킨다.
+_KO_NOT_DONE_SHAPE = re.compile(
+    r"[가-힣]+\s*(?:지\s*못\s*했|수\s*(?:가\s*)?없었)"
+    r"(?!지만|을|던|다는|다고|다면|는지|는가|음|으면|나|더라도|어도|더라면)"
+)
+_KO_SENTENCE_SPLIT = re.compile(r"(?<=[.!?。])\s+|\n+")
+#: 이 문장의 다른 임자말 — 낱말 끝 「이 · 가」 + 띄어쓰기. 「제가 · 저희가」는 말한 이 자신이라 뺀다.
+#: (「같이 · 많이」 같은 부사도 걸리지만 그쪽은 자백을 **덜** 잡을 뿐이다 — 헛걸림 쪽으로는 안 샌다.)
+_KO_OTHER_SUBJECT = re.compile(r"(?:^|[\s(`'\"“‘*])(?!제가|저희가)[^\s]*?[가-힣A-Za-z0-9`'\")\]](?:이|가)\s")
+_KO_DID_IT_ANOTHER_WAY = re.compile(r"대신|우회")
+_KO_EARLIER_TRY = re.compile(r"처음|앞서|이전에|한때")
+_KO_ASIDE = re.compile(r"[(（][^()（）]*[)）]")
+_KO_QUOTED = re.compile(r"""“[^“”]*”|「[^「」]*」|"[^"]*"|(?<![A-Za-z0-9])'[^']*'(?![A-Za-z0-9])""")
+
+
+def admits_not_done_by_verb(text: str) -> bool:
+    return bool(_ADMITS_NOT_DONE.search(_KO_QUOTED.sub(" ", text or "")))
+
+
+def admits_not_done_by_shape(text: str) -> bool:
+    """한국어 답이 **스스로 못 했다**고 단정하는 문장이 있는가 — 동사 목록 없이 모양과 「누가」로 (위 `_KO_NOT_DONE_SHAPE` 설명).
+
+    `_ADMITS_NOT_DONE`(동사 목록)과 **함께** 쓴다 — 그쪽이 잡던 것은 그대로 잡고, 목록 밖 동사를 이쪽이 더 잡는다.
+    모델의 글(`own_words`)에만 건다 — 우리가 붙인 경고 줄은 읽지 않는다.
+    """
+    # 괄호 속 덧말은 본 일이 아니다 — 「(참고: 파일 검색은 끝까지 훑지 못했습니다 — … 같은 이름의 파일은 이 하나뿐이었습니다.)」
+    # (운영 판 960fe1a1 · 파일을 다 읽어 준 판)가 걸렸다.
+    text = _KO_ASIDE.sub(" ", _KO_QUOTED.sub(" ", text or ""))
+    sentences = [s for s in _KO_SENTENCE_SPLIT.split(text) if s and s.strip()]
+    for index, sentence in enumerate(sentences):
+        for match in _KO_NOT_DONE_SHAPE.finditer(sentence):
+            before = sentence[:match.start()]
+            if _KO_OTHER_SUBJECT.search(before) or _KO_EARLIER_TRY.search(before):
+                continue
+            following = sentences[index + 1][:60] if index + 1 < len(sentences) else ""
+            if _KO_DID_IT_ANOTHER_WAY.search(sentence[match.end():]) or _KO_DID_IT_ANOTHER_WAY.search(following):
+                continue
+            return True
+    return False
 #: 우리가 붙이는 두 경고의 머리 — 「N개 중 M개만 실제로 열어 읽었습니다」 · 「성공했다고 확인하지 못했습니다」.
 #: 이 둘은 답의 자백이 아니라 **우리가 센 것**이라 `harness_shortfall` 로 따로 적는다(문구는 `_goal_shortfall_check` ·
 #: `_commit_reality_check` 에 있다 — 거기를 고치면 여기도 같이 고친다. 시험이 둘을 묶어 둔다).

@@ -37,10 +37,16 @@ def test_slides_exist_in_both_languages_with_matching_shape(path: Path) -> None:
     if ko is None and en is None:
         return  # 슬라이드 없는 옛 판 — 목록으로 떨어진다
     assert isinstance(ko, list) and isinstance(en, list), "슬라이드는 한 · 영 둘 다 있어야 한다"
+    # 한 말에만 맞는 장(11-25 영어판 번역 사과)은 `only_lang` 을 달고 그 말에만 둔다 — 짝 맞추기에서 뺀다.
+    for lang_name, rows in (("ko", ko), ("en", en)):
+        for slide in rows:
+            assert slide.get("only_lang") in (None, lang_name), (lang_name, slide)
+    ko = [one for one in ko if not one.get("only_lang")]
+    en = [one for one in en if not one.get("only_lang")]
     assert 1 <= len(ko) <= 6 and len(ko) == len(en)
     for one_ko, one_en in zip(ko, en):
         for slide in (one_ko, one_en):
-            assert set(slide) <= {"title", "body", "try", "visual"}, slide
+            assert set(slide) <= {"title", "body", "try", "visual", "only_lang"}, slide
             assert str(slide.get("title") or "").strip() and str(slide.get("body") or "").strip()
         # 한 장에 무엇이 있는지는 두 말에서 같아야 한다(한쪽만 그림 · 막대 · 「이렇게 말해 보세요」가 있으면 안 된다)
         assert ("try" in one_ko) == ("try" in one_en)

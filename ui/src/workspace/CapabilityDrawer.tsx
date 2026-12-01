@@ -11,7 +11,8 @@
  * 다른 경우다 — 저쪽은 아무도 안 불렀는데 나타나는 것이다). 대신 Esc 와 바깥
  * 누르기로 언제든 닫힌다.
  */
-import { t } from "../i18n";
+import { lang, t } from "../i18n";
+import { toolLabel } from "../trajectory";
 import { Cloud, Loader2, Route, ShieldAlert, ShieldCheck, Wrench, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { JarvisClient } from "../backend";
@@ -168,7 +169,9 @@ export function CapabilityDrawer(props: {
                   {group.tools.map((tool) => (
                     <li key={tool.name} className={tool.enabled ? "" : "off"}>
                       <code>{tool.name}</code>
-                      <span>{tool.description}</span>
+                      {/* 11-25: 도구 설명은 모델에게 하는 지시문이라 사람 글이 아니고, 영어 화면에서는 한국어로 샜다(번역 사전 밖).
+                          사람에게는 두 언어로 다 있는 이름표(진행 줄과 같은 것)를 보이고, 원문은 한국어 화면에서만 마우스를 올리면. */}
+                      <span title={lang() === "ko" ? tool.description : undefined}>{toolLabel(tool.name)}</span>
                       <em className={`risk-${tool.risk_level}`}>{riskMeaning(tool.risk_level).label}</em>
                     </li>
                   ))}

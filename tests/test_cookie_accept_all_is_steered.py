@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from alture_jarvis import browser as browser_mod
+from test_browser_popup_budget_1201 import chromium, session
 
 
 class _Locator:
@@ -66,11 +67,14 @@ def _worker(page: _Page, label: str) -> Any:
     return worker
 
 
-def test_accept_all_in_a_cookie_banner_presses_reject_instead() -> None:
-    page = _Page({"consent": True, "kind": "decline", "label": "필수 쿠키만"})
-    result = _worker(page, "모두 허용")._click(page, {"ref": "j3"})
+def test_accept_all_in_a_cookie_banner_presses_reject_instead(session) -> None:
+    worker, page, _ = session
+    page.set_content("""<div role=dialog>쿠키 동의
+        <button data-jarvis-ref=j3 onclick="document.title='허용'">모두 허용</button>
+        <button onclick="document.title=this.textContent">필수 쿠키만</button></div>""")
+    result = worker._click(page, {"ref": "j3"})
     assert result["consent_steered"] == "decline" and result["pressed"] == "필수 쿠키만"
-    assert page.clicked == ['steered:[data-jarvis-consent="1"]']
+    assert page.title() == "필수 쿠키만"
 
 
 def test_no_reject_button_means_nothing_is_pressed() -> None:

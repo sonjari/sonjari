@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from fastapi import routing
 from fastapi.routing import APIRoute, APIWebSocketRoute
 
 from alture_jarvis.api import create_app
@@ -48,12 +49,11 @@ def _backend_patterns(tmp_path: Path) -> list[re.Pattern[str]]:
     app = create_app(JarvisConfig(runtime_root=tmp_path, data_dir=tmp_path / "data", output_dir=tmp_path / "out",
                                   camera_enabled=False, vision_enabled=False, voice_enabled=False, tts_enabled=False),
                      start_services=False)
-    patterns = []
-    for route in app.routes:
-        if isinstance(route, (APIRoute, APIWebSocketRoute)):
-            regex = re.sub(r"\{[^}]+\}", "[^/]+", re.escape(route.path).replace(r"\{", "{").replace(r"\}", "}"))
-            patterns.append(re.compile(f"^{regex}$"))
-    return patterns
+    # Newer FastAPI keeps included routers nested. Route contexts carry the effective include prefix.
+    kinds = (APIRoute, APIWebSocketRoute)
+    if hasattr(routing, "iter_route_contexts"):
+        return [ctx.path_regex for ctx in routing.iter_route_contexts(app.routes) if isinstance(ctx.original_route, kinds)]
+    return [route.path_regex for route in app.routes if isinstance(route, kinds)]
 
 
 def _missing(ui: dict[str, list[str]], patterns: list[re.Pattern[str]]) -> dict[str, list[str]]:

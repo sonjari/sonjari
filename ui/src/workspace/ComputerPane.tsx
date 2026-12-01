@@ -45,9 +45,12 @@ import { CodePreview } from "./CodePreview";
 import { LiveStage } from "./LiveStage";
 import { DeckStage, type DeckState, type DeckAnswer, type DeckPhoto } from "./DeckStage";
 import { Gen3dStage, type Gen3dAction, type Gen3dLoad } from "./Gen3dStage";
+import { GenImageStage, type GenImageActions, type GenImageDrawRequest, type GenImageLoad } from "./GenImageStage";
+import type { GenImageShape, GenImageView } from "./genImageState";
 import type { Gen3dState } from "./gen3dState";
 import { paneWidth } from "./jobs";
 import { UnityStageView } from "./UnityEditorSection";
+import { StepTimes } from "./StepTimes";
 import { HandoffCard } from "../claudeAgent/HandoffCard";
 import { CLAUDE_JOB_PREFIX } from "../claudeAgent/lane";
 import type { ClaudeHandoff } from "../types";
@@ -98,6 +101,14 @@ export function ComputerPane(props: {
   /** 이 판에서 그리는 장표(2026-10-25 · `DeckStage`). 있으면 무대의 주인공이 브라우저 대신 장표다. */
   deck?: DeckState;
   /** 이 판에서 만드는 3D(2026-11-14 · `Gen3dStage`). 있으면 무대의 주인공이 3D 다 — 장표보다 앞선다(한 판에 둘이면 지금 도는 쪽이 3D). */
+  /** 그림 무대(2026-11-26 「현상」 · `genimage_stage`). 있으면 무대의 주인공이 그림이다(대기 무대 포함). */
+  genImage?: GenImageView;
+  genImageLoad?: GenImageLoad;
+  genImageActions?: GenImageActions;
+  genImageNotice?: string;
+  genImageRehearsal?: { onReplay: () => void; note: string };
+  onGenImageDraw?: (request: GenImageDrawRequest) => void;
+  onGenImageShape?: (shape: GenImageShape) => void;
   gen3d?: Gen3dState;
   gen3dLoad?: Gen3dLoad;
   onGen3dAction?: Gen3dAction;
@@ -126,6 +137,7 @@ export function ComputerPane(props: {
   const [imageUrl, setImageUrl] = useState("");
   const imageUrlRef = useRef("");
 
+  const [showTimes, setShowTimes] = useState(false);
   const [rows, setRows] = useState<StepRow[]>([]);
   /** 사람이 직접 고른 걸음. null 이면 **따라가는 중**(마지막 걸음/지금). */
   const [pinned, setPinned] = useState<number | null>(null);
@@ -478,8 +490,15 @@ export function ComputerPane(props: {
                 {plan.length > 0 && (
                   <span className={met === plan.length ? "met" : ""}>{t("시킨 것")} {met}/{plan.length}</span>
                 )}
+                {/* 12-01: 끝난 판 — 어디서 시간이 갔나(대표 「클릭은 좋은데 너무 느리다」). */}
+                {!live && rows.length > 0 && jobId && (
+                  <button type="button" className="st-toggle" aria-expanded={showTimes} onClick={() => setShowTimes((value) => !value)}>
+                    {showTimes ? t("시간 접기") : t("시간 보기")}
+                  </button>
+                )}
               </motion.p>
             )}
+            {showTimes && !live && jobId && <StepTimes key={jobId} client={client} jobId={jobId} />}
 
             {codeMode && (
               <div className="code-view-switch" role="tablist" aria-label={t("코드 작업 보기")}>
@@ -545,11 +564,15 @@ export function ComputerPane(props: {
                   `compact` 는 본문이 **있을 자리인가**로 정한다. `loading` 에 걸면
                   걸음을 고를 때마다 그림이 컸다 작았다 튄다 — 읽던 자리가 발밑에서
                   움직이는 것이 이 칸에서 제일 나쁜 일이다. */}
-              {!unityEditorJob && !codeMode && props.gen3d && (
+              {!unityEditorJob && !codeMode && props.genImage && (
+                <GenImageStage view={props.genImage} load={props.genImageLoad} actions={props.genImageActions} notice={props.genImageNotice}
+                  rehearsal={props.genImageRehearsal} onDraw={props.onGenImageDraw} onShape={props.onGenImageShape} />
+              )}
+              {!unityEditorJob && !codeMode && !props.genImage && props.gen3d && (
                 <Gen3dStage state={props.gen3d} load={props.gen3dLoad} onAction={props.onGen3dAction} onPick={props.onGen3dPick} />
               )}
-              {!unityEditorJob && !codeMode && !props.gen3d && props.deck && <DeckStage deck={props.deck} onAnswer={props.onDeckAnswer} onOpen={props.onDeckOpen} onPhoto={props.onDeckPhoto} />}
-              {!unityEditorJob && !codeMode && !props.gen3d && !props.deck && (
+              {!unityEditorJob && !codeMode && !props.genImage && !props.gen3d && props.deck && <DeckStage deck={props.deck} onAnswer={props.onDeckAnswer} onOpen={props.onDeckOpen} onPhoto={props.onDeckPhoto} />}
+              {!unityEditorJob && !codeMode && !props.genImage && !props.gen3d && !props.deck && (
                 <LiveStage
                   client={client}
                   active={open}

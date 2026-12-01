@@ -213,6 +213,8 @@ def test_click_at_runs_the_same_safety_check_as_click(worker, browser, monkeypat
     page = _page(browser, CLOSED_FORM_PAGE)
     buy = _target(worker._ax_targets(page), "구매하기")
     # 읽기 전용이면 그 앞 검사에서 막히고, 읽기 전용을 꺼도 되돌릴 수 없는 동작 검사에서 막힌다 — 둘 다 본다.
+    # (2026-11-28: 기본값이 꺼짐으로 바뀌어 켬을 이 시험이 직접 고른다.)
+    monkeypatch.setattr(worker.config, "browser_read_only", True, raising=False)
     with pytest.raises(RuntimeError, match="read_only_action_blocked"):
         worker._click_at(page, {"x": buy["x"], "y": buy["y"]})
     monkeypatch.setattr(worker.config, "browser_read_only", False, raising=False)

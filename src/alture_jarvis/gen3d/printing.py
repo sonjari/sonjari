@@ -262,6 +262,14 @@ def prepare_print(mesh: Mesh, out_dir: Path, stem: str, formats: list[str], size
     # 「내 프린터」(11-14 첫 출력 평가 #3): 기종 · 판 · 필라멘트 · 바닥 자르기 — 처음 한 번 묻고 설정에 둔다(지금은 환경 설정).
     prefs = printer_prefs(printer)
     cut = prefs["floor_cut_mm"] if floor_cut_mm is None else max(0.0, float(floor_cut_mm))
+    # 자동 바닥 자르기(11-24 · 설계 §5): 사람이 깊이를 안 줬고 「내 프린터」 기본도 0 이면, 바닥이 넓은데 살짝 뜬 꼴(앉은 피규어)만 자른다.
+    auto_cut = auto_floor_cut(pos, faces) if floor_cut_mm is None and not cut else None
+    if auto_cut:
+        cut = auto_cut["cut_mm"]
+    # 발 높이 맞추기(11-27 마스코트): 닿는 넓이 합계는 넉넉한데 한 발만 판에 닿고 다른 발이 살짝 뜬 꼴.
+    level = level_feet(pos, faces) if floor_cut_mm is None and not cut else None
+    if level:
+        cut = level["cut_mm"]
     steps: list[dict[str, Any]] = []
     stepper = _Steps(steps, on_stage)
     with stepper("다시 뜨기"):
@@ -282,6 +290,10 @@ def prepare_print(mesh: Mesh, out_dir: Path, stem: str, formats: list[str], size
                                                                          "non_manifold_edges", "flipped_edges", "parts")}}}
     if sm is not None:
         report["simplify"] = {**sm.receipt(), "notes": sm.notes}
+    if auto_cut:
+        report["floor_auto_cut"] = auto_cut  # 11-24 · 자동 바닥 자르기(끄려면 floor_cut_mm=0)
+    if level:
+        report["floor_level_feet"] = level  # 11-27 · 발 높이 맞추기(끄려면 floor_cut_mm=0)
     files: dict[str, str] = {}
     if not len(rm.faces):
         return {"files": files, "printable": {"ok": False, "why": ["다시 뜨기 결과가 비었다"], "notes": rm.notes},
@@ -373,6 +385,152 @@ class _Steps:
                 self.on_stage({**self._cur, "phase": phase, "steps": list(self.steps)})
             except Exception:  # noqa: BLE001 — 알림이 틀어져도 일은 계속
                 pass
+
+
+#: 자동 바닥 자르기 문턱(11-24 · 설계 §5 · 탁이 6판 비교 `D:\takhi_3d\split\sweep\sweep.json`).
+AUTO_CUT_CONTACT_MM2 = 150.0      # 판 닿는 넓이(0.2mm 높이 단면)가 이보다 작고
+AUTO_CUT_PROBE_SHARE = 0.03       # 키의 3% 높이 단면이
+AUTO_CUT_GROWTH = 10.0            # 그 10배 넘게 넓어지면(넓은 바닥이 살짝 뜬 꼴) 자른다
+AUTO_CUT_SHARE = 0.05             # 깊이 = 키의 5% (탁이 100mm → 4.1mm · 바닥 0~1mm 서포트 274 → 171mm · 4mm 판 실측)
+AUTO_CUT_MAX_MM = 6.0
+
+
+def section_area(pos: np.ndarray, faces: np.ndarray, z: float, pitch: float = 0.25) -> float:
+    """높이 z 의 가로 단면 넓이(mm²) — 삼각형이 평면을 지나는 선분을 칸 격자에 그리고 바깥을 메워 안쪽 칸을 센다."""
+    import cv2
+
+    tri = pos[faces]
+    tz = tri[:, :, 2]
+    cross = (tz.min(axis=1) < z) & (tz.max(axis=1) > z)
+    if not cross.any():
+        return 0.0
+    tri, tz = tri[cross], tz[cross]
+    s = _section_segments(tri, tz, z)
+    if s is None:
+        return 0.0
+    lo = s.reshape(-1, 2).min(axis=0) - 1.0
+    hi = s.reshape(-1, 2).max(axis=0) + 1.0
+    w, h = (((hi - lo) / pitch).astype(int) + 1).tolist()
+    img = np.zeros((h, w), np.uint8)
+    for a, b in s:
+        cv2.line(img, tuple(((a - lo) / pitch).astype(int).tolist()), tuple(((b - lo) / pitch).astype(int).tolist()), 255, 1)
+    mask = np.zeros((h + 2, w + 2), np.uint8)
+    cv2.floodFill(img, mask, (0, 0), 128)
+    return float((img != 128).sum() * pitch * pitch)
+
+
+def _section_segments(tri: np.ndarray, tz: np.ndarray, z: float) -> np.ndarray | None:
+    """평면 z 를 지나는 삼각형들의 자른 선분(N×2×2) — 없으면 None."""
+    segs = []
+    for t3, zz in zip(tri, tz):
+        pts = []
+        for i in range(3):
+            j = (i + 1) % 3
+            if (zz[i] > z) != (zz[j] > z):
+                f = (z - zz[i]) / (zz[j] - zz[i])
+                pts.append(t3[i, :2] + f * (t3[j, :2] - t3[i, :2]))
+        if len(pts) == 2:
+            segs.append(pts)
+    return np.asarray(segs) if segs else None
+
+
+def _section_mask(tri: np.ndarray, z: float, lo: np.ndarray, shape: tuple[int, int], pitch: float) -> np.ndarray:
+    """높이 z 단면을 고정 격자(lo · shape · pitch)에 칠한 0/1 그림 — 높이가 달라도 같은 칸끼리 견줄 수 있다."""
+    import cv2
+
+    h, w = shape
+    img = np.zeros((h, w), np.uint8)
+    tz = tri[:, :, 2]
+    cross = (tz.min(axis=1) < z) & (tz.max(axis=1) > z)
+    s = _section_segments(tri[cross], tz[cross], z) if cross.any() else None
+    if s is None:
+        return img
+    for a, b in s:
+        cv2.line(img, tuple(((a - lo) / pitch).astype(int).tolist()), tuple(((b - lo) / pitch).astype(int).tolist()), 255, 1)
+    mask = np.zeros((h + 2, w + 2), np.uint8)
+    cv2.floodFill(img, mask, (0, 0), 128)
+    return (img != 128).astype(np.uint8)
+
+
+#: 발 높이 맞추기(11-27 · 마스코트 실물: 오른발은 판에 닿고 왼발은 0.22mm 떠 있어 그 밑에 받침 → 떼니 거미줄 자국).
+LEVEL_BAND_MM = 3.0        # 바닥에서 이 높이(또는 키의 6%) 안의 따로 떨어진 덩어리를 「발」로 본다
+LEVEL_MIN_FOOT_MM2 = 20.0  # 이보다 작은 덩어리는 발이 아니다(꼬리 끝 · 부스러기)
+LEVEL_MIN_GAP_MM = 0.06    # 발 시작 높이 차가 이보다 작으면 그대로(첫 층이 눌러 붙인다)
+LEVEL_MAX_GAP_MM = 2.0     # 이보다 크면 일부러 든 발(차는 발 · 걷는 꼴) — 자르지 않는다
+LEVEL_STEP_MM = 0.04
+
+
+def level_feet(pos: np.ndarray, faces: np.ndarray, pitch: float = 0.15) -> dict[str, Any] | None:
+    """발이 둘 이상인데 시작 높이가 조금 다르면(한 발만 판에 닿음) 늦게 닿는 발이 판에 넉넉히 닿는 높이까지 바닥을 자른다.
+    `auto_floor_cut` 은 닿는 넓이 **합계**만 봐서, 한 발이 넉넉히 닿으면 다른 발이 떠도 못 잡았다(11-27 합계 405mm²)."""
+    if not len(pos):
+        return None
+    z0 = float(pos[:, 2].min())
+    height = float(pos[:, 2].max()) - z0
+    if height <= 0:
+        return None
+    band = min(LEVEL_BAND_MM, height * 0.06)
+    tri = pos[faces]
+    low = tri[tri[:, :, 2].min(axis=1) < z0 + band + 0.01]
+    if not len(low):
+        return None
+    lo = low.reshape(-1, 3)[:, :2].min(axis=0) - 1.0
+    hi = low.reshape(-1, 3)[:, :2].max(axis=0) + 1.0
+    shape = tuple(int(v) for v in (((hi - lo) / pitch).astype(int) + 1)[::-1])
+    import cv2
+
+    ref = _section_mask(low, z0 + band, lo, shape, pitch)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(ref)
+    cell = pitch * pitch
+    feet = [k for k in range(1, n) if st[k, 4] * cell >= LEVEL_MIN_FOOT_MM2]
+    if len(feet) < 2:
+        return None
+    full = {k: float(st[k, 4]) for k in feet}
+    start: dict[int, float] = {}
+    half: dict[int, float] = {}
+    z = LEVEL_STEP_MM / 2
+    while z <= band and len(half) < len(feet):
+        im = _section_mask(low, z0 + z, lo, shape, pitch)
+        for k in feet:
+            a = float((im & (lab == k)).sum())
+            if k not in start and a * cell >= 2.0:
+                start[k] = z
+            if k not in half and a >= 0.5 * full[k]:
+                half[k] = z
+        z += LEVEL_STEP_MM
+    if len(start) < len(feet):
+        return None  # 띠 안에서 시작조차 안 한 발 = 일부러 든 발
+    gap = max(start.values()) - min(start.values())
+    if gap < LEVEL_MIN_GAP_MM or gap > LEVEL_MAX_GAP_MM:
+        return None
+    late = max(start, key=lambda k: start[k])
+    cut = round(half.get(late, start[late]) + 0.15, 2)  # 다시 뜨기 칸으로 반올림돼도 모자라지 않게 반 칸쯤 더
+    return {"cut_mm": cut, "feet": len(feet), "gap_mm": round(gap, 2),
+            "starts_mm": sorted(round(v, 2) for v in start.values()),
+            "why": f"발 {len(feet)}개 중 하나가 {gap:.2f}mm 떠 있다(한 발만 판에 닿음 → 뜬 발 밑에 받침이 깔려 떼면 거칠다) — "
+                   f"바닥을 {cut}mm 평평하게 잘라 발을 모두 판에 닿게 한다 · 끄려면 floor_cut_mm=0"}
+
+
+def auto_floor_cut(pos: np.ndarray, faces: np.ndarray) -> dict[str, Any] | None:
+    """넓은 바닥이 아주 살짝 떠 있으면(앉은 피규어 · 판 닿음이 점) 키의 5%(최대 6mm)를 잘라 바닥 밑 서포트를 없앤다.
+    11-24 실물: 탁이 100mm 는 바닥 전체 밑에 PLA 서포트가 한 장 깔려 떼고 나니 거칠었다(판 닿음 28mm²)."""
+    if not len(pos):
+        return None
+    z0 = float(pos[:, 2].min())
+    height = float(pos[:, 2].max()) - z0
+    if height <= 0:
+        return None
+    contact = section_area(pos, faces, z0 + 0.2)
+    if contact >= AUTO_CUT_CONTACT_MM2:
+        return None
+    probe = section_area(pos, faces, z0 + height * AUTO_CUT_PROBE_SHARE)
+    if probe < AUTO_CUT_GROWTH * max(contact, 1.0):
+        return None
+    cut = round(min(height * AUTO_CUT_SHARE, AUTO_CUT_MAX_MM), 1)
+    after = section_area(pos, faces, z0 + cut)
+    return {"cut_mm": cut, "contact_before_mm2": round(contact), "contact_after_mm2": round(after),
+            "why": f"바닥이 넓은데 살짝 떠 있다(판 닿음 {contact:.0f}mm² → 키의 {AUTO_CUT_PROBE_SHARE:.0%} 높이에서 {probe:.0f}mm²) — "
+                   f"키의 {AUTO_CUT_SHARE:.0%}({cut}mm)를 평평하게 잘라 바닥 밑 서포트를 없앤다 · 끄려면 floor_cut_mm=0"}
 
 
 def suggest_floor_cut(rm: Any, target_mm2: float = 150.0, max_share: float = 0.12) -> dict[str, Any] | None:

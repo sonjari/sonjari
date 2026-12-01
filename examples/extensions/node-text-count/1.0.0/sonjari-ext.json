@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "node-text-count",
+  "version": "1.0.0",
+  "name": "node text count",
+  "summary": "Count Unicode code points in a string.",
+  "license": "MIT",
+  "runtime": "node",
+  "entry": "server.mjs",
+  "skill": "SKILL.md",
+  "server": {
+    "executable": "node",
+    "argv": [
+      "server.mjs"
+    ],
+    "cwd": "."
+  },
+  "permissions": {
+    "read": [],
+    "write": [],
+    "network": [],
+    "exec": []
+  },
+  "limits": {
+    "seconds": 10
+  },
+  "files": {
+    "LICENSE": {
+      "sha256": "463ccf2a8f8021b6c7447ba7eee75a25e4babb8831dd844b1493a92b5aa1c194",
+      "license": "MIT"
+    },
+    "SKILL.md": {
+      "sha256": "c30a001683fb64ae159af49121120358b66f62c218813501b67eec2dcb6e1c22",
+      "license": "MIT"
+    },
+    "server.mjs": {
+      "sha256": "1a114f1bfe4d8bfe0b6498e216fe339406b40f6bcdd04207c07bedbbf28959a9",
+      "license": "MIT"
+    }
+  },
+  "dependencies": [],
+  "checks": [
+    {
+      "arguments": {
+        "text": "가😀"
+      },
+      "expected": "2"
+    },
+    {
+      "arguments": {},
+      "expected": "expected one text string"
+    }
+  ]
+}

@@ -18,6 +18,7 @@ from typing import Any
 
 from .blender_host import install as _blender_install
 from .config import JarvisConfig
+from .gen3d import eyes
 from .gen3d.print_plan import ORIENTATIONS
 from .gen3d.runner import (
     DEFAULT_SIZE_MM,
@@ -35,6 +36,106 @@ PACK_ID = "gen3d"
 BIN_DIRS = {"win32": "trellis-cpp", "darwin": "trellis-cpp-metal"}
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 
+#: 단계 번호(1~7) → 사람이 알아듣는 이름. **화면 3D 무대(`ui/src/workspace/gen3dState.ts` GEN3D_STEP_NAMES)와 같은 줄**이다 —
+#: 시험(`test_gen3d_handoff_1126`)이 두 줄을 대 본다. 11-26 맥 실물: 상태 도구는 실행기 로그 이름(「preprocess … BiRefNet」)만 주고
+#: 무대는 번호로 「큰 모양」을 보여 줘, 답과 무대가 다른 말을 할 틈이 있었다. 이제 둘 다 번호 하나에서 이름을 고른다.
+STAGE_LABELS = ("배경 지우기", "그림 읽기", "큰 모양", "모양 다듬기", "겉면 뽑기", "색 · 재질", "정리 · 저장")
+#: gen_3d `intent` — 입체(인형 · 피규어) · 평면 판(스탠드 · 키링 · 받침대). 11-26 대표: 판 모양은 늘 결함이 아니다.
+INTENTS = ("figure", "flat")
+
+
+def stage_label(index: Any) -> str:
+    try:
+        number = int(index)
+    except (TypeError, ValueError):
+        return ""
+    return STAGE_LABELS[number - 1] if 1 <= number <= len(STAGE_LABELS) else ""
+
+
+def made_by_genimage(image: Path) -> dict[str, Any] | None:
+    """이 그림이 손자리 그림 모델(`gen_image`)이 그린 것이면 그 영수증(`receipt.json` · purpose · prompt_given) — 아니면 None.
+
+    그림 폴더에 그림 모델이 남긴 영수증이 있고 그 영수증의 `image` 가 이 파일일 때만 믿는다(같은 폴더의 다른 그림 · 사람이 옮겨 둔 그림은 아니다).
+    """
+    import json
+
+    receipt = image.parent / "receipt.json"
+    try:
+        data = json.loads(receipt.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not data.get("image"):
+        return None
+    try:
+        same = Path(str(data["image"])).resolve() == image.resolve()
+    except OSError:
+        same = False
+    return data if same else None
+
+
+def finish_note(gen_id: str, found: dict[str, Any], *, lang: str = "ko", intent: str = "") -> str:
+    """3D 판이 뒤에서 끝났을 때 **그 대화에 붙이는 글** — 언어 모델을 부르지 않고 영수증만으로 만든다(11-26 대표 결정 (가)).
+
+    까닭: 굽는 동안 언어 모델이 그래픽 메모리를 내줬을 수 있다(카드 한 장). 결과를 쓰려고 모델을 다시 올리면 굽기와 부딪힌다.
+    숫자 · 경로 · 판 검사 글은 전부 영수증에 있는 것만 옮긴다.
+    """
+    receipt = found.get("receipt") or {}
+    files = receipt.get("files") or {}
+    measured = receipt.get("measured") or {}
+    state = str(found.get("state") or "")
+    en = lang == "en"
+    if state != "done":
+        error = str(found.get("error") or "")
+        if error == "cancelled":
+            return f"3D job {gen_id} was cancelled." if en else f"3D 굽기(판 {gen_id})를 취소했어요."
+        reason = error or "—"
+        if receipt.get("did") and receipt.get("error") == error:
+            from .ui_i18n import translate_text
+
+            reason = receipt["did"]
+            if en:
+                reason = translate_text(reason)
+        return (f"3D job {gen_id} did not finish: {reason}" if en
+                else f"3D 굽기(판 {gen_id})가 끝나지 못했어요 — {reason}")
+    sec = measured.get("sec")
+    glb = files.get("glb")
+    views = files.get("views") or (files.get("preview") or [None])[0]
+    backing = (measured.get("backing") or {}) if isinstance(measured.get("backing"), dict) else {}
+    defect_flags = [str(flag) for flag in ((measured.get("defects") or {}).get("flags") or [])]
+    printable = receipt.get("printable") or {}
+    lines: list[str] = []
+    if en:
+        lines.append(f"The 3D model is ready (job {gen_id}" + (f" · {sec:g} s" if isinstance(sec, (int, float)) else "") + ").")
+        if glb:
+            lines.append(f"- 3D file: `{glb}`")
+        if views:
+            lines.append(f"- Views: `{views}`")
+        if backing.get("flag"):
+            share = (backing.get("share") or {}).get(str(backing.get("axis")))
+            lines.append(
+                "- A flat plate is attached at the back" + (f" ({share:.2f} of the section)" if isinstance(share, (int, float)) else "")
+                + (" — as you wanted (stand · keyring)." if intent == "flat"
+                   else " — fine for a stand or keyring; for a round figure, redraw the picture for 3D (gen_image purpose=for_3d) and bake again.")
+            )
+        if defect_flags:
+            lines.append(f"- Shape check: {len(defect_flags)} issue(s) — see the shape views.")
+        if printable.get("ok") is False:
+            lines.append("- Not ready to print as is — see the receipt (printable).")
+        lines.append("You can turn it around on the 3D stage.")
+        return "\n".join(lines)
+    lines.append("3D 굽기가 끝났어요" + (f" — {sec:g}초 걸림" if isinstance(sec, (int, float)) else "") + f"(판 {gen_id}).")
+    if glb:
+        lines.append(f"- 3D 파일: `{glb}`")
+    if views:
+        lines.append(f"- 모양 판: `{views}`")
+    if backing.get("flag"):
+        lines.append("- 뒤에 판이 붙은 모양이에요 — 말씀하신 스탠드 · 판 모양 그대로예요." if intent == "flat" else f"- {backing['flag']}")
+    lines.extend(f"- {flag}" for flag in defect_flags)
+    for why in printable.get("why") or []:
+        lines.append(f"- 프린트 전에: {why}")
+    lines.append("3D 무대에서 돌려 볼 수 있어요.")
+    return "\n".join(lines)
+
 _PRINT_PROPS: dict[str, Any] = {
     "printer": {"type": "string", "description": "뱀부 프린터 이름(예: 「Bambu Lab X2D」 · 비우면 사람이 정해 둔 「내 프린터」)"},
     "detail": {"type": "string", "enum": list(DETAILS), "description": "층 세밀도: auto(기본) · fine(곱게 · 느림) · fast(빠르게)"},
@@ -51,12 +152,18 @@ GEN_3D_TOOL = {
             "이 PC 의 그림 한 장으로 3D 초안(GLB)을 만든다 — 손자리 그래픽카드에서 trellis.cpp(TRELLIS.2 8비트)로. "
             "바로 job_id 를 돌려주고 일은 뒤에서 돈다(512 해상도 · 12GB 카드 실측 약 1분 반~2분 반). 그다음 gen_3d_status 로 받는다. "
             "그림은 물체 하나 · 가운데 · 빈(흰) 배경 · 색면과 부드러운 명암이 좋다 — 선만 있는 낙서는 면이 비어 나온다(11-14 실측). "
+            "당신이 그림을 그릴 때는 **3/4 시점(앞과 옆이 같이 보이게 30~45° 돌림)**으로 — 정면 한 장은 옆 두께 · 깊이를 모델이 짐작한다. "
+            "정면은 뼈대를 심을 게임 캐릭터(A자)만. "
             "3D 프린트할 거면 export 에 stl · 3mf 와 size_mm(긴 변)을 준다. 한 번에 하나만 돈다."
         ),
         "parameters": {
             "type": "object",
             "properties": {
+                "shape_clean": {"type": "boolean", "description": "모양용 그림에서 털 줄무늬 같은 밝기 무늬를 옅게(기본 false) — 줄무늬 동물 사진이 3D 에서 이마 빗살 · 몸 골로 나올 때. 눈 · 코 · 윤곽은 지킨다. 색도 옅어져 프린트(한 색)용 · **model=pixal3d 일 때만**(TRELLIS.2 는 무늬를 빼면 자세가 돌아갔다) · 11-24 탁이 씨앗 3개: 원래 그림 흠 2/3 · 무늬 뺌 0/3"},
                 "image_path": {"type": "string", "description": "그림 파일 절대 경로(png · jpg · webp)"},
+                "intent": {"type": "string", "enum": list(INTENTS),
+                           "description": "사람이 원하는 꼴 — figure(인형 · 피규어 · 입체) · flat(스탠드 · 판 · 키링 · 받침대). 사람의 말에서 고른다. "
+                                          "손자리가 그린 보통 그림(purpose=plain)은 이것 없이는 굽지 않고 다음 할 일을 돌려준다"},
                 "res": {"type": "integer", "description": "해상도 512(기본 · 빠름) 또는 1024(더 또렷 · 몇 배 오래)"},
                 "model": {"type": "string", "description": "trellis(기본) 또는 pixal3d"},
                 "seed": {"type": "integer", "description": "같은 결과를 다시 보고 싶을 때 씨앗 값(비우면 무작위)"},
@@ -127,7 +234,7 @@ GEN_3D_VIEWS_TOOL = {
         "name": "gen_3d_views",
         "description": (
             "끝난 3D 판을 앞 · 뒤 · 왼쪽 · 오른쪽 · 위 · 아래 여섯 칸 한 장(이름표)으로 찍어 준다(1~2초). "
-            "굽고 나면 반드시 이 판을 열어 원본 사진과 대조한다 — 앞 사진 한 장으로는 뒤 · 엉덩이 · 바닥이 짐작이라 엉망일 수 있다(11-15 리락쿠마). "
+            "needs_eye 가 false 면 그림 없이 돌아온다 — 꼭 봐야 하면 force_view. "
             "흠(점 · 열쇠고리 고리 · 볼 무늬)·딸려 온 배경 덩어리·안 보이던 쪽을 찾아 다음 칸을 정한다. "
             "source: model(구운 모양 · 색) 또는 print(다시 뜬 프린트 모양). 작아서 안 보이면 zoom 에 방향 이름(앞 · 뒤 · 왼쪽 · 오른쪽 · 위 · 아래)."
         ),
@@ -136,6 +243,7 @@ GEN_3D_VIEWS_TOOL = {
             "properties": {
                 "job_id": {"type": "string", "description": "gen_3d 가 돌려준 job_id(done 인 판)"},
                 "source": {"type": "string", "enum": ["model", "shape", "print", "beauty"], "description": "model(기본 · 색) · shape(구운 모양만 회색 — 판단은 이걸로) · print(다시 뜬 프린트 모양) · beauty(조명 있는 앞 · 3/4 색 렌더 두 장 — 영상 첫 장면 · 사람에게 보일 그림 · 블렌더 필요)"},
+                "force_view": {"type": "boolean", "description": "영수증 검사를 통과한 판도 그림으로 확인한다"},
                 "zoom": {"type": "string", "enum": ["앞", "뒤", "왼쪽", "오른쪽", "위", "아래"], "description": "한 방향만 크게"},
                 "grid": {"type": "integer", "description": "격자 칸 수(6~32) — 깔면 「뒤 G9:J10」처럼 칸 이름으로 고칠 자리를 짚는다(사진 손질 격자와 같은 이름)"},
             },
@@ -320,6 +428,29 @@ GEN_3D_FIT_TEST_TOOL = {
     },
 }
 
+GEN_3D_PART_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "gen_3d_part",
+        "description": (
+            "치수가 정해진 쓰는 물건(털이판 · 상자 · 받침처럼 숫자가 맞아야 하는 것)을 **레시피 + 숫자**로 바로 만든다 — "
+            "모델 · 그래픽카드를 안 쓰고 몇 초 · 같은 숫자면 늘 같은 파일. 둥근 피규어 · 캐릭터는 이것이 아니라 gen_3d. "
+            "recipe 를 비우면 레시피 목록과 칸(기본값 · 범위 · 뜻)을 돌려준다 — 먼저 그것을 보고 사람에게 빠진 치수(입구 폭 등)를 묻는다. "
+            "판보다 넓으면 폭을 같은 조각 여럿으로 자동으로 나누고, 부품마다 STL · 3MF(+ slice=true 면 뱀부 썰기)를 새 칸에 쓴다. "
+            "짐작으로 넣은 값(예: 틈 6mm)은 사람에게 「짐작」이라 말하고 한 조각 먼저 뽑아 보기를 권한다. 프린터로 보내지 않는다."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "recipe": {"type": "string", "description": "레시피 이름(비우면 목록) — 예: litter_mat(고양이 모래 털이판)"},
+                "params": {"type": "object", "description": "칸 이름 → 숫자(mm). 안 준 칸은 기본값. 범위 밖이면 거절"},
+                "slice": {"type": "boolean", "description": "뱀부 스튜디오로 썰기까지(기본 false · 부품마다 몇 초~수십 초)"},
+                "printer": {"type": "string", "description": "뱀부 프린터 이름(기본 「Bambu Lab X2D」)"},
+            },
+        },
+    },
+}
+
 GEN_3D_FIT_SET_TOOL = {
     "type": "function",
     "function": {
@@ -367,7 +498,7 @@ GEN_3D_STATUS_TOOL = {
         "description": (
             "gen_3d 로 맡긴 3D 만들기의 상태 · 영수증. state 가 running 이면 stage(몇 번째 단계 / 7 · 단계 안 비율)를 전하고 "
             "잠시 뒤 다시 부른다. done 이면 receipt 의 measured(면 수 · 크기 · 닫힌 메시 · 그래픽카드 메모리 · 걸린 초)와 "
-            "files(glb · 미리보기 webp 경로)를 전한다 — 숫자는 영수증에서만 옮긴다. 모양을 봐야 하면 preview 의 webp 를 연다. "
+            "files(glb · 미리보기 webp 경로)를 전한다 — 숫자는 영수증에서만 옮긴다. needs_eye.needed 가 참이면 gen_3d_views 로 확인한다. "
             "printable.ok 가 false 면 why 를 그대로 전한다."
         ),
         "parameters": {
@@ -403,6 +534,17 @@ def gen3d_dirs(config: JarvisConfig, platform: str | None = None) -> tuple[Path,
     return bin_dir, models
 
 
+def gen3d_pixal3d_dir(config: JarvisConfig) -> Path:
+    """팩이 Pixal3D 무게를 따로 받아 두는 자리(11-24 · 팩 칸 `pixal3d`). 설정 `gen3d_pixal3d_dir` 이 있으면 그쪽."""
+    configured = getattr(config, "gen3d_pixal3d_dir", "") or ""
+    if configured:
+        return Path(configured)
+    data = Path(config.data_dir)
+    root = Path(getattr(config, "pack_files_dir", "") or data)
+    new, old = root / "models" / PACK_ID / "pixal3d", data / "models" / PACK_ID / "pixal3d"
+    return old if root != data and not new.exists() and old.exists() else new
+
+
 class Gen3DTools:
     def __init__(self, config: JarvisConfig, resolve: Callable[[str], Path], packs: Any = None) -> None:
         self.config = config
@@ -413,12 +555,18 @@ class Gen3DTools:
         self.publish: Callable[[str, dict[str, Any]], Any] | None = None
         #: 3D 판 → 그것을 부른 손자리 판(대화). 클로드가 MCP 로 바로 부르면 판이 없어 `gen3d:<번호>` 로 보낸다.
         self._owners: dict[str, str] = {}
+        #: 3D 판이 뒤에서 끝났을 때(done · failed) 부르는 문 — runtime 이 「그 대화에 결과 글 붙이기」를 꽂는다(11-26 대표 결정 (가)).
+        #: (주인 판 번호, 3D 판 번호, 끝난 상태 · 영수증, 사람이 원한 꼴) — 주인이 있는 판에서 한 번만 부른다. 없으면 아무 일 없다.
+        self.on_finished: Callable[[str, str, dict[str, Any], str], Any] | None = None
+        self._finished_sent: set[str] = set()
+        #: 3D 판 → gen_3d 의 intent(figure · flat). 끝난 글에서 판 모양을 결함으로 말할지 가른다.
+        self._intents: dict[str, str] = {}
 
     # ── 목록 · 등록 ─────────────────────────────────────────────────────
     @property
     def ollama_tools(self) -> list[dict[str, Any]]:
         return [GEN_3D_CHECK_TOOL, GEN_3D_BLENDER_TOOL, GEN_3D_PREP_TOOL, GEN_3D_TOOL, GEN_3D_STATUS_TOOL, GEN_3D_PRINT_TOOL,
-                GEN_3D_VIEWS_TOOL, GEN_3D_FINISH_TOOL, GEN_3D_RENDER_TOOL, GEN_3D_EXPORT_TOOL, GEN_3D_SPLIT_PLAN_TOOL, GEN_3D_SPLIT_TOOL, GEN_3D_FIT_TEST_TOOL, GEN_3D_FIT_SET_TOOL]
+                GEN_3D_VIEWS_TOOL, GEN_3D_FINISH_TOOL, GEN_3D_RENDER_TOOL, GEN_3D_EXPORT_TOOL, GEN_3D_SPLIT_PLAN_TOOL, GEN_3D_SPLIT_TOOL, GEN_3D_FIT_TEST_TOOL, GEN_3D_FIT_SET_TOOL, GEN_3D_PART_TOOL]
 
     def enabled(self) -> bool:
         return self.packs is not None and self.packs.is_enabled(PACK_ID)
@@ -454,6 +602,8 @@ class Gen3DTools:
             (GEN_3D_FIT_TEST_TOOL, RiskLevel.L1, self.gen_3d_fit_test),
             # 틈 저장: 이후 나눠 뽑기의 구멍 크기를 바꾸는 설정 하나(사람이 말한 값).
             (GEN_3D_FIT_SET_TOOL, RiskLevel.L1, self.gen_3d_fit_set),
+            # 치수 부품: 새 칸(parts/<시각>/)에 새 파일만 — 모델 · 그래픽카드 안 씀 · 프린터로 보내지 않는다.
+            (GEN_3D_PART_TOOL, RiskLevel.L1, self.gen_3d_part),
         ):
             spec = tool["function"]
             gateway.register(ToolSpec(
@@ -477,20 +627,28 @@ class Gen3DTools:
                 text_models = LocalTextModels()
             except Exception:  # noqa: BLE001
                 text_models = None
-            self._runner = Gen3DRunner(out, bin_dir, models, text_models=text_models)
+            self._runner = Gen3DRunner(out, bin_dir, models, text_models=text_models,
+                                       pixal3d_dir=gen3d_pixal3d_dir(self.config), view_cost_data_dir=Path(self.config.data_dir))
             self._runner.on_change = self._emit
         return self._runner
+
+    @runner.setter
+    def runner(self, value: Gen3DRunner) -> None:
+        self._runner = value
 
     def _emit(self, gen_id: str) -> None:
         """`gen3d_stage` — 화면의 3D 무대(`ui/src/workspace/gen3dState.ts`)가 받는 모양으로.
 
         단계 안 비율은 실행기 칸 이름(`sub: {done, total}`)을 화면 칸(`part` · `parts`)으로 옮긴다. 남은 시간은 넣지 않는다.
         """
-        publish = self.publish
-        if publish is None or self._runner is None:
+        if self._runner is None:
             return
         found = self._runner.get(gen_id)
         if not found:
+            return
+        self._maybe_finished(gen_id, found)
+        publish = self.publish
+        if publish is None:
             return
         stage = dict(found.get("stage") or {})
         sub = stage.pop("sub", None) or {}
@@ -503,7 +661,27 @@ class Gen3DTools:
             "stages": found.get("stages") or [], "image": found.get("image"), "vram_mib": found.get("vram_mib"),
             "receipt": found.get("receipt"), "error": found.get("error"), "swap": found.get("swap"),
         }
+        receipt = found.get("receipt") or {}
+        if found.get("error") and receipt.get("error") == found["error"] and receipt.get("did"):
+            payload["error"] = receipt["did"]
         publish("gen3d_stage", {key: value for key, value in payload.items() if value is not None})
+
+    def result_attaches(self, gen_id: str) -> bool:
+        """이 판의 결과가 끝나면 그 대화에 저절로 붙는가 — 주인 판이 있고 붙이는 문이 꽂혀 있을 때만 참."""
+        return bool(self.on_finished is not None and self._owners.get(gen_id))
+
+    def _maybe_finished(self, gen_id: str, found: dict[str, Any]) -> None:
+        if str(found.get("state") or "") not in {"done", "failed"}:
+            return
+        owner = self._owners.get(gen_id)
+        callback = self.on_finished
+        if not owner or callback is None or gen_id in self._finished_sent:
+            return
+        self._finished_sent.add(gen_id)
+        try:
+            callback(owner, gen_id, found, self._intents.get(gen_id, ""))
+        except Exception:  # noqa: BLE001, S110 — 붙이기가 실패해도 3D 판 · 무대 알림은 그대로 간다
+            pass
 
     def shutdown(self) -> None:
         if self._runner is not None:
@@ -541,20 +719,90 @@ class Gen3DTools:
             printer=str(arguments.get("printer") or "").strip() or None, detail=str(arguments.get("detail") or "auto"),
             orientation=str(arguments.get("orientation") or "").strip() or None,
             floor_cut_mm=arguments.get("floor_cut_mm"),
+            # 글자 "false" 를 참으로 읽지 않게(bool("false") 는 True)
+            shape_clean=arguments.get("shape_clean") is True or str(arguments.get("shape_clean")).strip().lower() in {"1", "true", "yes", "예"},
         )
 
     def gen_3d(self, arguments: dict[str, Any]) -> dict[str, Any]:
         owner = str(arguments.pop("__job_id", "") or "").strip()
+        intent = str(arguments.get("intent") or "").strip().lower()
+        if intent and intent not in INTENTS:
+            return {"ok": False, "error": f"intent 는 {list(INTENTS)} 가운데서 — 받은 것: {intent}"}
+        gate = self._intent_gate(arguments, intent)
+        if gate is not None:
+            return gate
         try:
             job_id = self.submit(arguments)
         except Gen3DError as exc:
             return {"ok": False, "error": str(exc)}
+        if intent:
+            self._intents[job_id] = intent
         if owner:
             self._owners[job_id] = owner
             # 판 주인이 정해진 뒤 한 번 더 — 처음 알림은 주인 없이 나갔을 수 있다. 실행기와 같은 문(실패를 삼킨다)으로 보낸다.
             self.runner._notify(job_id)
+        if self.result_attaches(job_id):
+            # ★ 11-26 맥 실물(g3_20261126_230650_d6cefd): 판이 상태를 거듭 묻고 열린 사람인 탭에 browser_wait 를 걸어 걸음 12개를 태운 뒤
+            #   partial 로 끝났고, 「끝나면 알려드릴게요」는 지킬 수 없는 약속이었다. 이제 끝나면 결과가 그 대화에 붙는다 — 판은 기다리지 않는다
+            #   (agent `_pack_handoff` 가 첫 「아직 굽는 중」 확인 뒤 판을 접는다).
+            return {"ok": True, "job_id": job_id, "result_attaches": True,
+                    "instruction": "뒤에서 돈다. 끝나면 결과(파일 · 영수증 · 판 검사)가 이 대화에 저절로 붙는다 — 기다리지 말고, "
+                                   "맡겼다는 것과 3D 무대에서 진행이 보인다는 것만 답해라. 걸릴 시간을 짐작해 쓰지 마라."}
         return {"ok": True, "job_id": job_id,
-                "instruction": "뒤에서 돈다. gen_3d_status(job_id) 로 단계 · 영수증을 받아라 — 512 는 보통 1~3분."}
+                "instruction": "뒤에서 돈다. gen_3d_status(job_id) 로 단계 · 영수증을 받아라 — 512 는 보통 1~3분(12GB 카드 실측)."}
+
+    def _intent_gate(self, arguments: dict[str, Any], intent: str) -> dict[str, Any] | None:
+        """손자리가 **보통 그림**(gen_image purpose=plain)으로 그린 것을 굽기 전에 — 사람이 원한 꼴을 가른다(11-26 대표 결정 2).
+
+        11-26 맥 실물: 「캐릭터로 그려 줘」(스티커 그림 · plain) → 「3D 로」 → 흰 테두리 판에 붙은 스탠드가 나왔다(판 검사 0.71).
+        판 모양은 늘 결함이 아니다(스탠드 · 키링을 원하는 사람도 있다). 그래서 막지 않고 **다음 할 일**을 돌려준다:
+        figure → 같은 글로 3D 용 그림(purpose=for_3d)을 먼저 · flat → 그대로 굽기 · 없음 → 사람에게 한 줄로 묻기.
+        사람이 준 사진 · 그림은 출처를 모르니 여기서 막지 않는다(굽기 전 평면 그림 눈금은 양방향 표본 n=2 라 아직 안 붙인다).
+
+        ★ 11-27 PC 실물: 출처(purpose=plain)**만** 보고 막아, 이미 명암 · 하이라이트가 있는 피규어 렌더(mascot_eye_v2 · 명암 폭 88.4)를
+          대표가 「굽자」 한 판(intent=figure)에서 `redraw_for_3d` 로 거절했다 — 모델은 그림을 다른 폴더로 복사해 기록 없이 우회했다.
+          그래서 **그림 자체**도 본다(`check.shade_range` · 표본 n=43 · 평면 5장 ≤11.2 · 입체 38장 ≥26.3 · 문턱 24).
+          사람이 입체를 말했고(figure) 그림이 이미 명암 있는 그림이면 그대로 굽는다. 의도를 안 말했으면 묻는 것은 그대로 —
+          다만 「입체」 길이 다시 그리기 대신 그대로 굽기다. 못 재면(None) 예전대로 막는다. 평면 스티커(11-26 맥 고양이 11.2)는 계속 걸린다.
+        """
+        if intent == "flat":
+            return None
+        raw = str(arguments.get("image_path") or "").strip()
+        if not raw:
+            return None
+        try:
+            image = self._resolve(raw)
+        except Exception:  # noqa: BLE001 — 경로 문제는 submit 이 같은 검사로 말한다
+            return None
+        made = made_by_genimage(image)
+        if not made or str(made.get("purpose") or "plain") != "plain":
+            return None
+        from .gen3d.check import SHADE_SOLID, shade_range
+
+        shade = shade_range(image)
+        already_solid = shade is not None and shade >= SHADE_SOLID
+        if intent == "figure" and already_solid:
+            return None
+        redraw = {"tool": "gen_image", "arguments": {"prompt": str(made.get("prompt_given") or ""), "purpose": "for_3d",
+                                                     "refs": [str(image)]}}
+        if already_solid:
+            # 이미 입체로 그린 그림 — 「입체」 길은 다시 그리기가 아니라 그대로 굽기다(묻는 것은 그대로).
+            redraw = {"tool": "gen_3d", "arguments": {"image_path": str(image), "intent": "figure"},
+                      "why": f"이미 명암 있는 그림이다(명암 폭 {shade} ≥ {SHADE_SOLID:g}) — 다시 그리지 않고 그대로 굽는다"}
+        if intent == "figure":
+            return {"ok": False, "error": "redraw_for_3d",
+                    "why": "이 그림은 보통 그림(purpose=plain)이다 — 명암 없는 평면 그림은 TRELLIS 가 판에 붙은 부조로 굽는다(TRELLIS.2#45).",
+                    "next": [{"do": "입체로 굽기 전에 3D 용 그림을 먼저 그린다", **redraw},
+                             {"do": "그 그림으로 gen_3d(intent=figure)"}]}
+        return {"ok": False, "error": "needs_intent",
+                "why": "손자리가 그린 보통 그림이라 입체로 구우면 뒤에 판이 붙을 수 있다 — 사람이 원하는 꼴에 따라 길이 다르다.",
+                "next": [
+                    {"if": "사람이 인형 · 피규어 · 입체를 말했다", **redraw,
+                     **({} if already_solid else {"then": "그 그림으로 gen_3d(intent=figure)"})},
+                    {"if": "사람이 스탠드 · 판 · 키링 · 받침대를 말했다", "tool": "gen_3d", "arguments": {"image_path": str(image), "intent": "flat"}},
+                    {"if": "말에 둘 다 없다", "tool": "ask_user",
+                     "question": "입체 인형으로 만들까요, 아니면 이 그림 그대로 스탠드 · 키링 같은 판 모양으로 만들까요?"},
+                ]}
 
     def gen_3d_check(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """입력 판정의 「사실」 쪽(ADR-3D-1). 그림 경로는 만들기와 같은 검사를 지난다."""
@@ -606,14 +854,29 @@ class Gen3DTools:
 
     def gen_3d_views(self, arguments: dict[str, Any]) -> dict[str, Any]:
         self._require_enabled()
+        job_id = str(arguments.get("job_id") or "").strip()
+        found = self.runner.get(job_id)
+        if found is None:
+            raise ValueError(f"job_not_found: {job_id}")
+        verdict = eyes.needs_eye(found.get("receipt"))
+        force = str(arguments.get("force_view")).strip().lower() in {"1", "true", "yes", "예"}
+        if not force and not verdict["needed"]:
+            return {"ok": True, "skipped": True, "needs_eye": verdict, "hint": verdict["why"][0]}
         try:
-            out = self.runner.views(str(arguments.get("job_id") or "").strip(),
+            out = self.runner.views(job_id,
                                     source=str(arguments.get("source") or "model"),
                                     zoom=str(arguments.get("zoom") or "").strip() or None,
                                     grid=int(arguments.get("grid") or 0))
         except Gen3DError as exc:
             return {"ok": False, "error": str(exc)}
-        return {"ok": True, **out}
+        paths = out.get("files") or [out["file"]]
+        cost = eyes.view_cost(paths)
+        note_view_cost = getattr(self.runner, "note_view_cost", None)
+        if callable(note_view_cost):
+            note_view_cost(job_id, cost)
+        else:
+            eyes.host_view_cost(Path(self.config.data_dir), job_id, add=cost)
+        return {"ok": True, **out, "view_cost": cost}
 
     def gen_3d_finish(self, arguments: dict[str, Any]) -> dict[str, Any]:
         self._require_enabled()
@@ -723,10 +986,45 @@ class Gen3DTools:
         return {"ok": True, "saved": saved,
                 "instruction": "이제 gen_3d_split 의 핀 구멍이 이 틈을 쓴다(영수증 clearance_from 에 적힌다)."}
 
+    def gen_3d_part(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """치수 부품(레시피 + 숫자) — 설계 docs/설계_3D3차_전체정리_2026-11-24.ko.md §4."""
+        import time as _time
+        from .gen3d.parts import RECIPES, PartError, make_part, recipe_card
+
+        self._require_enabled()
+        name = str(arguments.get("recipe") or "").strip()
+        if not name:
+            return {"ok": True, "recipes": [recipe_card(k) for k in RECIPES],
+                    "instruction": "레시피를 고르고, 사람에게 빠진 치수를 물은 뒤 recipe · params 로 다시 부른다."}
+        params = arguments.get("params") or {}
+        if not isinstance(params, dict):
+            return {"ok": False, "error": "params 는 {칸 이름: 숫자} 꼴"}
+        out = self.runner.out_root / "parts" / f"{name}_{_time.strftime('%Y%m%d_%H%M%S')}"
+        try:
+            receipt = make_part(name, params, out, slice_it=bool(arguments.get("slice")),
+                                printer=str(arguments.get("printer") or "").strip() or "Bambu Lab X2D")
+        except PartError as exc:
+            return {"ok": False, "error": str(exc), "card": recipe_card(name) if name in RECIPES else None}
+        return {"ok": True, "folder": str(out), **receipt}
+
     def gen_3d_status(self, arguments: dict[str, Any]) -> dict[str, Any]:
         self._require_enabled()
         job_id = str(arguments.get("job_id") or "").strip()
         found = self.runner.get(job_id)
         if found is None:
             return {"ok": False, "error": f"job_not_found: {job_id}"}
-        return {"ok": True, **found}
+        out: dict[str, Any] = {"ok": True, **found}
+        total = (found.get("receipt") or {}).get("host_view_cost")
+        out["host_view_cost"] = total if total is not None else eyes.host_view_cost(Path(self.config.data_dir), job_id)
+        if found.get("state") in {"done", "failed"}:
+            out["needs_eye"] = eyes.needs_eye(found.get("receipt"))
+        stage = found.get("stage")
+        if isinstance(stage, dict) and stage_label(stage.get("index")):
+            # 무대와 같은 이름(번호에서 고름) — 로그 이름(「preprocess … BiRefNet」)을 모델이 따로 옮기지 않게.
+            out["stage"] = {**stage, "label": stage_label(stage.get("index"))}
+            out["stage_label"] = f"{stage_label(stage.get('index'))} ({stage.get('index')}/{len(STAGE_LABELS)})"
+        if self._intents.get(job_id):
+            out["intent"] = self._intents[job_id]
+        if found.get("state") in {"queued", "running"} and self.result_attaches(job_id):
+            out["result_attaches"] = True
+        return out

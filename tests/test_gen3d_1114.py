@@ -382,7 +382,7 @@ class _Config:
 def test_the_pack_loads_off_with_two_tools(tmp_path: Path) -> None:
     registry = PackRegistry(PACKS_DIR, tmp_path / "data")
     pack = {p["id"]: p for p in registry.listing()["packs"]}["gen3d"]
-    assert pack["tools"] == ["gen_3d_check", "gen_3d_blender", "gen_3d_prep", "gen_3d", "gen_3d_status", "gen_3d_print", "gen_3d_views", "gen_3d_finish", "gen_3d_render", "gen_3d_export", "gen_3d_split_plan", "gen_3d_split", "gen_3d_fit_test", "gen_3d_fit_set"]
+    assert pack["tools"] == ["gen_3d_check", "gen_3d_blender", "gen_3d_prep", "gen_3d", "gen_3d_status", "gen_3d_print", "gen_3d_views", "gen_3d_finish", "gen_3d_render", "gen_3d_export", "gen_3d_split_plan", "gen_3d_split", "gen_3d_fit_test", "gen_3d_fit_set", "gen_3d_part"]
     assert pack["enabled"] is False
     manifest = json.loads((PACKS_DIR / "gen3d" / "pack.json").read_text(encoding="utf-8"))
     binary = next(m for m in manifest["models"] if m["kind"] == "binary")
@@ -395,7 +395,7 @@ def test_a_disabled_pack_hides_and_refuses(tmp_path: Path) -> None:
     with pytest.raises(PermissionError, match="pack_disabled"):
         tools.gen_3d({"image_path": str(tmp_path / "x.png")})
     on = Gen3DTools(_Config(tmp_path), resolve=lambda raw: Path(raw), packs=_Packs(True))
-    assert [t["function"]["name"] for t in on.active_ollama_tools] == ["gen_3d_check", "gen_3d_blender", "gen_3d_prep", "gen_3d", "gen_3d_status", "gen_3d_print", "gen_3d_views", "gen_3d_finish", "gen_3d_render", "gen_3d_export", "gen_3d_split_plan", "gen_3d_split", "gen_3d_fit_test", "gen_3d_fit_set"]
+    assert [t["function"]["name"] for t in on.active_ollama_tools] == ["gen_3d_check", "gen_3d_blender", "gen_3d_prep", "gen_3d", "gen_3d_status", "gen_3d_print", "gen_3d_views", "gen_3d_finish", "gen_3d_render", "gen_3d_export", "gen_3d_split_plan", "gen_3d_split", "gen_3d_fit_test", "gen_3d_fit_set", "gen_3d_part"]
 
 
 def test_the_image_path_goes_through_the_file_tool_check(tmp_path: Path) -> None:
@@ -529,7 +529,8 @@ def _platform_runner(tmp_path: Path, platform: str, *, free: int | None = 12000,
     used = iter([4000, 9000, 10500, 9800] + [5000] * 1000)
     return Gen3DRunner(tmp_path / "out", bin_dir, models, popen=popen, vram_probe=lambda gpu: next(used), poll_sec=0.01,
                        platform=platform, free_probe=free_probe, total_probe=lambda: total,
-                       proc_probe=lambda pid: 5800, text_models=text_models)
+                       proc_probe=lambda pid: 5800, text_models=text_models,
+                       card_count=lambda: 2)  # 기본은 집 PC 꼴(카드 둘) — 기계마다 nvidia-smi 결과가 달라도 같게(11-23)
 
 
 def _phases(runner: Gen3DRunner) -> list[str]:

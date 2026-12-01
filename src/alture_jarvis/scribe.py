@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -180,7 +181,11 @@ def card_id(row: dict[str, Any]) -> str:
     """카드의 이름표. 2차 이전 카드는 이름표가 없어 같은 셈으로 만든다(세션 · 줄 · 칸 · 글이 같으면 같은 이름)."""
     if row.get("id"):
         return str(row["id"])
-    digest = hashlib.sha1(f"{row.get('kind')}|{row.get('text')}".encode("utf-8")).hexdigest()[:6]
+    content = f"{row.get('kind')}|{row.get('text')}"
+    folder = row.get("folder")
+    if folder and Path(folder).is_absolute():
+        content = f"{folder}|{row.get('session')}|{content}"
+    digest = hashlib.sha1(content.encode("utf-8")).hexdigest()[:6]
     return f"{str(row.get('session') or '')[:8]}-{row.get('line')}-{digest}"
 
 
@@ -754,6 +759,15 @@ def pick_turns(cards: list[dict[str, Any]], turns: list[Turn], *, per_card: int 
     return picked, view
 
 
+def _folder_key(folder: Path) -> str:
+    return os.path.normcase(str(folder.expanduser().resolve()))
+
+
+def configured_folders(config: Any) -> list[Path]:
+    value = str(getattr(config, "scribe_folders", "") or "")
+    return [Path(part.strip()).expanduser() for part in value.split(";") if part.strip()]
+
+
 class Scribe:
     """노는 시간에 한 덩어리씩 — 동의한 폴더의 클로드 코드 기록을 **지난번 읽은 자리부터** 읽고 초안 항목을 쌓는다.
 
@@ -799,23 +813,49 @@ class Scribe:
         return state
 
     def _rows(self) -> list[dict[str, Any]]:
+        rows = []
         try:
-            text = (self.root / "cards.jsonl").read_text(encoding="utf-8")
+            with (self.root / "cards.jsonl").open("rb") as handle:
+                for raw in handle:
+                    try:
+                        row = json.loads(raw)
+                        if not isinstance(row, dict):
+                            continue
+                        for field in ("line", "after_line", "check_line", "reopen_after", "read_to"):
+                            if field in row:
+                                row[field] = int(row[field])
+                        if any(row.get(k) is not None and not isinstance(row[k], str)
+                               for k in ("kind", "text", "folder", "session", "op")):
+                            continue
+                        if any(not isinstance(row[k], list) for k in ("topics", "ids") if k in row):
+                            continue
+                        # JSON에 이스케이프된 잘못된 유니코드도 이 한 줄에서 거른다.
+                        json.dumps(row, ensure_ascii=False).encode("utf-8")
+                    except (ValueError, TypeError, OverflowError):
+                        continue
+                    rows.append(row)
         except OSError:
             return []
-        rows = []
-        for raw in text.splitlines():
-            try:
-                row = json.loads(raw) if raw.strip() else None
-            except ValueError:
-                continue
-            if isinstance(row, dict):
-                rows.append(row)
         return rows
 
-    def _split(self, session: str = "") -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """(열린 카드, 닫기 줄) — 닫힌 카드는 열린 목록에서 빠진다. 세션을 주면 그 세션 것만."""
-        rows = [row for row in self._rows() if not session or str(row.get("session") or "").startswith(session)]
+    def _session_rows(self, session: str, folder: Path | None = None, *, legacy: bool = False) -> list[dict[str, Any]]:
+        if folder is None:
+            return [row for row in self._rows() if not session or str(row.get("session") or "").startswith(session)]
+        key = _folder_key(folder)
+        allowed = {key}
+        if legacy:
+            # 기존 서기의 닫기·되읽기 전용. 당시 읽은 기록이 하나로 식별될 때만 옛 줄을 대조한다.
+            recorded = {_folder_key(path.parent) for raw in self._state()
+                        if (path := Path(raw)).stem == session}
+            if recorded == {key}:
+                allowed.update(("", folder.name))
+        return [row for row in self._rows()
+                if row.get("session") == session and (row.get("folder") or "") in allowed]
+
+    def _split(self, session: str = "", *, folder: Path | None = None,
+               legacy: bool = False) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """(열린 카드, 닫기 줄). 인계에서는 전체 폴더와 세션이 일치한 줄만 쓴다."""
+        rows = self._session_rows(session, folder, legacy=legacy)
         # 줄 순서대로 — 닫기 뒤의 다시 열기(`op: reopen`, 잘못 닫은 것을 사람 · 클로드가 되돌림)가 이긴다. 둘 다 지우지 않고 남는다.
         shut: dict[str, dict[str, Any]] = {}
         guard: dict[str, int] = {}
@@ -844,17 +884,17 @@ class Scribe:
         """나중에 붙인 주제(`op: tag`) — 카드 이름표 → 주제. 같은 카드에 또 붙으면 나중 것."""
         return {str(row.get("id")): list(row.get("topics") or []) for row in rows if row.get("op") == "tag"}
 
-    def all_cards(self, session: str = "") -> list[dict[str, Any]]:
+    def all_cards(self, session: str = "", *, folder: Path | None = None) -> list[dict[str, Any]]:
         """열린 카드 + 닫힌 카드(주제까지) — 색인용. 닫혀도 「어디서 했나」는 남는다."""
-        rows = [row for row in self._rows() if not session or str(row.get("session") or "").startswith(session)]
+        rows = self._session_rows(session, folder, legacy=True)
         tags = self._tags(rows)
         return [({**row, "topics": tags[card_id(row)]} if not row.get("topics") and card_id(row) in tags else row)
                 for row in rows if not row.get("op")]
 
-    def topics(self, session: str = "") -> list[str]:
+    def topics(self, session: str = "", *, folder: Path | None = None) -> list[str]:
         """지금 있는 주제 — 자주 · 최근에 쓴 것부터(완충 ①의 목록)."""
         count: dict[str, list[Any]] = {}
-        for card in self.all_cards(session):
+        for card in self.all_cards(session, folder=folder):
             for topic in card.get("topics") or []:
                 key = topic_key(topic)
                 if key and key != topic_key(NO_TOPIC):
@@ -875,10 +915,12 @@ class Scribe:
         if not cards:
             return {"done": False, "why": "읽을 새 말이 없음"}
         session = str(cards[-1].get("session") or "")
-        batch = [card for card in cards if str(card.get("session") or "") == session][-self.TAG_BATCH:]
+        folder = cards[-1].get("folder")
+        batch = [card for card in cards if str(card.get("session") or "") == session
+                 and card.get("folder") == folder][-self.TAG_BATCH:]
         listing = "\n".join(f"[t{n}] ({KIND_NAMES.get(card.get('kind'), card.get('kind'))} · 줄 {card.get('line')}) {card.get('text')}"
                             for n, card in enumerate(batch, start=1))
-        known = self.topics(session)
+        known = self.topics(session, folder=Path(folder) if folder and Path(folder).is_absolute() else None)
         body = listing + ("\n\n=== 지금 있는 주제 ===\n" + " · ".join(known[:TOPIC_LIST_MAX]) if known else "")
         data = _parse(asked(_TAG_SYSTEM, body))
         rows = []
@@ -905,18 +947,28 @@ class Scribe:
         _, closes = self._split()
         known = {str(row.get("id")): row for row in closes}
         # 다시 연 그 순간까지 서기가 읽은 줄 — 이 줄 이하의 말로는 다시 못 닫는다.
-        read_to = {Path(path).stem: max(int(pos.get("line") or 0), int(pos.get("rc_line") or 0))
-                   for path, pos in self._state().items()}
+        positions = self._state()
+
+        def read_to(card: dict[str, Any]) -> int:
+            session = card.get("session")
+            folder = card.get("folder")
+            matches = [pos for raw, pos in positions.items()
+                       if (path := Path(raw)).stem == session
+                       and folder in (_folder_key(path.parent), path.parent.name, None, "")]
+            if len(matches) == 1:
+                return max(matches[0].get("line", 0), matches[0].get("rc_line", 0))
+            return 0
+
         rows = [{"op": "reopen", "id": key, "why": str(why)[:200], "session": known[key].get("session"),
                  "folder": known[key].get("folder"),
-                 "after_line": max(read_to.get(str(known[key].get("session") or ""), 0), int(known[key].get("line") or 0))}
+                 "after_line": max(read_to(known[key]), int(known[key].get("line") or 0))}
                 for key in ids if key in known and why.strip()]
         self._append(rows)
         return len(rows)
 
-    def active(self, session: str) -> list[dict[str, Any]]:
+    def active(self, session: str, *, folder: Path | None = None) -> list[dict[str, Any]]:
         """모델에게 보일 열린 카드 — 그 세션의 남은 일(최근 30) + 정한 것(최근 15). 프롬프트가 끝없이 커지지 않게."""
-        cards, _ = self._split(session)
+        cards, _ = self._split(session, folder=folder, legacy=True)
         opens = [card for card in cards if card.get("kind") == "open"][-30:]
         decided = [card for card in cards if card.get("kind") == "decided"][-15:]
         return sorted(opens + decided, key=lambda card: int(card.get("line") or 0))
@@ -980,7 +1032,7 @@ class Scribe:
             pos = state.get(str(log))
             if pos is None:
                 continue
-            active = self.active(log.stem)
+            active = self.active(log.stem, folder=log.parent)
             if "rc_offset" not in pos:
                 if not active:
                     pos.update(rc_offset=pos["offset"], rc_line=pos["line"])
@@ -1046,8 +1098,8 @@ class Scribe:
             if pos is None or int(pos.get("rc_offset", pos["offset"])) < int(pos["offset"]):
                 continue
             read_to = int(pos["line"])
-            cards, _ = self._split(log.stem)
-            window = {card_id(card) for card in self.active(log.stem)}
+            cards, _ = self._split(log.stem, folder=log.parent, legacy=True)
+            window = {card_id(card) for card in self.active(log.stem, folder=log.parent)}
             old = [card for card in cards if card.get("kind") in CLOSABLE and card_id(card) not in window
                    and read_to - swept.get(card_id(card), -self.SWEEP_AGAIN_LINES) >= self.SWEEP_AGAIN_LINES
                    and int(card.get("line") or 0) < read_to]
@@ -1076,15 +1128,23 @@ class Scribe:
             closes, mentions = check_cards(picked, asked, batch, view=view) if picked else ([], [])
         except _Cancelled:
             return {"done": False, "why": "사람 일이 와서 비켰다", "log": log.name}
-        tail = {"session": log.stem, "folder": log.parent.name}
+        tail = {"session": log.stem, "folder": _folder_key(log.parent)}
         # 대 본 기록은 닫힌 것이 없어도 남긴다 — 다음 차례에 다른 카드로 넘어가게(돌아가며).
         self._append([{**row, **tail} for row in closes + mentions]
                      + [{"op": "sweep", "ids": [card_id(card) for card in batch], "read_to": read_to, "turns": len(picked), **tail}])
         return {"done": True, "log": log.name, "swept": len(batch), "turns": len(picked), "closed": len(closes),
                 "checked": len(mentions)}
 
-    def handoff(self, session: str, *, budget: int = HANDOFF_CHARS) -> tuple[str, dict[str, Any]]:
+    def handoff(self, session: str, *, budget: int = HANDOFF_CHARS,
+                reference_folder: Path | None = None) -> tuple[str, dict[str, Any]]:
         """압축 직후 넘기는 카드 글(`render_handoff`) — 그 세션의 열린 카드 전부에서 고른다(최근 40장만이 아니라)."""
+        if reference_folder is not None:
+            # 이어받기에는 동의한 기록 폴더의 정확한 세션만. 닫기·다시 열기를 적용한 뒤 참고할 종류를 고른다.
+            if not session or _folder_key(reference_folder) not in {_folder_key(f) for f in self.folders}:
+                return "", {}
+            cards, _ = self._split(session, folder=reference_folder)
+            facts = [card for card in cards if card.get("kind") in {"decided", "dropped", "corrected"}]
+            return render_handoff(facts, budget=budget)
         cards, closes = self._split(session)
         return render_handoff(cards, closes, budget=budget)
 
@@ -1119,16 +1179,16 @@ class Scribe:
                 return {"done": False, "why": "사람 일이 와서 비켰다"}
         log, chunk, next_pos = found
         before = self._state().get(str(log), {})
-        active = self.active(log.stem)
+        active = self.active(log.stem, folder=log.parent)
         try:
-            items = draft(chunk, asked, known=active, topics=self.topics(log.stem))
-            known, _ = self._split(log.stem)
+            items = draft(chunk, asked, known=active, topics=self.topics(log.stem, folder=log.parent))
+            known, _ = self._split(log.stem, folder=log.parent, legacy=True)
             fresh: list[dict[str, Any]] = []
             for item in items:
                 # 이미 적힌 말을 또 적지 않는다 — 같은 세션의 열린 카드와 같은 이야기면 건너뛴다.
                 if any(_same_story(item["text"], card.get("text")) for card in known + fresh):
                     continue
-                row = {**item, "session": log.stem, "folder": log.parent.name}
+                row = {**item, "session": log.stem, "folder": _folder_key(log.parent)}
                 row["id"] = card_id(row)
                 fresh.append(row)
             # ★ 닫기는 새 카드 쓰기와 **따로** 부른다 (3차 · 2026-10-23 밤). 한 부르기에 둘을 같이 시켰더니 끝낸 말이 바로 그 조각에 있어도
@@ -1138,7 +1198,7 @@ class Scribe:
         except _Cancelled:
             # 둘 중 하나라도 끊기면 이 조각은 통째로 다음 차례에 — 새 카드만 남고 닫기는 영영 안 하는 일이 없게.
             return {"done": False, "why": "사람 일이 와서 비켰다", "log": log.name}
-        tail = {"session": log.stem, "folder": log.parent.name}
+        tail = {"session": log.stem, "folder": _folder_key(log.parent)}
         self._append(fresh + [{**row, **tail} for row in closes + mentions])
         state = self._state()
         # 되읽기가 이미 따라와 있었으면 같이 옮긴다. 2차 이전 기록(되읽기 자리 없음)에 열린 카드가 있으면 옮기지 않는다 —
@@ -1168,7 +1228,7 @@ class Scribe:
             closes, mentions = check_cards(turns, asked, earlier)
         except _Cancelled:
             return {"done": False, "why": "사람 일이 와서 비켰다", "log": log.name}
-        self._append([{**row, "session": log.stem, "folder": log.parent.name} for row in closes + mentions])
+        self._append([{**row, "session": log.stem, "folder": _folder_key(log.parent)} for row in closes + mentions])
         self._caught_up(log, rc)
         return {"done": True, "log": log.name, "reconciled": True, "turns": len(turns), "closed": len(closes),
                 "checked": len(mentions)}

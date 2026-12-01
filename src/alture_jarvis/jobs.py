@@ -15,12 +15,13 @@ from .config import axis_build_ids, build_id
 from .events import EventBus
 from .models import ApprovalStatus, JobStatus, RiskLevel
 from .sqlite_schema import add_column_if_missing
+from .unicode_text import scalar_text
 
 LOG = logging.getLogger(__name__)
 
 
 def _json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return scalar_text(json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True))
 
 
 def _decode(value: str | None, default: Any) -> Any:
@@ -83,6 +84,10 @@ class JobStore:
                 CREATE INDEX IF NOT EXISTS idx_jobs_created
                     ON jobs(created_at);
 
+                CREATE TABLE IF NOT EXISTS delegated_workspaces (
+                    job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+                    state_json TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS approvals (
                     nonce TEXT PRIMARY KEY,
                     job_id TEXT,
@@ -451,6 +456,13 @@ class JobStore:
                      expires_at = excluded.expires_at""",
                 (job_id, _json(state), now, now, now + max(60, ttl_sec)),
             )
+
+    def result_file_owners(self) -> set[str]:
+        # 오래 달리는 중이거나 아직 재개 가능한 판의 원문은 정리 대상에서 뺀다.
+        with self._connect() as conn:
+            return {row[0] for row in conn.execute(
+                "SELECT job_id FROM agent_checkpoints WHERE expires_at >= ? "
+                "UNION SELECT id FROM jobs WHERE status = ?", (time.time(), JobStatus.RUNNING.value))}
 
     def get_agent_checkpoint(self, job_id: str) -> dict[str, Any] | None:
         now = time.time()
@@ -825,6 +837,23 @@ class JobStore:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM approvals WHERE nonce = ?", (nonce,)).fetchone()
         return self._row(row)
+
+    def delegated_workspace(self, job_id: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT state_json FROM delegated_workspaces WHERE job_id = ?", (job_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def save_delegated_workspace(self, job_id: str, state: dict) -> None:
+        with self._connect() as conn:
+            conn.execute("INSERT INTO delegated_workspaces VALUES (?, ?)", (job_id, _json(state)))
+
+    def consumed_scope_expiry(self, job_id: str, name: str, scope: dict) -> float:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT MAX(expires_at) FROM approvals WHERE job_id=? AND tool_name=? AND arguments_json=? AND status=?",
+                (job_id, name, _json(scope), ApprovalStatus.CONSUMED.value),
+            ).fetchone()
+        return float(row[0] or 0)
 
     def find_approved(
         self, *, job_id: str, tool_name: str, arguments: dict[str, Any]

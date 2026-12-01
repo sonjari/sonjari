@@ -1,18 +1,33 @@
 """맥(macOS) 전용 작은 함수들 (2026-11-03 맥판 · 설계 `docs/설계_맥판_1103.md` D1).
 
 윈도우 쪽은 이미 있는 `os.name` / `sys.platform` 가드 옆에 그대로 두고, 맥 갈래에서 부를 것만 여기 모은다.
-여기 함수는 **실패해도 예외를 던지지 않는다** — 맥 OS 층이 실패했다고 일을 멈추지 않는다(설계 §5).
+탐지 함수는 실패하면 빈 결과를 준다. 설정 파일의 권한 복사 실패는 호출자에게 알린다.
 윈도우에서 import 해도 아무 일도 안 한다(맨 위에 맥 전용 import 없음).
 """
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
 from typing import Callable
 
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
+
+if sys.platform == "darwin":
+    import ctypes
+
+    _copyfile = ctypes.CFUNCTYPE(
+        ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint32, use_errno=True,
+    )(("copyfile", ctypes.CDLL(None)))
+
+
+def copy_config_metadata(path: Path, target: Path) -> None:
+    """Copy the source ACL and extended attributes before publishing a config."""
+    if _copyfile(os.fsencode(path), os.fsencode(target), None, 1 | 4):  # COPYFILE_ACL | COPYFILE_XATTR
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
 
 #: 클로드 데스크톱 앱(일렉트론)의 본 실행 파일 끝. **대소문자를 가린다** — 클로드 코드 CLI 는
 #: `…/claude-code/<판>/<해시>/claude.app/Contents/MacOS/claude`(소문자)라 소문자로 비교하면 둘이 섞인다.

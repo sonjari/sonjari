@@ -28,7 +28,7 @@ from .transcript_policy import PROMISED_ACTION, _ANSWER_BODY_LINE, _PAGE_READ_TO
 #: 다시 써도 예고로 끝난 답 끝에 붙이는 한 줄 (2026-10-02 공개 전 필수 ④). 실행 안 된 일을 한 것처럼 두지 않는다.
 #: 바닥선을 채운 뒤 모델에게 주는 마무리 한 번 — 도구 최대 이만큼 · 시간 이만큼(초). 넘기면 지금처럼 닫는다.
 _GOAL_MET_CLOSING_STEPS = 3
-#: 정렬·필터 칸이 있는 조작형 판의 마무리 여유(위치 입력 → 후보 고르기 → 결과 열기가 한 덩어리다).
+#: 최근 값을 넣은 판의 마무리 여유(위치 입력 → 후보 고르기 → 결과 열기).
 _GOAL_MET_CLOSING_STEPS_MANIPULATION = 8
 _GOAL_MET_CLOSING_SEC = 120.0
 
@@ -389,6 +389,28 @@ _ENTRY_STEP_TOOLS = frozenset({"browser_fill", "browser_fill_form", "browser_sel
 _PRESS_STEP_TOOLS = frozenset({"browser_click", "browser_click_confirmed", "browser_click_at", "browser_press"})
 
 
+def operating_screen_lately(steps: list[dict[str, Any]], *, window: int = 6) -> bool:
+    """최근 걸음에서 값을 넣었나(입력 실패 증거 없음) — 바닥선을 채운 뒤 마무리 여유를 조작형으로 줄지 가른다.
+
+    ★ 2026-12-01 대표 CGV 판 a0e4319d: 계획은 라우터 바닥선 「대상 1개 읽기」뿐이라 첫 페이지에서 목표 달성이 켜졌고,
+      필터 칸이 없어 마무리 여유 3걸음 — 극장 고르기 도중에 잘려 예고로 끝났다. 처음엔 「최근 4걸음에 누르기 · 넣기」로 넓혔으나
+      아스트라 검토(12-01)가 기사 링크 한 번 · Escape 만 눌러도 8걸음이 되는 것을 재현 → **값 넣기**(최근 6걸음)만 조작으로 본다.
+      CGV 판은 「여수」를 넣은 걸음이 마무리 직전 6걸음 안에 있었다.
+    """
+    return window > 0 and any(
+        step.get("ok") and step.get("tool") in _ENTRY_STEP_TOOLS
+        and (step.get("evidence") or {}).get("verified") is not False
+        for step in steps[-window:]
+    )
+
+
+def goal_met_closing_steps(config: Any, steps: list[dict[str, Any]]) -> int:
+    """기본 마무리 3걸음을 보장하고 입력 뒤 추가 여유만 자율 예산에서 꺼낸다."""
+    if operating_screen_lately(steps):
+        return max(_GOAL_MET_CLOSING_STEPS, min(_GOAL_MET_CLOSING_STEPS_MANIPULATION, cap_room(config, steps)))
+    return _GOAL_MET_CLOSING_STEPS
+
+
 def what_was_done_lines(steps: list[dict[str, Any]], *, english: bool = False, keep: int = 14) -> list[str]:
     """이 판이 화면에서 **실제로 한 일**을 도구 기록에서 그대로 옮긴다 — 지어내지 않는다. 한 일이 없으면 빈 목록.
 
@@ -605,6 +627,18 @@ def _only_a_promise(answer: str) -> bool:
     있다」는 이유로 꺼져 있었다 — 읽은 것이 있어도 **답이 예고뿐이면** 사람에게 줄 것이 없다.
     """
     text = str(answer or "").strip()
+    if _ANSWER_BODY_LINE.search(text):
+        for line in text.splitlines():
+            if not line.strip():
+                continue
+            item = re.fullmatch(r"\s*(?:[-*•]|\d+[.)])\s+(.+)", line)
+            if not item or not all(_promise_text(part) for part in _SENTENCE_BREAK.split(item[1].strip())):
+                return False
+        return True
+    return _promise_text(text)
+
+
+def _promise_text(text: str) -> bool:
     if not text or _ANSWER_BODY_LINE.search(text):
         return False
     if len(text) > 200:

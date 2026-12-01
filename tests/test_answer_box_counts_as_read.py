@@ -56,4 +56,4 @@ def test_the_browser_only_takes_an_answer_box_on_the_main_tab() -> None:
     from pathlib import Path
 
     source = (Path(__file__).resolve().parents[1] / "src" / "alture_jarvis" / "browser.py").read_text(encoding="utf-8")
-    assert '_clean_answer_box(page.evaluate(_SERP_ANSWER_BOX_JS)) if tab == "all" else ""' in source
+    assert '_clean_answer_box(page.evaluate(_SERP_ANSWER_BOX_JS)) if tab == "all" and not scope else ""' in source

@@ -42,7 +42,10 @@ import json
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
+
+from .result_budget import ResultFiles
 
 # 한 걸음에 보관하는 글자 수. 도구가 80,000자까지 돌려줄 수 있으니(local_read_document
 # 의 max_chars 상한) 그보다 넉넉하게 잡되, 잡 하나가 메모리를 다 먹지 않을 만큼만.
@@ -348,10 +351,17 @@ class ObservationStore:
     def __init__(
         self,
         *,
+        data_dir: Path | None = None,
+        retained_jobs=None,
+        known_secrets=None,
         max_jobs: int = _MAX_JOBS,
         max_steps: int = _MAX_STEPS,
         ttl_sec: int = _TTL_SEC,
     ) -> None:
+        self.files = ResultFiles(data_dir, ttl_sec=ttl_sec, retained_jobs=retained_jobs,
+                                 known_secrets=known_secrets) if data_dir is not None else None
+        if self.files:
+            self.files.prune()
         self._lock = threading.Lock()
         self._jobs: dict[str, dict[int, Observation]] = {}
         self._touched: dict[str, float] = {}
@@ -431,14 +441,38 @@ class ObservationStore:
         """산출물 배선만 원 결과를 받는다. 화면용 HTTP 본문은 두 배로 키우지 않는다."""
         with self._lock:
             found = (self._jobs.get(job_id) or {}).get(step)
-            if found is None:
-                return None
-            return {**found.full(), "raw_result_json": found.raw_result_json}
+            item = {**found.full(), "raw_result_json": found.raw_result_json} if found else None
+        if self.files and (item is None or item["truncation"].get("result_file")):
+            try:
+                saved = json.loads(self.files.read(job_id, step))
+                raw = saved.get("result")
+            except (OSError, ValueError):
+                return item
+            if isinstance(raw, dict):
+                if item is None:
+                    tool = saved.get("tool") or raw.get("action") or ""
+                    kind, title, payload, cut = shape(tool, {}, raw)
+                    item = {"job_id": job_id, "step": step, "tool": tool, "ok": bool(saved.get("ok")),
+                            "title": title, "kind": kind, "payload": payload, "truncation": cut}
+                item["raw_result_json"] = json.dumps(raw, ensure_ascii=False)
+                text = raw.get("text") or raw.get("content")
+                if isinstance(text, str):
+                    item["payload"] = {**item["payload"], "text": text}
+        return item
+
+    def model_delivery(self, job_id: str, step: int, chars: int, archived: bool) -> None:
+        with self._lock:
+            item = self._jobs.get(job_id, {}).get(step)
+            if item:
+                item.truncation.update(to_model=chars, model_cut=archived or item.truncation.get("model_cut", False),
+                                       result_file=archived)
 
     def forget(self, job_id: str) -> None:
         with self._lock:
             self._jobs.pop(job_id, None)
             self._touched.pop(job_id, None)
+        if self.files:
+            self.files.forget(job_id)
 
     def stats(self) -> dict[str, int]:
         with self._lock:

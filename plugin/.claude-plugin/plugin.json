@@ -13,5 +13,15 @@
   "supportUrl": "https://github.com/sonjari/sonjari/issues",
   "documentationUrl": "https://github.com/sonjari/sonjari/blob/main/plugin/README.md",
   "license": "Apache-2.0",
-  "keywords": ["local-ai", "local-llm", "subagent", "browser", "web-research", "research", "spreadsheet", "gpu", "windows"]
+  "keywords": [
+    "local-ai",
+    "local-llm",
+    "subagent",
+    "browser",
+    "web-research",
+    "research",
+    "spreadsheet",
+    "gpu",
+    "windows"
+  ]
 }

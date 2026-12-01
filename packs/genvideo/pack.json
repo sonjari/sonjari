@@ -5,7 +5,7 @@
   "kind": "code",
   "summary": "클로드가 짠 콘티로 컷마다 후보 시안 영상을 이 PC 그래픽카드에서 굽고, 영상 대신 걸린 시간 · 검사 숫자(움직임 · 멈춤 · 어두움 · 튐 · 소리) · 장면 사진 판 · 고르기 판을 영수증으로 돌려준다. 고른 컷만 본판으로 다시 굽는다. 글자 · 로고 · 앱 화면은 굽지 않는다(코드로 합성).",
   "description": "실행기는 stable-diffusion.cpp sd-cli(MIT · 윈도우 CUDA 12 판 master-1104). 시안 = FastWan2.2-TI2V-5B 3단계 + 빠른 풀기(taew2_2), 본판 = Wan2.2-TI2V-5B + 정식 풀기(둘 다 Apache-2.0). 실측(11-16 · RTX 3060 12GB · 832×480 · 3초 73프레임): 시안 컷 하나 30.6~57.1초(n=4) · 본판 약 370초(n=1). LTX-2.5(소리 포함 본판)는 이 팩이 받아 주지 않는다 — 사용자가 Lightricks 공식 저장소에서 LTX-2.x 커뮤니티 라이선스에 직접 동의하고 받아 두면 쓴다(285~384초 · n=4 · 본체 · 글 읽기 파일을 램에 올리므로 남은 램 약 39GB 가 있어야 시작(실측 판이 램에 올린 무게 38.5GB + 여유 2GB)). 굽기 전마다 사람이 손자리를 쓰는 중이면 기다린다. 카드가 하나뿐인 PC 는 굽기 전에 이 기기 글 모델을 내린다(카드가 둘 이상이면 안 내린다). 한 번에 한 묶음만 돈다.",
-  "tools": ["gen_video_check", "gen_video_prep", "gen_video_batch", "gen_video_status", "gen_video_finish"],
+  "tools": ["gen_video_check", "gen_video_prep", "gen_video_batch", "gen_video_status", "gen_video_finish", "mv_cut_plan", "mv_cast", "mv_frames", "mv_frames_status", "mv_assemble", "mv_check"],
   "guide": "guide/SKILL.md",
   "skills": [],
   "domains": ["video"],

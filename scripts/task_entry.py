@@ -96,10 +96,10 @@ def main() -> None:
     # 나머지 기본값들(override 없이 — 환경·보관소에 있으면 안 된다).
     config.keep_private("JARVIS_HOST", "127.0.0.1")
     config.keep_private("JARVIS_PORT", "8091")
-    # Public defaults stay read-only and hardware-neutral. An installation may
-    # opt into Google/browser writes, cameras, or a specific GPU in its `.env`.
+    # Public defaults stay hardware-neutral. An installation may opt into Google
+    # writes, cameras, or a specific GPU in its `.env`. The browser read-only flag is
+    # not pinned here: the permission mode decides it (permissions.MODES, 2026-11-28).
     config.keep_private("JARVIS_GOOGLE_WRITE_ENABLED", "false")
-    config.keep_private("JARVIS_BROWSER_READ_ONLY", "true")
     config.keep_private("JARVIS_CAMERA_CONTROL_ENABLED", "false")
     config.keep_private("JARVIS_CAMERA_SCREEN_CAPTURE", "false")
 

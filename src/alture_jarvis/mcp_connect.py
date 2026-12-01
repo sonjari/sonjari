@@ -16,6 +16,7 @@
 | Claude Code | `claude mcp add-json … --scope user` (파일 직접 수정 안 함 — 앱이 `.claude.json` 을 수시로 다시 씀) | code.claude.com/docs/en/mcp |
 | Cursor | `~/.cursor/mcp.json` 의 `mcpServers` | cursor.com/docs/context/mcp |
 | Codex | `codex mcp add` 가 있으면 그것, 없으면 `~/.codex/config.toml` 의 `[mcp_servers.<이름>]` | learn.chatgpt.com/docs/extend/mcp |
+| Hermes | `config.yaml` 의 `mcp_servers` | 홈의 `.hermes` · Windows의 로컬 앱 데이터 |
 | Windsurf | **안 넣음** — 설치된 PC 에서 확인 전 | P4 와 같은 규율 |
 
 ## 이미 겪은 것
@@ -30,17 +31,22 @@ from __future__ import annotations
 
 import asyncio
 import glob
+import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
 import time
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
+
+import yaml
 
 from . import macos, msix
 from .brand import LEGACY_MCP_SERVER_NAMES, MCP_SERVER_NAME
@@ -129,9 +135,123 @@ def _run_cli(run: Runner, exe: str, args: list[str], timeout: float = 90) -> sub
     return run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
 
 
+class _ConfigAclError(PermissionError):
+    pass
+
+
+def _copy_windows_dacl(path: Path, target: Path) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    security = ctypes.WinDLL("advapi32", use_last_error=True)
+    dacl_security_information = 0x00000004
+
+    def descriptor(file: Path):
+        needed = wintypes.DWORD()
+        security.GetFileSecurityW(str(file), dacl_security_information, None, 0, ctypes.byref(needed))
+        if not needed.value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        sd = ctypes.create_string_buffer(needed.value)
+        if not security.GetFileSecurityW(str(file), dacl_security_information, sd, needed, ctypes.byref(needed)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return sd
+
+    def dacl(sd):
+        control, revision = wintypes.WORD(), wintypes.DWORD()
+        if not security.GetSecurityDescriptorControl(sd, ctypes.byref(control), ctypes.byref(revision)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        present, defaulted, acl = wintypes.BOOL(), wintypes.BOOL(), ctypes.c_void_p()
+        if not security.GetSecurityDescriptorDacl(sd, ctypes.byref(present), ctypes.byref(acl), ctypes.byref(defaulted)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        entries = None
+        if acl.value:
+            # ACL_SIZE_INFORMATION gives the bytes actually occupied by the
+            # 8-byte ACL header and its ordered ACEs, excluding unused capacity.
+            size_info = (wintypes.DWORD * 3)()
+            if not security.GetAclInformation(acl, size_info, ctypes.sizeof(size_info), 2):  # AclSizeInformation
+                raise ctypes.WinError(ctypes.get_last_error())
+            _, bytes_in_use, _ = size_info
+            entries = ctypes.string_at(acl.value + 8, bytes_in_use - 8)
+        protected = bool(control.value & 0x1000)  # SE_DACL_PROTECTED
+        return acl, (protected, bool(present.value), entries)
+
+    source = descriptor(path)  # owns the DACL pointer until SetNamedSecurityInfoW returns
+    acl, expected = dacl(source)
+    if dacl(descriptor(target))[1] == expected:
+        return  # Siblings usually already have identical inherited permissions.
+    protection = 0x80000000 if expected[0] else 0x20000000
+    error = security.SetNamedSecurityInfoW(str(target), 1, dacl_security_information | protection,
+                                           None, None, acl, None)  # SE_FILE_OBJECT
+    if error:
+        raise ctypes.WinError(error)
+    if dacl(descriptor(target))[1] != expected:
+        raise PermissionError("could not preserve the source DACL")
+
+
+def _copy_config_mode(path: Path, target: Path) -> None:
+    if os.name == "nt":
+        shutil.copymode(path, target)  # a read-only DACL may deny subsequent attribute writes
+        try:
+            _copy_windows_dacl(path, target)
+        except FileNotFoundError:
+            raise  # a concurrent removal has its own retry response
+        except OSError as exc:
+            raise _ConfigAclError("원본 파일의 접근 권한을 보존할 수 없습니다.") from exc
+    else:
+        source, dest = path.stat(), target.stat()
+        if (source.st_uid, source.st_gid) != (dest.st_uid, dest.st_gid):
+            os.chown(target, source.st_uid, source.st_gid)
+        shutil.copystat(path, target)  # includes POSIX ACL xattrs where supported
+        shutil.copymode(path, target)
+        if sys.platform == "darwin":
+            # macOS ACLs are separate from mode bits. Preserve ACLs and extended
+            # attributes on both the staged config and the backup before publication.
+            try:
+                macos.copy_config_metadata(path, target)
+            except OSError as exc:
+                raise _ConfigAclError(str(exc)) from exc
+
+
+def _copy_windows_file_times(source, dest) -> None:
+    # A protected DACL may allow reading only. The original open handles still
+    # have the access needed to stamp the backup after its last buffered write.
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    accessed, modified = wintypes.FILETIME(), wintypes.FILETIME()
+    src = wintypes.HANDLE(msvcrt.get_osfhandle(source.fileno()))
+    dst = wintypes.HANDLE(msvcrt.get_osfhandle(dest.fileno()))
+    dest.flush()
+    if not kernel.GetFileTime(src, None, ctypes.byref(accessed), ctypes.byref(modified)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not kernel.SetFileTime(dst, None, ctypes.byref(accessed), ctypes.byref(modified)):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
 def _backup(path: Path, clock: Callable[[], float]) -> Path:
     target = path.with_name(f"{path.name}.bak-jarvis-{time.strftime('%Y%m%d-%H%M%S', time.localtime(clock()))}")
-    shutil.copy2(path, target)
+    base = target
+    number = 1
+    while True:
+        try:
+            fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
+            break
+        except FileExistsError:
+            target = base.with_name(f"{base.name}-{number}")
+            number += 1
+    try:
+        with os.fdopen(fd, "wb") as dest, path.open("rb") as source:
+            _copy_config_mode(path, target)
+            shutil.copyfileobj(source, dest)
+            if os.name == "nt":
+                _copy_windows_file_times(source, dest)
+        if os.name != "nt":
+            shutil.copystat(path, target)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
     return target
 
 
@@ -139,7 +259,41 @@ def _backup(path: Path, clock: Callable[[], float]) -> Path:
 _REPLACE_RETRY_SEC = (0.05, 0.1, 0.2, 0.3, 0.5, 0.8)
 
 
-def _atomic_write(path: Path, text: str) -> None:
+class _ConfigChanged(OSError):
+    pass
+
+
+@dataclass(frozen=True)
+class _FileVersion:
+    digest: bytes
+    mtime_ns: int
+    mode: int
+    device: int
+    inode: int
+
+
+def _read_config_version(path: Path) -> tuple[bytes, _FileVersion | None]:
+    try:
+        before = path.lstat()
+    except FileNotFoundError:
+        return b"", None
+    if not stat.S_ISREG(before.st_mode) or before.st_nlink > 1:
+        raise OSError("expected an unshared regular config file")
+    try:
+        data = path.read_bytes()
+        after = path.lstat()
+    except FileNotFoundError as exc:
+        raise _ConfigChanged from exc
+
+    def version(st: os.stat_result) -> tuple[int, int, int, int]:
+        return st.st_mtime_ns, st.st_mode, st.st_dev, st.st_ino
+
+    if version(before) != version(after) or len(data) != after.st_size:
+        raise _ConfigChanged
+    return data, _FileVersion(hashlib.sha256(data).digest(), *version(after))
+
+
+def _atomic_write(path: Path, text: str, *, newline: str | None = None) -> None:
     """임시 파일에 쓰고 진짜 이름으로 바꾼다 — **남의 프로그램이 그 파일을 읽는 순간이면 잠깐 기다렸다 다시.**
 
     ★ 2026-10-23 공개 저장소 main 검사(Windows)에서 `claude_desktop_config.json.jarvis-tmp → claude_desktop_config.json` 이
@@ -149,7 +303,7 @@ def _atomic_write(path: Path, text: str) -> None:
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + ".jarvis-tmp")
-    temp.write_text(text, encoding="utf-8")
+    temp.write_text(text, encoding="utf-8", newline=newline)
     for wait in (*_REPLACE_RETRY_SEC, None):
         try:
             temp.replace(path)
@@ -228,6 +382,191 @@ def toml_without_server(text: str) -> str:
     return "".join(out)
 
 
+class _HermesLoader(yaml.SafeLoader):
+    """중복 키를 마지막 값으로 덮어 읽으면 미리 보기와 실제 수정 위치가 갈린다."""
+
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key, _ in node.value:
+            if isinstance(key, yaml.ScalarNode):
+                identity = (key.tag, key.value)
+                if identity in seen:
+                    raise yaml.YAMLError("duplicate key")
+                seen.add(identity)
+        return super().construct_mapping(node, deep=deep)
+
+
+def _hermes_mapping(text: str) -> dict:
+    try:
+        data = yaml.load(text, Loader=_HermesLoader)
+    except (LookupError, ValueError, TypeError, AttributeError, OverflowError) as exc:
+        # 명시적 !!bool, !!timestamp 등의 잘못된 값은 생성자가 파이썬 예외로 돌려준다.
+        raise yaml.YAMLError("invalid YAML value") from exc
+    if data is None and yaml.compose(text) is None:  # 빈 파일이나 주석뿐인 파일
+        return {}
+    if not isinstance(data, dict) or not isinstance(data.get("mcp_servers", {}), dict):
+        raise yaml.YAMLError("expected a mapping")
+    return data
+
+
+def _yaml_insert(text: str, mapping: yaml.MappingNode, name: str, value: dict | str | int, nl: str) -> str:
+    if mapping.flow_style:
+        pos = mapping.start_mark.index
+        if text[pos:pos + 1] != "{":
+            raise ValueError("yaml_edit_unsupported")
+        pos += 1
+        inline = (json.dumps(value, ensure_ascii=False) if isinstance(value, (str, int)) else
+                  yaml.safe_dump(value, default_flow_style=True, allow_unicode=True, sort_keys=False, width=sys.maxsize))
+        field = f"{name}: " + inline.rstrip("\n").replace("\n", nl) + (", " if mapping.value else "")
+    else:
+        first = mapping.value[0][0].start_mark
+        pos = first.index - first.column
+        if text[pos:first.index].strip():
+            raise ValueError("yaml_edit_unsupported")
+        block = yaml.safe_dump({name: value}, allow_unicode=True, sort_keys=False)
+        field = "".join(" " * first.column + line + nl for line in block.splitlines())
+    return text[:pos] + field + text[pos:]
+
+
+def _yaml_remove_field(text: str, mapping: yaml.MappingNode, key, value, nl: str) -> str:
+    """파서가 찾은 칸의 토큰만 걷는다. 값 안의 #과 토큰 사이의 주석을 구별한다."""
+    start = key.start_mark.index
+    end = value.end_mark.index
+    tokens = [t for t in yaml.scan(text) if start <= t.start_mark.index < end
+              and t.start_mark.index < t.end_mark.index]
+    if not tokens or tokens[0].start_mark.index != start:
+        raise ValueError("yaml_edit_unsupported")
+    end = tokens[-1].end_mark.index
+    comments = []
+    previous = start
+    for token in tokens:
+        gap = text[previous:token.start_mark.index]
+        comments.extend(line for line in gap.splitlines() if line.lstrip().startswith("#"))
+        previous = token.end_mark.index
+        if isinstance(token, yaml.ScalarToken) and token.style in ("|", ">"):
+            header = text[token.start_mark.index:previous].splitlines()[0]
+            if "#" in header:
+                comments.append(" " * key.start_mark.column + header[header.index("#"):])
+    replacement = "".join(line + nl for line in comments)
+    if mapping.flow_style:
+        # 뒤쪽 쉼표가 없으면 마지막 칸이다. YAML은 나머지 칸의 끝 쉼표를 허용한다.
+        after = text[end:].lstrip(" \t")
+        if after.startswith(","):
+            end = len(text) - len(after) + 1
+            if text[end:end + 1] == " ":
+                end += 1
+    else:
+        line_start = start - key.start_mark.column
+        if text[line_start:start].strip():
+            raise ValueError("yaml_edit_unsupported")
+        start = line_start
+        if len(mapping.value) == 1:
+            replacement += " " * key.start_mark.column + "{}" + nl
+        if text.startswith(nl, end):
+            end += len(nl)
+    return text[:start] + replacement + text[end:]
+
+
+class _ServerNameConflict(ValueError):
+    pass
+
+
+def _yaml_child(mapping: yaml.MappingNode, name: str):
+    if isinstance(mapping, yaml.MappingNode):
+        for key, value in mapping.value:
+            if key.value == name:
+                return value
+    raise ValueError("yaml_edit_unsupported")
+
+
+def _refresh_hermes_env(text: str, env: dict, managed: dict, nl: str, server_key: str) -> str:
+    for name, value in managed.items():
+        if env.get(name) == value:
+            continue
+        servers = _yaml_child(yaml.compose(text), "mcp_servers")
+        mapping = _yaml_child(_yaml_child(servers, server_key), "env")
+        if not isinstance(mapping, yaml.MappingNode):
+            raise ValueError("yaml_edit_unsupported")
+        if name not in env:
+            text = _yaml_insert(text, mapping, name, value, nl)
+            continue
+        node = _yaml_child(mapping, name)
+        if not isinstance(node, yaml.ScalarNode) or node.style in ("|", ">"):
+            raise ValueError("yaml_edit_unsupported")
+        text = text[:node.start_mark.index] + json.dumps(value, ensure_ascii=False) + text[node.end_mark.index:]
+    return text
+
+
+def _hermes_edit(text: str, entry: dict, *, add: bool, name: str) -> tuple[str, bool]:
+    """PyYAML로 앞뒤의 뜻을 검증하고 손자리 칸만 편집한다. 남의 설정을 재직렬화하지 않는다."""
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
+    text = text.removeprefix(bom)
+    data = _hermes_mapping(text)
+    servers = data.get("mcp_servers", {})
+    old = servers.get(name)
+    registered = False
+    if name in servers:
+        env = old.get("env") if isinstance(old, dict) else None
+        managed = entry["env"]
+        if (not isinstance(env, dict) or "url" in old or old.get("transport", "stdio") != "stdio"
+                or old.get("args") != entry["args"]):
+            raise _ServerNameConflict
+        # Both callers have checked ownership against the parsed entry before editing it.
+        registered = old.get("command") == entry["command"] and all(env.get(k) == v for k, v in managed.items())
+    if (registered and add) or (not add and name not in servers):
+        return bom + text, registered
+
+    nl = "\r\n" if "\r\n" in text else "\n"
+    if any(isinstance(t, (yaml.AnchorToken, yaml.AliasToken)) for t in yaml.scan(text)):
+        raise ValueError("yaml_edit_unsupported")
+    if add and name in servers:
+        expected_env = {**env, **managed}
+        if old.get("command") != entry["command"]:
+            mapping = _yaml_child(_yaml_child(yaml.compose(text), "mcp_servers"), name)
+            node = _yaml_child(mapping, "command")
+            if not isinstance(node, yaml.ScalarNode) or node.style in ("|", ">"):
+                raise ValueError("yaml_edit_unsupported")
+            text = text[:node.start_mark.index] + json.dumps(entry["command"], ensure_ascii=False) + text[node.end_mark.index:]
+            if "PYTHONPATH" not in managed and env.get("PYTHONPATH") == str(package_src()):
+                # The packaged launcher supplies its own source path.
+                mapping = _yaml_child(_yaml_child(_yaml_child(yaml.compose(text), "mcp_servers"), name), "env")
+                key, value = next((k, v) for k, v in mapping.value if k.value == "PYTHONPATH")
+                text = _yaml_remove_field(text, mapping, key, value, nl)
+                expected_env.pop("PYTHONPATH")
+        text = _refresh_hermes_env(text, env, managed, nl, name)
+        expected_entry = {**old, "command": entry["command"], "env": expected_env}
+        if _hermes_mapping(text) != {**data, "mcp_servers": {**servers, name: expected_entry}}:
+            raise ValueError("yaml_edit_unsupported")
+        return bom + text, registered
+    root = yaml.compose(text)
+    expected = dict(servers)
+    if name in servers:
+        mapping = next((v for k, v in root.value if k.value == "mcp_servers"), None)
+        if not isinstance(mapping, yaml.MappingNode):
+            raise ValueError("yaml_edit_unsupported")
+        pair = next(((k, v) for k, v in mapping.value if k.value == name), None)
+        if not pair:  # 병합 키로 물려받은 서버는 다른 칸까지 건드릴 수 있다.
+            raise ValueError("yaml_edit_unsupported")
+        text = _yaml_remove_field(text, mapping, *pair, nl)
+        expected.pop(name)
+    else:
+        expected[name] = entry
+        if root is None:
+            if text and not text.endswith(("\n", "\r")):
+                text += nl
+            text += yaml.safe_dump({"mcp_servers": expected}, allow_unicode=True, sort_keys=False).replace("\n", nl)
+        elif "mcp_servers" not in data:
+            text = _yaml_insert(text, root, "mcp_servers", expected, nl)
+        else:
+            mapping = next((v for k, v in root.value if k.value == "mcp_servers"), None)
+            if not isinstance(mapping, yaml.MappingNode):
+                raise ValueError("yaml_edit_unsupported")
+            text = _yaml_insert(text, mapping, name, entry, nl)
+    if _hermes_mapping(text) != {**data, "mcp_servers": expected}:
+        raise ValueError("yaml_edit_unsupported")
+    return bom + text, registered
+
+
 class ConnectService:
     def __init__(
         self,
@@ -270,6 +609,9 @@ class ConnectService:
         self.desktop_poll_sec = 3.0
         self.desktop_wait_limit_sec = 3 * 3600.0
         self._desktop_write_lock = threading.Lock()
+        self._hermes_write_lock = threading.RLock()
+        self._hermes_plans = {}
+        self._hermes_displayed = {}
         self._desktop_stop = desktop_stop
         self._desktop_launch = desktop_launch
         # 끈 뒤 다 꺼질 때까지 기다리는 시간 · 다 꺼진 뒤 설정을 쓰기 전에 두는 틈.
@@ -288,7 +630,7 @@ class ConnectService:
 
     @property
     def localappdata(self) -> Path:
-        return self._localappdata or Path(os.environ.get("LOCALAPPDATA") or self.home / "AppData" / "Local")
+        return self._localappdata or Path(os.environ.get("LOCALAPPDATA", "").strip() or self.home / "AppData" / "Local")
 
     def entry(self) -> dict[str, Any]:
         return server_entry(self.config, python=self._python_override)
@@ -346,10 +688,26 @@ class ConnectService:
         return bool(self.desktop_exes())
 
     # ---- 찾기 ------------------------------------------------------------
-    def scan(self) -> dict[str, Any]:
+    def scan(self, project_dir=None) -> dict[str, Any]:
         entry = self.entry()
-        clients = [self._scan_desktop(), self._scan_claude_code(), self._scan_cursor(), self._scan_codex()]
+        hermes = self._scan_hermes()
+        clients = [self._scan_desktop(), self._scan_claude_code(), self._scan_cursor(), self._scan_codex(), hermes]
+        if hermes["reason"] == "config_path_required":
+            for candidate in hermes["config_paths"]:
+                row = self._hermes_preview_row(candidate)
+                # The existing picker displays each row's name and submits its id.
+                clients.append({**row, "id": f"hermes:{candidate}", "name": f"Hermes Agent · {candidate}",
+                                "version": hermes["version"]})
+        from .delegate_install import claude_status, codex_status
+
+        delegation = claude_status(self, project_dir)
+        for client in clients:
+            if client["id"] == "claude_code":
+                client["delegation_hook"] = delegation
+            elif client["id"] == "codex":
+                client["delegation_hook"] = codex_status(self)
         return {
+            "delegation_hook": delegation,
             "server_name": SERVER_NAME,
             "entry": entry,
             "clients": clients,
@@ -425,7 +783,7 @@ class ConnectService:
                 registered = _run_cli(self.run, cli, ["mcp", "get", SERVER_NAME]).returncode == 0
             except Exception:
                 registered = None
-        installed = bool(cli) or (self.home / ".claude").exists()
+        installed = bool(cli) or self.settings_path().parent.exists()
         return {"id": "claude_code", "name": "Claude Code", "installed": installed, "registered": registered,
                 "cli": cli or "", "can_apply": bool(cli),
                 "reason": "" if cli else ("cli_missing" if installed else "not_installed")}
@@ -460,6 +818,160 @@ class ConnectService:
         return {"id": "codex", "name": "Codex", "installed": installed, "registered": registered,
                 "cli": cli or "", "config_paths": [str(path)], "can_apply": installed and valid,
                 "reason": "" if installed and valid else ("config_not_toml" if installed else "not_installed")}
+
+    def _hermes_candidates(self) -> list[Path]:
+        suffix = os.environ.get("HERMES_DATA_DIR_SUFFIX", "")
+        legacy = self.home / (".hermes" + suffix)
+        native = self.localappdata / ("hermes" + suffix) if sys.platform == "win32" else legacy
+        override = os.environ.get("HERMES_HOME", "").strip()
+        active = Path(os.path.expanduser(os.path.expandvars(override))) if override else native
+        homes = [active, native, legacy]
+        roots = [native, active.parent.parent if active.parent.name == "profiles" else active]
+        for root in dict.fromkeys(roots):
+            profiles = root / "profiles"
+            for profile in sorted(profiles.glob("*")):
+                if (not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", profile.name)
+                        or (profiles / ".deleted" / profile.name).exists() or not profile.is_dir()):
+                    continue
+                markers = ("config.yaml", ".env", "SOUL.md", "profile.yaml", "auth.json", "state.db")
+                if any((profile / marker).is_file() for marker in markers):
+                    homes.append(profile)
+        return [p / "config.yaml" for p in dict.fromkeys(homes) if p == active or p.is_dir()]
+
+    def _hermes_plan(self, entry: dict, *, add: bool,
+                     selected: str | None = None) -> tuple[dict, str, str, _FileVersion | None]:
+        from . import hermes_connect as hc
+        candidates = self._hermes_candidates()
+        path = candidates[0]
+        reason = ""
+        if selected is not None:
+            if selected in [str(p) for p in candidates]:
+                path = Path(selected)
+            else:
+                reason = "invalid_config_path"
+        elif len(candidates) > 1:
+            reason = "config_path_required"
+        cli = self.which("hermes")
+        installed = bool(cli or any(p.parent.is_dir() for p in candidates))
+        choices = [str(p) for p in candidates]
+        preview = {"path": str(path), "candidates": choices, "existing": [str(p) for p in candidates if p.is_file()],
+                   "yaml": yaml.safe_dump({"mcp_servers": {SERVER_NAME: entry}}, allow_unicode=True, sort_keys=False)}
+        registered = False
+        version = None
+        original = changed = ""
+        stamp = receipt_id = removed_id = None
+        managed_key = SERVER_NAME
+        backups = []
+        if not reason and not path.is_absolute():
+            reason = "invalid_config_path"
+        if not reason and path.parent.parent.name == "profiles" and (
+                not path.parent.is_dir() or (path.parent.parent / ".deleted" / path.parent.name).exists()):
+            reason = "invalid_config_path"
+        if not installed and not reason:
+            reason = "not_installed"
+        if not reason and msix.hidden_from_other_apps(path, localappdata=self.localappdata, appdata=self.appdata):
+            reason = "msix_new_file_hidden"
+        if not reason:
+            try:
+                stamp = hc.binding(self, path)
+                raw, version = _read_config_version(path)
+                original = raw.decode("utf-8")
+                receipt = hc.ownership(self, path, stamp, version, _hermes_mapping(original))
+                if hc.binding(self, path) != stamp:
+                    raise hc.Conflict("profile_changed")
+                receipt_id = receipt.get("id")
+                removed_id = receipt.get("removed_id")
+                managed_key = receipt.get("managed_key", SERVER_NAME)
+                changed, registered = _hermes_edit(original, entry, add=add, name=managed_key)
+                if managed_key != SERVER_NAME:
+                    preview["yaml"] = yaml.safe_dump({"mcp_servers": {managed_key: entry}}, allow_unicode=True, sort_keys=False)
+            except hc.Conflict as exc:
+                reason, backups = str(exc), exc.backups
+            except _ServerNameConflict:
+                reason = "server_name_conflict"
+            except (yaml.YAMLError, UnicodeError, RecursionError):
+                reason = "config_not_yaml"
+            except ValueError:
+                reason = "yaml_edit_unsupported"
+            except _ConfigChanged:
+                reason = "config_changed"
+            except FileNotFoundError:
+                reason = "profile_directory_missing"
+            except OSError:
+                reason = "config_unreadable"
+        preview["changed"] = not reason and changed != original
+        return ({"id": "hermes", "name": "Hermes Agent", "installed": installed, "cli": cli or "",
+                 "registered": registered, "config_paths": choices if reason == "config_path_required" else [str(path)],
+                 "preview": preview, "can_apply": not reason, "reason": reason, "binding": stamp,
+                 "receipt_id": receipt_id, "removed_id": removed_id, "managed_key": managed_key,
+                 "backups": backups}, original, changed, version)
+
+    def preview_hermes(self, selected=None):
+        from .hermes_connect import preview
+        with self._hermes_write_lock:
+            row, original, _, version = self._hermes_plan(self.entry(), add=True, selected=selected)
+            return preview(self, row, original, version)
+
+    def _hermes_preview_row(self, selected=None):
+        from .hermes_connect import preview
+        with self._hermes_write_lock:
+            row, original, _, version = self._hermes_plan(self.entry(), add=True, selected=selected)
+            result = preview(self, row, original, version)
+            row["preview"] = result
+            if result["ok"]:
+                self._hermes_displayed[selected] = result["plan_id"]
+            else:
+                self._hermes_displayed.pop(selected, None)
+            return row
+
+    def connect_hermes(self, plan_id, *, match_model=False):
+        from .hermes_connect import change, failure
+        if type(match_model) is not bool:
+            return failure("invalid_model_choice")
+        with self._hermes_write_lock:
+            plan = self._hermes_plans.get(plan_id)
+            if plan is None:
+                return failure("unknown_plan")
+            return change(self, plan, add=True, match_model=match_model)
+
+    def _scan_hermes(self) -> dict[str, Any]:
+        row = self._hermes_preview_row()
+        row["version"] = ""
+        if row["cli"]:
+            try:
+                done = _run_cli(self.run, row["cli"], ["--version"], timeout=5)
+                if done.returncode == 0:
+                    # 도움말·진단 전문이 설정 화면으로 새지 않게 판 번호만 읽는다.
+                    for word in (done.stdout or done.stderr or "").split():
+                        version = word.lstrip("vV").rstrip(",)")
+                        if version[:1].isdigit() and "." in version:
+                            row["version"] = version
+                            break
+            except (OSError, subprocess.SubprocessError):
+                pass
+        return row
+
+    def _hermes_change(self, entry: dict, *, add: bool, selected: str | None = None,
+                       receipt_id: str | None = None) -> dict[str, Any]:
+        from .hermes_connect import change, failure, preview
+        with self._hermes_write_lock:
+            displayed = self._hermes_displayed.get(selected) if add else None
+            if displayed:
+                return self.connect_hermes(displayed)
+            row, original, _, version = self._hermes_plan(entry, add=add, selected=selected)
+            result = preview(self, row, original, version)
+            if not result["ok"]:
+                return result
+            if not add and receipt_id is None and selected in self._hermes_displayed:
+                shown = self._hermes_plans.get(self._hermes_displayed[selected])
+                if shown is None or shown.binding != row["binding"]:
+                    return failure("profile_changed")
+            if receipt_id is not None and receipt_id not in (row["receipt_id"], row["removed_id"]):
+                return failure("receipt_conflict")
+            return change(self, self._hermes_plans[result["plan_id"]], add=add)
+
+    def disconnect_hermes(self, selected: str, receipt_id: str) -> dict[str, Any]:
+        return self._hermes_change(self.entry(), selected=selected, receipt_id=receipt_id, add=False)
 
     # ---- 잇기 · 풀기 ------------------------------------------------------
     #
@@ -648,29 +1160,55 @@ class ConnectService:
         result = self._change(client_id, add=False)
         return self._with_note(client_id, result, add=False)
 
-    def _with_note(self, client_id: str, result: dict[str, Any], *, add: bool) -> dict[str, Any]:
-        """지침 블록도 같이. 지침이 실패해도 **연결 자체는 성공으로 둔다** — 둘은 다른 파일이다."""
-        if not result.get("ok") or client_id not in ("claude_code", "codex"):
-            return result
-        try:
-            from .guide_skill import GuideSkillService
+    def sync_connection_guides(self, client, path, *, add):
+        from .connect2 import ConfigProfile
+        from .guide_skill import GuideSkillService
+        from .hermes_connect import _read_record
 
-            service = GuideSkillService(home=self.home, pack_guides=self.pack_guides, lang=self.guide_lang)
-            tools = self.exported_tools() if self.exported_tools else []
-            note = service.install_note(client_id, tools) if add else service.remove_note(client_id)
-        except Exception as exc:  # noqa: BLE001 — 지침 실패가 연결을 되돌리면 안 된다
-            result["note_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        try:
+            guide = GuideSkillService(home=self.home, state_dir=self.config.data_dir,
+                                      pack_guides=self.pack_guides, lang=self.guide_lang)
+            tools = self.exported_tools() if add and self.exported_tools else []
+            if client in {"claude_code", "codex"}:
+                if add:
+                    return guide.install_note(client, tools)
+                note = guide.remove_note(client)
+                if note["ok"] and client == "claude_code":
+                    skill = guide.remove_claude_code()
+                    if not skill["ok"] and skill.get("error") != "foreign_skill_exists":
+                        return skill
+                return note
+            keep_shared = False
+            if not add and client in {"antigravity", "gemini"}:
+                peer = "gemini" if client == "antigravity" else "antigravity"
+                filename = "settings.json" if peer == "gemini" else "config/mcp_config.json"
+                other = ConfigProfile(self, peer, peer, self.home / ".gemini" / filename)
+                receipt = _read_record(other.record_file)
+                if receipt.get("pending"):
+                    # An interrupted publication still has an owner until its receipt is resolved.
+                    keep_shared = True
+                else:
+                    keep_shared = bool(receipt.get("id") and receipt.get("guides"))
+            return guide.profile_guides(client, path, tools, add=add, keep_shared=keep_shared)
+        except (OSError, ValueError, RuntimeError):
+            return {"ok": False, "error": "guide_write_failed"}
+
+    def _with_note(self, client_id, result, *, add):
+        # Receipt-based connections already completed their guides under the writer lock.
+        if not result.get("ok") or client_id != "claude_code":
             return result
-        if note.get("ok"):
-            result["note_path"] = note.get("path", "")
-            if note.get("backup"):
-                result.setdefault("backups", []).append(note["backup"])
-        else:
-            result["note_error"] = str(note.get("error") or "")
-        return result
+        note = self.sync_connection_guides(client_id, None, add=add)
+        if not note["ok"]:
+            return {**result, "ok": False, "note_error": note["error"], "error": note["error"]}
+        if note.get("backup"):
+            result.setdefault("backups", []).append(note["backup"])
+        return {**result, "note_path": note.get("path", "")}
 
     def _change(self, client_id: str, *, add: bool) -> dict[str, Any]:
         entry = self.entry()
+        if client_id == "hermes" or client_id.startswith("hermes:"):
+            selected = None if client_id == "hermes" else client_id.removeprefix("hermes:")
+            return self._hermes_change(entry, add=add, selected=selected)
         if client_id == "claude_desktop":
             if self.desktop_running():
                 return {"ok": False, "error": "claude_desktop_running"}
@@ -682,8 +1220,12 @@ class ConnectService:
                 return {"ok": False, "error": "not_installed"}
             with self._desktop_write_lock:
                 return self._json_change(paths, entry, add=add)
-        if client_id == "cursor":
-            return self._json_change([self.cursor_path()], entry, add=add)
+        if client_id in {"cursor", "codex"}:
+            # The setup wizard and older API clients must respect the same ownership checks.
+            from .connect2 import ConfigProfile
+            path = self.cursor_path() if client_id == "cursor" else self.codex_path()
+            profile = ConfigProfile(self, client_id, client_id, path)
+            return profile.legacy_change(add)
         if client_id == "claude_code":
             cli = self._claude_cli()
             if not cli:
@@ -699,8 +1241,6 @@ class ConnectService:
                 return {"ok": False, "error": "cli_failed", "detail": (done.stderr or done.stdout)[-300:]}
             check = _run_cli(self.run, cli, ["mcp", "get", SERVER_NAME])
             return {"ok": check.returncode == 0, "error": "" if check.returncode == 0 else "not_visible_after_add"}
-        if client_id == "codex":
-            return self._codex_change(entry, add=add)
         return {"ok": False, "error": "unknown_client"}
 
     def _json_change(self, paths: list[Path], entry: dict[str, Any], *, add: bool) -> dict[str, Any]:
@@ -727,50 +1267,47 @@ class ConnectService:
                 return {"ok": False, "error": "not_saved", "path": str(path), "backups": backups}
         return {"ok": True, "paths": [str(p) for p in paths], "backups": backups}
 
-    def _codex_change(self, entry: dict[str, Any], *, add: bool) -> dict[str, Any]:
-        cli = self.which("codex")
-        if cli:
-            for name in (SERVER_NAME, *LEGACY_SERVER_NAMES):
-                _run_cli(self.run, cli, ["mcp", "remove", name])
-            if not add:
-                return {"ok": True}
-            args = ["mcp", "add", SERVER_NAME]
-            for key, value in entry["env"].items():
-                args += ["--env", f"{key}={value}"]
-            done = _run_cli(self.run, cli, [*args, "--", entry["command"], *entry["args"]])
-            return {"ok": done.returncode == 0, "error": "" if done.returncode == 0 else "cli_failed",
-                    "detail": "" if done.returncode == 0 else (done.stderr or done.stdout)[-300:]}
-        path = self.codex_path()
-        if not path.parent.exists():
-            return {"ok": False, "error": "not_installed"}
-        original = path.read_text(encoding="utf-8-sig") if path.exists() else ""
-        try:
-            tomllib.loads(original)
-        except tomllib.TOMLDecodeError:
-            return {"ok": False, "error": "config_not_toml"}
-        text = toml_without_server(original)
-        if add:
-            text = text.rstrip("\n") + ("\n\n" if text.strip() else "") + codex_block(entry)
-        try:
-            parsed = tomllib.loads(text)
-        except tomllib.TOMLDecodeError:
-            return {"ok": False, "error": "would_break_toml"}
-        if (SERVER_NAME in (parsed.get("mcp_servers") or {})) != add:
-            return {"ok": False, "error": "not_saved"}
-        backup = str(_backup(path, self.clock)) if path.exists() else ""
-        _atomic_write(path, text)
-        return {"ok": True, "paths": [str(path)], "backups": [backup] if backup else []}
-
     def manual(self, client_id: str) -> str:
         entry = self.entry()
+        if client_id == "hermes":
+            return yaml.safe_dump({"mcp_servers": {SERVER_NAME: entry}}, allow_unicode=True, sort_keys=False)
         if client_id == "codex":
             return codex_block(entry)
         return json.dumps({"mcpServers": {SERVER_NAME: entry}}, ensure_ascii=False, indent=2)
 
     # ---- 확인 — 실제로 띄운다 -----------------------------------------------
-    def verify(self, *, timeout: float = 45.0) -> dict[str, Any]:
+    def verify(self, client_id: str | None = None, *, timeout: float = 45.0,
+               receipt_id: str | None = None) -> dict[str, Any]:
         entry = self.entry()
+        if client_id == "hermes" or (client_id and client_id.startswith("hermes:")):
+            selected = None if client_id == "hermes" else client_id.removeprefix("hermes:")
+            from .hermes_connect import change, host_task, preview
+            with self._hermes_write_lock:
+                row, original, _, version = self._hermes_plan(entry, add=True, selected=selected)
+                if not row["registered"]:
+                    return {"ok": False, "error": row["reason"] or "not_registered", "config_paths": row["config_paths"]}
+                if receipt_id is not None and receipt_id != row["receipt_id"]:
+                    return {"ok": False, "status": "conflict", "error": "receipt_conflict"}
+                if not row["receipt_id"]:
+                    # Exact old registration already runs the requested command. Only issue its receipt.
+                    plan = preview(self, row, original, version)
+                    adopted = change(self, self._hermes_plans[plan["plan_id"]], add=True, receipt_only=True)
+                    if not adopted["ok"]:
+                        return adopted
+                    row["receipt_id"] = adopted["receipt_id"]
+                return host_task(row, original)
+        elif client_id is not None:
+            scan = {"claude_desktop": self._scan_desktop, "claude_code": self._scan_claude_code,
+                    "cursor": self._scan_cursor, "codex": self._scan_codex}.get(client_id)
+            if scan is None:
+                return {"ok": False, "error": "unknown_client"}
+            row = scan()
+            if not row["registered"]:
+                return {"ok": False, "error": row["reason"] or "not_registered"}
+        return self._verify_entry(entry, timeout)
 
+    @staticmethod
+    def _verify_entry(entry: dict, timeout: float) -> dict[str, Any]:
         async def _probe() -> int:
             from mcp import ClientSession, StdioServerParameters
             from mcp.client.stdio import stdio_client
@@ -790,9 +1327,10 @@ class ConnectService:
 
     # ---- 선택: 클로드 코드가 돌아왔을 때 알려 주는 훅 --------------------------
     def settings_path(self) -> Path:
-        return self.home / ".claude" / "settings.json"
+        from .hook_settings import profile_path
+        return profile_path(self.home)
 
-    def hook_entry(self) -> dict[str, Any]:
+    def _legacy_hook_entry(self) -> dict[str, Any]:
         script = Path(getattr(self.config, "runtime_root", package_src().parent)) / "scripts" / HOOK_MARK
         env = self.entry()["env"]
         return {"type": "command", "command": self.python,
@@ -800,44 +1338,48 @@ class ConnectService:
                          "--token-file", env["JARVIS_TOKEN_FILE"]],
                 "timeout": 10}
 
-    @staticmethod
-    def _is_ours(hook: Any) -> bool:
-        return isinstance(hook, dict) and any(HOOK_MARK in str(a) for a in (hook.get("args") or [hook.get("command")]))
+    def hook_entry(self) -> dict[str, Any]:
+        from .hook_settings import safe_command
+        old = self._legacy_hook_entry()
+        return safe_command(old["command"], old["args"], 8)
+
+    def _is_ours(self, hook: Any) -> bool:
+        entry = self._legacy_hook_entry()
+        if not isinstance(hook, dict) or not isinstance(hook.get("args"), list):
+            return False
+        args = hook["args"]
+        if len(args) != len(entry["args"]) or not isinstance(args[3], str):
+            return False
+        # The port can have changed since the legacy installer wrote this command.
+        if not re.fullmatch(re.escape(entry["args"][3].rsplit(":", 1)[0]) + r":[0-9]+", args[3]):
+            return False
+        entry["args"][3] = args[3]
+        return hook == entry
 
     def _scan_hooks(self) -> dict[str, Any]:
         data = _load_json(self.settings_path())
-        groups = ((data or {}).get("hooks") or {}).get("SessionStart") or []
-        on = any(self._is_ours(h) for g in groups if isinstance(g, dict) for h in (g.get("hooks") or []))
+        hooks = (data or {}).get("hooks", {})
+        groups = hooks.get("SessionStart", []) if isinstance(hooks, dict) else None
+        from .hook_settings import recorded
+        owned = recorded(self.settings_path(), self.config.data_dir, "takeover")
+        on = isinstance(groups, list) and any(
+            (h in owned or self._is_ours(h)) for g in groups if isinstance(g, dict) and isinstance(g.get("hooks"), list)
+            for h in g["hooks"])
         return {"claude_code_session_start": on, "settings_path": str(self.settings_path()),
-                "can_apply": data is not None}
+                "can_apply": data is not None and isinstance(groups, list)}
 
     def set_hook(self, enabled: bool) -> dict[str, Any]:
-        path = self.settings_path()
-        data = _load_json(path)
-        if data is None:
-            return {"ok": False, "error": "config_not_json"}
-        hooks = dict(data.get("hooks") or {})
-        groups = []
-        for group in hooks.get("SessionStart") or []:
-            if not isinstance(group, dict):
-                groups.append(group)
-                continue
-            kept = [h for h in (group.get("hooks") or []) if not self._is_ours(h)]
-            if kept:
-                groups.append({**group, "hooks": kept})
-        if enabled:
-            groups.append({"matcher": "startup|resume", "hooks": [self.hook_entry()]})
-        if groups:
-            hooks["SessionStart"] = groups
-        else:
-            hooks.pop("SessionStart", None)
-        if hooks:
-            data["hooks"] = hooks
-        else:
-            data.pop("hooks", None)
-        backup = str(_backup(path, self.clock)) if path.exists() else ""
-        _atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-        return {"ok": self._scan_hooks()["claude_code_session_start"] == enabled, "backup": backup}
+        from .hook_settings import install
+
+        entry = self.hook_entry()
+        groups = {"SessionStart": [{"matcher": "startup|resume", "hooks": [entry]}]}
+        result = install(self.settings_path(), self.config.data_dir, groups, self._is_ours, enabled, self.clock, owner="takeover")
+        return {"backup": "", **result}
+
+    def set_delegation_hook(self, client: str, enabled: bool) -> dict[str, Any]:
+        from . import delegate_install
+
+        return delegate_install.set_enabled(self, client, enabled)
 
 
 __all__ = ["ConnectService", "LEGACY_SERVER_NAMES", "SERVER_NAME", "codex_block", "server_entry", "toml_without_server"]

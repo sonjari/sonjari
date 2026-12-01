@@ -1,0 +1,15 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "sonjari",
+  "version": "0.4.45",
+  "description": "Delegate tasks using the local browser and files to the Sonjari desktop app.",
+  "extensions": {
+    "com.nousresearch.hermes": {
+      "servers": {
+        "sonjari": {
+          "trust": "untrusted"
+        }
+      }
+    }
+  }
+}

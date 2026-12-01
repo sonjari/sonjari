@@ -86,6 +86,13 @@ def code_digest(package: Path) -> str:
 _AXIS_FILES: dict[str, tuple[str, ...]] = {
     # 목록·본문을 실제로 가져오는 길
     "read": (
+        "form_selection.py",  # 실제 검색 때 제출한 조건과 사람 요청을 대조해 조사 답의 검증 결과를 정한다.
+        "move_archive.py",  # 선택한 ZIP에서 대화 자료로 읽을 수 있는 항목과 크기를 제한한다.
+        "move_providers.py",  # 공급자별로 확인한 대화와 테이크아웃 범위를 읽는다.
+        "move_chatgpt.py",  # 내보낸 대화에서 검토할 목록과 선택한 원문 인용을 뽑는다.
+        "browser_input.py", "closing_read.py", "external_search.py", "search_provider.py", "search_scope.py",
+        "source_table.py", "table_evidence.py", "price_evidence.py", "schedule_evidence.py", "subject_evidence.py",  # 답의 값이 요청한 대상(주어)의 것인지 원문과 대조한다(12-01).
+        "pack_bridge.py", "result_budget.py", "unicode_text.py", "code_search.py",
         "agent.py", "browser.py", "site_recipes.py", "site_atlas.py",
         # 브라우저 걸음 뒤 번호 붙인 지금 화면을 붙인다(2026-11-11 측정 스위치) — 모델이 읽는 길이 바뀐다.
         "page_view.py",
@@ -121,6 +128,8 @@ _AXIS_FILES: dict[str, tuple[str, ...]] = {
         "answer_claims.py",
         # 답에 적힌 산출물 경로가 이 판에서 쓴 파일이거나 디스크에 있는지 — 없으면 그 줄을 지우고 머리 한 줄(2026-11-17 맥 hwp 판). 답 글이 바뀐다.
         "artifact_claims.py",
+        # 답 줄을 걸음 기록 · 읽은 글과 맞댄다(2026-11-26 027134ae) — 실패한 걸음의 ✅ · 근거 없는 계정 줄 · 「적지 마」 위반. 조사 답의 글이 바뀐다.
+        "step_claims.py",
         # 「없다 · 아직 없다」에 본 범위(목록 화면 · 연 글 수)를 붙인다(2026-10-19) — 조사 답에 붙는 글이 바뀐다.
         "absence_scope.py",
         # 한 번도 안 연 곳의 줄에 값이 채워졌으면 답 끝에 밝힌다(2026-10-24 bf69599d) — 조사 답에 붙는 글과 판 기록이 바뀐다.
@@ -162,6 +171,12 @@ _AXIS_FILES: dict[str, tuple[str, ...]] = {
         "gen3d_tools.py",
         # 영상 생성 팩(2026-11-16): 콘티 → 컷 시안 · 본판 · 영수증(걸린 초 · 검사 숫자). 결과 숫자가 답의 근거가 된다.
         "genvideo_tools.py",
+        # 노래 팩(2026-11-25): 가사 · 스타일 글 → 노래 후보 · 영수증(길이 · 소리 흐름). 고른 곡이 뮤비 컷 표의 입력이 된다.
+        "gensong_tools.py",
+        # 팩 결과 붙이기(2026-11-27): 영상 · 노래 판이 끝나면 맡긴 대화에 영수증 글을 붙이고, 판을 접는 근거(result_attaches)를 준다.
+        "pack_attach.py",
+        # 그림 모델(2026-11-24 · 기본 기능): 글 · 참조 그림 → 그림 · 영수증. 만든 그림이 3D 굽기의 입력이 된다.
+        "genimage_tools.py", "genimage/runner.py", "genimage/commands.py",
         # 애니메이터 팩(2026-11-02): 3ds Max 엇박자 루프 계산 · 스크립트. 맥스에 쓰는 키를 직접 정한다.
         "animator_tools.py",
         # MCP 서버 꽂기(2026-11-04): 사람이 꽂은 남의 MCP 도구를 찾고 부른다. 그 도구가 돌려준 것이 답의 근거가 되고, 승인 등급을 정한다.
@@ -212,6 +227,14 @@ _AXIS_FILES: dict[str, tuple[str, ...]] = {
     ),
     # 바깥을 실제로 바꾸는 길
     "write": (
+        "connect2.py", "connect_formats.py",
+        "human_turn.py",  # 사람이 검토한 대화와 목적지를 확인하고 결과 파일을 발행한다.
+        "human_turn_api.py",  # 원본·출력 확정 요청에서 승인표를 소비한 뒤에만 파일 작업을 넘긴다.
+        "human_turn_approval.py",  # 사람이 승인한 카드와 명령이 일치해야 결과 파일 발행을 허용한다.
+        "human_turn_files.py",  # 승인한 폴더에서 출력 파일을 준비하고 충돌 없이 발행한다.
+        "human_turn_winfile.py",  # 윈도우에서 열린 핸들로 결과 파일의 이름을 확정하거나 임시 파일을 버린다.
+        "browser_input.py", "code_checks.py", "code_consent.py", "price_evidence.py", "schedule_evidence.py",
+        "source_table.py", "table_evidence.py", "pack_bridge.py", "result_budget.py", "unicode_text.py",
         "agent.py", "browser.py", "naver_blog.py", "google_workspace.py",
         # 답글 말초 정리 — 산출물·commit 사슬(_forced_artifact·_COMMIT_CHAINS)이 쓰기의 결과를 바꾼다.
         "answer_hygiene.py",
@@ -245,6 +268,13 @@ _AXIS_FILES: dict[str, tuple[str, ...]] = {
     ),
     # 사람 개입 없이 끝까지 가는 길
     "delegate": (
+        "delegate_hook.py",  # 바깥 도구의 조사 기록을 보고 위임을 제안할 시점을 정한다.
+        "delegate_install.py",  # 위임 제안을 받을 이벤트에 훅을 연결하거나 해제한다.
+        "hook_settings.py",  # 위임 훅의 실행 명령을 만들고 호스트 설정에 반영한다.
+        "retry_contract.py",  # 다시 맡긴 일의 원래 요청과 읽기 전용 제약을 복원한다.
+        "code_search.py", "code_checks.py", "code_consent.py", "code_services.py",
+        "code_service_process.py", "code_service_wire.py", "pack_bridge.py", "result_budget.py", "unicode_text.py",
+        "closing_read.py", "table_evidence.py", "price_evidence.py", "schedule_evidence.py", "subject_evidence.py",
         "agent.py", "plan.py", "task_contract.py", "quantities.py", "evidence.py", "grounding_scout.py", "runtime.py", "tool_gateway.py", "mission.py",
         # 판 카드(2026-10-24 · 전략안 §55-41) — 확실한 요구만 밀고 완료를 가른다. 위임 판의 끝(완료 · 일부)을 바꾼다.
         "run_card.py",
@@ -446,6 +476,13 @@ def _int(name: str, default: int) -> int:
         return int(raw) if raw else default
     except ValueError:
         return default
+
+
+def _optional_int(name: str) -> int | None:
+    try:
+        return int(_env(name) or "")
+    except ValueError:
+        return None
 
 
 def _float(name: str, default: float) -> float:
@@ -819,6 +856,8 @@ class JarvisConfig:
     small_window_extra_tools: tuple[str, ...] = ()
     # 11-11 측정용: 브라우저 걸음 뒤 모델을 부르기 직전에 「번호 붙인 지금 화면 + 번호 목록」을 일회용으로 붙인다(기록엔 안 남김).
     #   대표 가설 「작은 모델은 화면 · 기준점이 있어야 맥락이 접혀도 길을 안 잃는다」를 재는 판에서만 켠다. 기본 꺼짐. `JARVIS_AGENT_PAGE_VIEW`.
+    #   11-26: 켜도 고른 걸음(실패 · 펼치기 · 못 읽는 화면 · 화면이 바뀐 누르기/입력) 뒤에만 · 눈 뗀 모델 · 맥 메모리 바닥 · 느린 기계면
+    #   저절로 안 붙인다(`page_view.page_view_reason` · `agent._page_view`). 기본값은 큰 A/B 뒤 대표가 정한다.
     agent_page_view: bool = False
     startup_warmup_enabled: bool = True
     # 한가할 때 고정 앞부분(도구 목록 + 고정 지침)을 데워 둔다 — 새 일의 첫 걸음이 그것을 처음부터 다시 읽지 않게(`ollama.prime_front`).
@@ -1059,7 +1098,8 @@ class JarvisConfig:
     #
     # 빈 문자열로 두면 예전처럼 about:blank 다.
     browser_home_url: str = "https://www.google.com"
-    browser_read_only: bool = True
+    # ★ 2026-11-28: 기본 모드(수동 `ask`)가 브라우저를 열어 둔다(permissions.MODES) — 켜 두면 새 손님이 `custom` 으로 읽히고 누르기가 막혔다.
+    browser_read_only: bool = False
     browser_sandbox: bool = True
     browser_visual_overlay: bool = True
     # 크롬을 **Playwright 가 띄우지 않고**, 평범하게 띄운 크롬에 DevTools 로 붙는다.
@@ -1136,14 +1176,23 @@ class JarvisConfig:
     #: 팩 모델 · 실행기를 받는 자리(2026-11-16). 비면 데이터 폴더. 설정 › 일반 「팩 파일 자리」 · `JARVIS_PACK_FILES_DIR`.
     pack_files_dir: str = ""
     gen3d_models_dir: str = ""
+    #: Pixal3D 무게 자리(11-24) — 비면 팩이 받아 두는 `<팩 파일 자리>/models/gen3d/pixal3d`.
+    gen3d_pixal3d_dir: str = ""
     # 영상 생성 팩(2026-11-16): 실행기(sd-cli) 폴더 · 모델 폴더(아래 두 칸까지 이름으로 찾는다) · LTX 자리(사용자가 직접 받아 두는 곳) ·
     # 굽는 카드 번호(비면 남은 메모리가 가장 많은 카드) · 다른 기기 손자리 바쁨 확인 명령(출력에 working 이면 기다림).
     # 비면 `<data_dir>/tools/genvideo/sdcpp` · `<data_dir>/models/genvideo` · `<data_dir>/models/genvideo/ltx25`(`genvideo_tools.genvideo_dirs`).
     genvideo_bin_dir: str = ""
     genvideo_models_dir: str = ""
+    # 그림 모델(기본 기능 · 11-24) — 비면 `<data_dir>/models/genimage` · 영상 팩 모델 자리도 함께 본다(`genimage_tools.genimage_dirs`).
+    genimage_models_dir: str = ""
     genvideo_ltx_dir: str = ""
     genvideo_gpu: str = ""
     genvideo_busy_cmd: str = ""
+    # 노래 팩(2026-11-25): 실행기(ace-synth) 폴더 · 모델 폴더 · 장치 이름(Vulkan1 꼴 · 비면 실행기가 고른 가장 좋은 카드).
+    # 비면 `<data_dir>/tools/gensong/acestep` · `<data_dir>/models/gensong`(`gensong_tools.gensong_dirs`).
+    gensong_bin_dir: str = ""
+    gensong_models_dir: str = ""
+    gensong_device: str = ""
     # 밖에서 가져온 지식(스킬). 레시피와 같은 이유로 패키지 기준이다 — 코드와 함께
     # 버전이 매겨지는 자료지 PC 마다 다른 상태가 아니다.
     #
@@ -1330,7 +1379,7 @@ class JarvisConfig:
     #: 열어 둘 탭의 최대 수. 넘으면 **우리가 연 것 중 오래된 것부터** 닫는다.
     #: 2026-09-16 사용자 지적: 조사 몇 판 뒤 탭이 18장이었다. 사람이 로그인해 둔 탭은
     #: 우리가 만지지 않은 것이므로 안 닫는다.
-    browser_max_tabs: int = 6
+    browser_max_tabs: int | None = None  # 자동은 최대 3개, RAM 압박 시 축소. 명시한 0은 개수 상한을 끈다.
     #: 우리가 크롬 창을 **앞으로 가져와도 되는가**. 기본은 안 된다 (2026-09-16, 두 번째 지적).
     #: 예전에는 「최근 10초 안에 사람이 키를 눌렀나」로 정했는데, 맡겨 놓고 지켜보는 사람은
     #: 키를 안 눌러 10초 뒤 양보가 풀렸다. 조건을 없앴다 — 뒤에서 일해도 결과는 같다.
@@ -1798,7 +1847,7 @@ class JarvisConfig:
             yield_to_user_active_sec=float(_env("JARVIS_YIELD_TO_USER_ACTIVE_SEC", "10") or 10),
             assume_user_active=_bool("JARVIS_ASSUME_USER_ACTIVE", False),
             browser_home_url=_env("JARVIS_BROWSER_HOME_URL", "https://www.google.com"),
-            browser_read_only=_bool("JARVIS_BROWSER_READ_ONLY", True),
+            browser_read_only=_bool("JARVIS_BROWSER_READ_ONLY", False),
             browser_sandbox=_bool("JARVIS_BROWSER_SANDBOX", True),
             browser_visual_overlay=_bool("JARVIS_BROWSER_VISUAL_OVERLAY", True),
             browser_attach_mode=_env("JARVIS_BROWSER_ATTACH", "auto").strip().lower() or "auto",
@@ -1832,12 +1881,17 @@ class JarvisConfig:
             gen3d_bin_dir=_env("JARVIS_GEN3D_BIN_DIR"),
             pack_files_dir=_env("JARVIS_PACK_FILES_DIR"),
             gen3d_models_dir=_env("JARVIS_GEN3D_MODELS_DIR"),
+            gen3d_pixal3d_dir=_env("JARVIS_GEN3D_PIXAL3D_DIR"),
             # ↑ 와 짝 — 빈 값이면 data_dir 아래 기본 자리(`genvideo_tools.genvideo_dirs`).
             genvideo_bin_dir=_env("JARVIS_GENVIDEO_BIN_DIR"),
             genvideo_models_dir=_env("JARVIS_GENVIDEO_MODELS_DIR"),
+            genimage_models_dir=_env("JARVIS_GENIMAGE_MODELS_DIR"),
             genvideo_ltx_dir=_env("JARVIS_GENVIDEO_LTX_DIR"),
             genvideo_gpu=_env("JARVIS_GENVIDEO_GPU"),
             genvideo_busy_cmd=_env("JARVIS_GENVIDEO_BUSY_CMD"),
+            gensong_bin_dir=_env("JARVIS_GENSONG_BIN_DIR"),
+            gensong_models_dir=_env("JARVIS_GENSONG_MODELS_DIR"),
+            gensong_device=_env("JARVIS_GENSONG_DEVICE"),
             skills_dir=Path(
                 _env("JARVIS_SKILLS_DIR", str(Path(__file__).resolve().parents[2] / "skills"))
             ),
@@ -1898,7 +1952,7 @@ class JarvisConfig:
             browser_upload_max_bytes=_int("JARVIS_BROWSER_UPLOAD_MAX_BYTES", 32 * 1024 * 1024),
             browser_action_timeout_sec=_int("JARVIS_BROWSER_ACTION_TIMEOUT_SEC", 8),
             browser_navigation_timeout_sec=_int("JARVIS_BROWSER_NAVIGATION_TIMEOUT_SEC", 30),
-            browser_max_tabs=_int("JARVIS_BROWSER_MAX_TABS", 6),  # ↑ dataclass 기본값과 짝
+            browser_max_tabs=_optional_int("JARVIS_BROWSER_MAX_TABS"),
             browser_allow_foreground=_bool("JARVIS_BROWSER_ALLOW_FOREGROUND", False),  # ↑ 짝
             browser_sink_windows=_bool("JARVIS_BROWSER_SINK_WINDOWS", True),  # ↑ 짝
             browser_birth_guard=_bool("JARVIS_BROWSER_BIRTH_GUARD", True),

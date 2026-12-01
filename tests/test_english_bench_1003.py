@@ -411,7 +411,9 @@ def test_manipulation_runs_get_a_longer_closing_round() -> None:
     """WebMD 판이 필터 하나·1개 읽음으로 목표 달성이 켜져 위치 입력 도중 3걸음 만에 닫혔다."""
     assert agent._GOAL_MET_CLOSING_STEPS == 3 and agent._GOAL_MET_CLOSING_STEPS_MANIPULATION > 3
     source = inspect.getsource(agent)
-    assert 'str(getattr(req, "kind", "")) == "filter" for req in plan or []) else _GOAL_MET_CLOSING_STEPS' in source
+    assert "closing_steps = goal_met_closing_steps(self.config, steps)" in source
+    # 필터 칸 판(10-03)은 넣기 없이 정렬 단추만 눌러도 조작형 여유 — 12-01 고침 때 한 번 지워질 뻔했다.
+    assert 'closing_steps = max(closing_steps, _GOAL_MET_CLOSING_STEPS_MANIPULATION)' in source
     assert "도구를 최대 {closing_steps}번 더" in source
 
 

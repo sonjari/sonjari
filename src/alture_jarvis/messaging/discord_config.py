@@ -20,8 +20,10 @@ STATE_FILE = "discord_bridge_state.json"
 
 #: ★ 승인 정책 — 값 하나로 둔다(2026-10-17 결정).
 #:   `app_only`: 승인 · 질문 카드는 PC 앱에서만. 디스코드에는 「PC 앱에서 기다리는 중」만 알린다(기본).
-#:   `buttons` : 나중에 디스코드 버튼으로 승인하게 열 자리. **아직 연결하지 않았다** — 고르면 app_only 로 돌고 기록에 한 줄 남긴다.
-#:              열 때는 `bridge.ApprovalButtonBinder` 로 버튼마다 제 승인을 묶는다(Hermes #135905 를 피한다).
+#:   `buttons` : 레시피 실행(site_run) · 발행(site_publish) 카드에만 디스코드 「승인 · 멈춤」 단추를 단다(2026-11-26 연결).
+#:              발행 카드에는 완성 화면 사진이 붙는다. 단추는 `bridge.ApprovalButtonBinder` 로 카드마다 제 승인에 묶이고
+#:              (Hermes #135905 를 피한다) 맡긴 사람만 · 한 번만 · 승인 만료와 같이. 메일 · 결제 · 질문 카드는 여전히 PC 앱에서만.
+#:              켤지는 대표가 정한다 — 디스코드 계정이 곧 그 두 카드의 승인 권한이 된다.
 APPROVAL_POLICIES = ("app_only", "buttons")
 
 

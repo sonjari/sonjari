@@ -793,6 +793,9 @@ class OllamaClient:
                 #   찌르는 호출도 하나뿐인 자리를 차지한다(2026-10-10).
                 "last_ok_age_sec": (round(time.time() - self.__dict__["_last_ok_at"], 1)
                                     if self.__dict__.get("_last_ok_at") else None),
+                # 손자리가 지금 굽는 중인가(그림 · 영상 · 3D · 노래). 워치독은 이 값이 참이면 모델을 깨우지 않는다(11-26 밤 —
+                #   카드 1장에서 굽기가 내린 모델을 워치독 찌르기가 도로 올리는 길).
+                "heavy_work": _heavy_busy_safe(),
                 "front_prime": {"enabled": bool(getattr(self.config, "front_prime_enabled", False)),
                                 "last": self.__dict__.get("_front_last"),
                                 "remembered": len(self.__dict__.get("_fronts") or []),
@@ -1614,7 +1617,16 @@ class OllamaClient:
         self.__dict__["_outside_since_last"] = True
 
     def background_held(self) -> bool:
-        return int(self.__dict__.get("_background_hold", 0) or 0) > 0
+        """노는 시간 일(서기 · 제목 짓기 · 앞부분 데우기)을 쉬어야 하나 — 잠근 수가 있거나 **굽는 중**이면.
+
+        ★ 11-26 밤: 굽는 동안(그림 · 영상 · 3D · 노래 · `pack_ram.heavy_work`) 노는 시간 일이 언어 모델을 도로 올리면 카드 1장 PC 는
+          굽기와 모델이 한 카드를 다툰다(내린 뜻이 사라진다). 데우기 반복만 막혀 있고 서기 · 제목 짓기는 안 막혀 있었다 — 한 문에서 막는다.
+        """
+        if int(self.__dict__.get("_background_hold", 0) or 0) > 0:
+            return True
+        from .pack_ram import heavy_busy
+
+        return heavy_busy()
 
     def cancel_background(self) -> bool:
         """노는 시간 일이 나가 있으면 끊는다. 끊었으면 True."""
@@ -1754,6 +1766,11 @@ class OllamaClient:
         한 번에 하나다 — 데우는 반복(`runtime._front_prime_loop`)이 쉬는 동안 차례대로 부른다. 사이에 진짜 요청이 오면 거기서 멈춘다.
         모델이 안 올라가 있거나 창이 다른 모양은 건너뛴다(남의 모델을 밀어내거나 러너를 갈아 끼우지 않는다).
         """
+        # 굽는 동안은 데우지 않는다 — 「데워 줘」 부름(`/v1/ollama/prime_front`)도 같다(11-26 밤 · 모델을 도로 올리는 길).
+        from .pack_ram import heavy_busy
+
+        if heavy_busy():
+            return {"ok": False, "skipped": "heavy_work"}
         if not self._fronts_or_load():
             return {"ok": False, "skipped": "no_front"}
         pending = self._front_pending()
@@ -1970,6 +1987,13 @@ class OllamaClient:
         resident = self._resident_names()
         if resident:
             return {"ok": True, "model": selected, "skipped": "resident", "resident": resident,
+                    "keep_alive": self.config.ollama_keep_alive, "load_ms": 0.0, "total_ms": 0.0}
+        # ★ 굽는 동안은 올리지 않는다(11-26 밤) — 굽기가 내린 모델을 예열이 도로 올리면 카드 1장에서 굽기와 부딪친다.
+        #   끝난 뒤 한 번은 데우기 반복이 한다(`pack_ram.take_reprime`).
+        from .pack_ram import heavy_busy
+
+        if heavy_busy():
+            return {"ok": False, "model": selected, "skipped": "heavy_work",
                     "keep_alive": self.config.ollama_keep_alive, "load_ms": 0.0, "total_ms": 0.0}
         # ★ 데우는 것도 **올리는 것**이다 (2026-09-20). 여기가 빠져 있어서, 다른 모델이 카드를
         #   쥐고 있는 채로 우리 모델을 올리면 둘이 같이 올라가거나 적재가 통째로 멎었다.
@@ -2732,3 +2756,12 @@ class OllamaClient:
             role=role,
         )
         return str(message.get("content") or "").strip()
+
+
+def _heavy_busy_safe() -> bool:
+    try:
+        from .pack_ram import heavy_busy
+
+        return heavy_busy()
+    except Exception:  # noqa: BLE001 — 상태 보고는 덤이다
+        return False

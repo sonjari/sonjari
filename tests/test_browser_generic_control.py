@@ -51,7 +51,13 @@ class El:
         self.clicks = 0
 
 
+from popup_button_double import ButtonHandle
+
+
 class Loc:
+    def element_handle(self, *, timeout):
+        return ButtonHandle(self)
+
     def __init__(self, elements: list[El], index: int | None = None) -> None:
         self.elements = elements
         self.index = index
@@ -821,6 +827,7 @@ def _worker_with_windows(tmp_path: Path, pages: list[Any]) -> BrowserWorker:
 def test_a_click_that_opens_a_window_moves_there(tmp_path: Path) -> None:
     first = Page([Frame(name="", url="https://auth.wishket.com/login", elements=[El(text="구글로 로그인")])])
     popup = Page([Frame(name="", url="https://accounts.google.com/signin", elements=[El(text="이메일")])])
+    popup.opener = lambda: first
     popup.url = "https://accounts.google.com/signin"
     worker = _worker_with_windows(tmp_path, [first])
     worker._page = first

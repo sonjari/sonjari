@@ -96,7 +96,7 @@ def test_lists_and_the_working_directory_are_anchored_too() -> None:
 def test_it_is_wired_into_code_jobs_only() -> None:
     source = inspect.getsource(BrowserAgent.run)
     at = source.index("anchor_relative_paths(arguments, required_local_root)")
-    guard = source.rfind("if model_role == \"code\" and required_local_root and name.startswith(\"local_\"):", 0, at)
+    guard = source.rfind('if model_role == "code" and required_local_root and name.startswith("local_") and not result_read:', 0, at)
     assert 0 <= guard and at - guard < 200
 
 

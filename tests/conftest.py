@@ -35,6 +35,10 @@ import starlette.testclient
 _SWITCHES_A_PERSON_SETS = frozenset({"JARVIS_UNITY_LIVE_PROJECT", "JARVIS_UI_VERIFY"})
 for _name in [key for key in os.environ if key.upper().startswith("JARVIS_") and key.upper() not in _SWITCHES_A_PERSON_SETS]:
     del os.environ[_name]
+# 다른 클라이언트의 연결 상태를 조회해도 Hermes 후보 폴더까지 훑는다.
+# 프로필을 지정하는 시험은 tmp_path 아래의 값만 직접 넣는다.
+for _name in ("HERMES_HOME", "HERMES_DATA_DIR_SUFFIX"):
+    os.environ.pop(_name, None)
 # 3D 굽기 영수증의 색 렌더(블렌더 · 11-16)는 시험 중 기본으로 끈다 — 굽기 시험마다 이 PC 의 블렌더가 10초씩 돈다.
 # 색 렌더를 보는 시험은 `monkeypatch.setenv("JARVIS_GEN3D_BEAUTY", "1")` 로 켜거나 `beauty.render_beauty` 를 바로 부른다.
 os.environ["JARVIS_GEN3D_BEAUTY"] = "0"

@@ -3,7 +3,10 @@ from __future__ import annotations
 import copy
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any, Sequence
+
+if TYPE_CHECKING:
+    from .packs import Pack
 
 
 _DEEP_HINTS = re.compile(
@@ -214,6 +217,74 @@ class CodeToolProfile:
     guidance: str
 
 
+CODE_PACK_MENU = "code_pack_tools"
+# L0에도 파일을 만드는 계획 도구가 있다. 대상 한정 금지에서 내줄 조회 기능만 명시한다.
+READ_ONLY_PACK_TOOLS = frozenset({
+    "gen_3d_check", "gen_3d_status", "gen_song_check", "gen_song_status",
+    "gen_video_check", "gen_video_status", "mv_frames_status", "mv_check", "mv_cut_plan",
+})
+CODE_PACK_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": CODE_PACK_MENU,
+        "description": "이 판에서 쓸 수 있는 팩을 조회한다. pack에 ID를 주면 한 묶음의 도구만 펼친다.",
+        "parameters": {"type": "object", "properties": {"pack": {"type": "string"}}, "required": []},
+    },
+}
+
+
+class CodePackMenu:
+    """한 판의 팩 선택. 실제 모델 목록에 있는 도구만 한 번 펼친다."""
+
+    def __init__(self, packs: Sequence[Pack], available: set[str], prompt: str, skill: str, resumed: str = "") -> None:
+        from .packs import tools_here
+
+        # 게임 팩은 유니티 갈래가 연다. 다른 팩을 고를 자리를 쓰지 않는다.
+        self.options = {pack.id: frozenset(tools_here(pack)).intersection(available)
+                        for pack in packs if pack.id != "game"}
+        self.options = {key: names for key, names in self.options.items() if names}
+        # 명시한 스킬과 호출문만 본다. 문서 속 도구 이름으로 목록을 바꾸지 않는다.
+        named = re.fullmatch(
+            r"(?:please\s+)?(?:use|run|call)\s+`?([a-z]\w*)`?(?:\s+(?:to|with)\s+.+)?[.!]?|"
+            r"`?([a-z]\w*?)`?\s*(?:을|를)?\s*(?:호출|실행|사용)(?:해(?:\s*줘)?|하세요)(?:\s+.+)?[.!]?|"
+            r"`?([a-z]\w*)`?", prompt.strip(), re.I | re.ASCII
+        )
+        tool = next((s.lower() for s in named.groups() if s), "") if named else ""
+        choices = [p.id for p in packs if p.id in self.options and skill and (skill == p.id or skill in p.skills)]
+        if not choices and tool:
+            choices = [key for key, names in self.options.items() if tool in names]
+        if resumed == "game":
+            resumed = ""
+        self.selected = resumed or (choices[0] if len(choices) == 1 else "")
+
+    @property
+    def tools(self) -> frozenset[str]:
+        return self.options.get(self.selected, frozenset())
+
+    def lookup(self, key: str, enabled: set[str]) -> dict[str, Any]:
+        available = self.options.keys() & enabled
+        if not key:
+            return {"packs": sorted(available), "instruction": "pack에 원하는 팩 ID를 넣어 하나를 고른다."}
+        if key not in available:
+            return {"error": "code_pack_unavailable"}
+        if self.selected and self.selected != key:
+            return {"error": "code_pack_already_selected", "pack": self.selected}
+        self.selected = key
+        return {"opened_code_pack": key, "tools": sorted(self.tools)}
+
+    def profile(self, base: CodeToolProfile) -> CodeToolProfile:
+        wanted = self.tools | {CODE_PACK_MENU} if self.options else frozenset()
+        if wanted <= base.tool_names:
+            return base
+        name = f"{base.name}+{self.selected}" if self.tools else base.name
+        return CodeToolProfile(name, base.tool_names | wanted, base.guidance)
+
+    def ordered(self, schemas: list[dict], base_names: frozenset[str]) -> list[dict]:
+        # 이미 보이던 이름은 원래 자리에 둬야 앞부분 캐시를 다시 쓸 수 있다.
+        extra = self.tools - base_names
+        return sorted(schemas, key=lambda item: item["function"]["name"] in extra) if extra else schemas
+
+
 #: 프로필 밖 도구를 불렀을 때 **대신 가라고 댈 문**. 왼쪽이 부른 것, 오른쪽이 갈 곳.
 #
 # ★ 2026-09-21 실전: 모델이 파일 둘을 만들고 마지막에 검증 스크립트를 돌리려 `sandbox_run`
@@ -382,7 +453,10 @@ def select_code_tool_profile(
     #   게이트웨이(`permissions.NEVER_BYPASS`)가 권한 무시에서도 계속 묻는다.
     if open_all:
         research = sandbox = preview = True
+    from . import code_services
     names = set(CODE_CORE_TOOL_NAMES)
+    if code_services.debug_job.get() and available and "local_debug" in available:
+        names.add("local_debug")
     profile_parts = ["core"]
     guidance = [
         "저장소 읽기·수정·테스트는 local_* 도구를 사용한다.",
@@ -518,6 +592,7 @@ def route_code_profile(
         step for step in history
         if step.get("tool") == "local_run_project_command"
         and not bool((step.get("evidence") or {}).get("verified"))
+        and not (step.get("evidence") or {}).get("intermediate_passed")
     ]
     fingerprints = [
         str((step.get("evidence") or {}).get("failure_fingerprint") or "")
@@ -734,33 +809,19 @@ def declared_check_is_current(
     wanted = _same_command(command)
     if not wanted:
         return False
-    last = -1
-    for index, step in enumerate(steps):
-        if not step.get("ok"):
-            continue
-        if str(step.get("tool") or "") != "local_run_project_command":
-            continue
-        if not bool((step.get("evidence") or {}).get("verified")):
-            continue
-        if _same_command((step.get("arguments") or {}).get("command")) != wanted:
-            continue
-        if not _declared_check_folder_ok(step, root):
-            continue
-        last = index
-    if last < 0:
-        return False
-    for step in steps[last + 1:]:
-        if not step.get("ok"):
-            continue
+    current = False
+    for step in steps:
         tool = str(step.get("tool") or "")
-        if tool in _CHECK_STALE_TOOLS:
-            return False
-        # 같은 확인을 다시 돌린 것은 통과를 살린다. 그 밖의 프로젝트 명령은 코드를 바꿨을 수 있다.
-        if tool == "local_run_project_command" and _same_command(
-            (step.get("arguments") or {}).get("command")
-        ) != wanted:
-            return False
-    return True
+        if tool == "local_run_project_command":
+            actual = _same_command((step.get("arguments") or {}).get("command"))
+            if actual == wanted:
+                if _declared_check_folder_ok(step, root):
+                    current = bool(step.get("ok") and (step.get("evidence") or {}).get("verified"))
+            elif step.get("ok"):
+                current = False
+        elif step.get("ok") and tool in _CHECK_STALE_TOOLS:
+            current = False
+    return current
 
 
 def code_verification_is_current(steps: list[dict[str, Any]]) -> bool:
@@ -832,14 +893,14 @@ def code_ready_for_final_answer(
 _QWEN_DESCRIPTIONS = {
     "local_index_codebase": "Rank repository files, symbols, imports, and related tests for the task. Index first.",
     "local_find_symbol": (
-        "Find where a function/class/constant is DEFINED and WHO CALLS IT (Python). "
+        "Find syntax definitions and same-name reference candidates across code languages. "
         "Returns exact line ranges - read only those lines, never the whole file. "
-        "Call this before editing: it shows what will break. Args: path, symbol."
+        "Args: path, symbol. For aliases or same-name definitions pass a file, line and column (1-based)."
     ),
     "local_list_directory": "List one directory when the index is insufficient.",
     "local_search_files": "Find paths by file name. Read a match before making claims.",
     "local_grep": (
-        "Search file CONTENTS by regex. Returns path:line with context. "
+        "Search file CONTENTS by regex, or set ast to a language for structural patterns. Returns path:line with context. "
         "Use this to find where a value is set or who calls a function — "
         "do not open files and skim."
     ),
@@ -870,6 +931,7 @@ _QWEN_DESCRIPTIONS = {
     ),
     "local_run_project_command": (
         "Run an allowed command in the workspace. These are installed and ready:\n"
+        "For an intermediate pytest pass set intermediate=true. Omit it for final verification.\n"
         "  tests    python -m pytest -q          (add --cov=<pkg> for coverage)\n"
         "  lint     python -m ruff check .       python -m ruff format .\n"
         "  types    python -m mypy <path>\n"

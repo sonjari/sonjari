@@ -301,7 +301,8 @@ def test_public_state_and_redacted_config(tmp_path) -> None:
         assert memory.json()["message_count"] == 0
         browser = client.get("/v1/browser/status", headers={"X-JARVIS-TOKEN": "test-token"})
         assert browser.status_code == 200
-        assert browser.json()["read_only"] is True
+        # 2026-11-28 대표 결정: 공개판 기본 모드(수동)는 브라우저 읽기만을 끈다 — 권한 모드가 정한다(58c1f755).
+        assert browser.json()["read_only"] is False
 
 
 def test_workspace_conversation_history_keeps_compacted_messages(tmp_path) -> None:

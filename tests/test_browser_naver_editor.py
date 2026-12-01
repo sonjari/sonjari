@@ -37,7 +37,13 @@ class Node:
         self.clicks = 0
 
 
+from popup_button_double import ButtonHandle
+
+
 class FakeLocator:
+    def element_handle(self, *, timeout):
+        return ButtonHandle(self)
+
     def __init__(self, nodes: list[Node], index: int | None = None) -> None:
         self.nodes = nodes
         self.index = index
@@ -72,6 +78,8 @@ class FakeLocator:
         return node.attrs.get(name) if node else None
 
     def locator(self, selector: str) -> "FakeLocator":
+        if selector == getattr(browser_module, "_NOTICE_CHOICES", None):
+            selector = browser_module._SE_POPUP_BUTTON  # 이 모의 창의 선택지는 버튼뿐이다.
         node = self._node()
         return FakeLocator(list(node.children.get(selector, [])) if node else [])
 
@@ -490,6 +498,49 @@ def test_a_single_button_dialog_is_still_acknowledged(tmp_path: Path) -> None:
 
     assert dismissed[0]["confirm"] is False
     assert dismissed[0]["button"] == "확인"
+
+
+@pytest.mark.parametrize(("message", "label", "accessible"), [
+    ("새 소식을 보내 드립니다.", "알림 받기", ""),
+    ("앱 알림을 허용하려면 누르세요.", "확인", ""),
+    ("서비스 이용에 동의합니다.", "OK", ""),
+    ("안내 " * 150 + "Accept the terms to proceed.", "닫기", ""),
+    ("Allow notifications", "OK", ""),
+    ("이전 글을 불러올까요?", "확인", ""),
+    ("이미지 용량이 초과되었습니다.", "OK", "Subscribe"),
+], ids=["opt-in", "permission", "terms", "long-offer", "allow", "question", "conflicting-name"])
+def test_single_button_offer_is_left_open(tmp_path, message, label, accessible):
+    button = Node(text=label, attrs={"aria-label": accessible})
+    popup = _dialog(message, [button])
+    page = FramedPage([FakeFrame({browser_module._SE_POPUP: [popup]})])
+
+    with pytest.raises(RuntimeError, match="naver_blog_popup_blocking"):
+        _worker(tmp_path)._naver_blog_dismiss_popups(page)
+    assert popup.visible and button.clicks == 0
+
+
+def test_only_editor_notice_with_no_other_choice_is_acknowledged(tmp_path):
+    from playwright.sync_api import sync_playwright
+
+    worker = _worker(tmp_path)
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch()
+        page = browser.new_context(offline=True).new_page()
+        def show(extra=""):
+            page.set_content(f"""<section class=se-popup>Image is too large.
+                <button onclick="this.parentNode.remove()">OK</button>{extra}</section>""")
+
+        show("<a href='#'>Cancel</a>")
+        with pytest.raises(RuntimeError, match="popup_blocking"):
+            worker._naver_blog_dismiss_popups(page)
+        assert page.locator("section").is_visible()
+
+        show()
+        with pytest.raises(RuntimeError, match="popup_blocking"):
+            worker._dismiss_dialogs(page)
+        assert worker._naver_blog_dismiss_popups(page)[0]["button"] == "OK"
+        assert page.locator("section").count() == 0
+        browser.close()
 
 
 # ── a modal that appears *after* the dismisser ran ───────────────────────────

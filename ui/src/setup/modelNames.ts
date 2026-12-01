@@ -5,6 +5,7 @@
  *   qwen3.5:9b → Qwen 3.5 9B · hf.co/…/Swift-1.5-Qwen3.8-27B-…:… → Swift 27B · hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M → Ornith 9B
  * 창 크기(128K)는 이름에 붙이지 않는다 — 고르기 창 안에 따로 적는다.
  */
+import { t } from "../i18n";
 export function friendlyModelName(tag: string): string {
   const raw = String(tag || "").trim();
   if (!raw) return "";
@@ -26,7 +27,7 @@ export function friendlyModelName(tag: string): string {
     .join(" ");
   const size = /^(\d+(?:\.\d+)?)b/i.exec(variant) ?? (sizeWord ? /^(\d+(?:\.\d+)?)/.exec(sizeWord) : null);
   const named = size ? `${head} ${size[1]}B` : head;
-  return textOnly ? `${named} · 글만` : named;
+  return textOnly ? `${named} · ${t("글만")}` : named;
 }
 
 function cap(word: string): string {

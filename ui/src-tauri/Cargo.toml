@@ -1,6 +1,6 @@
 [package]
 name = "alture-jarvis-hud"
-version = "0.4.53"
+version = "0.4.61"
 description = "ALTURE JARVIS local desktop HUD"
 authors = ["ALTURE"]
 edition = "2021"
@@ -23,6 +23,8 @@ serde_json = "1"
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2"
 rfd = "0.15"
+sha2 = "0.10"
+tempfile = "3"
 ureq = { version = "2.12", features = ["json"] }
 
 [target.'cfg(windows)'.dependencies]

@@ -1,7 +1,7 @@
 import { t } from "../i18n";
 import { motion } from "framer-motion";
 import { Check, CornerDownLeft, Download, Eye, FileText, Globe, MessageCircleQuestion, Package, PenLine, Play, ShieldAlert, TimerReset, X } from "lucide-react";
-import { useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useState, type ReactNode, type RefObject } from "react";
 import { APPROVE_LABELS, ExternalActionPreviewBody } from "../ExternalActionPreview";
 import { toolLabel } from "../trajectory";
 import type { Approval, ContinuationRequest, ExternalActionPreview } from "../types";
@@ -29,8 +29,11 @@ export function ApprovalCard(props: {
   onDecide: (approve: boolean) => void;
   /** 승인하면서 앞으로 이런 건 묻지 않게 한다. 없으면 버튼이 안 뜬다. */
   onApproveAndRelax?: () => void;
+  /** 승인 카드의 사진(blob 주소). 레시피 발행 카드가 완성 화면을 보여 준다(2026-11-26). 못 받으면 null. */
+  loadShot?: (nonce: string) => Promise<string | null>;
 }) {
   const { approval, preview } = props;
+  const shotUrl = useApprovalShot(approval, props.loadShot);
   const actionId = String((approval.arguments ?? {}).action_id ?? "");
   // ★ 경고는 **되돌리기 어려운 자리**에서만 띄운다 (2026-09-20 사장님 지시).
   //   폴더를 여는 것과 이 PC 에서 무언가를 실행하는 것이 그 자리다.
@@ -45,6 +48,19 @@ export function ApprovalCard(props: {
           <div><strong>{t("승인해 주셔야 진행합니다")}</strong><small>{t("음성으로는 승인할 수 없습니다")}</small></div>
         </header>
         <h3>{toolLabel(approval.tool_name)}</h3>
+        {/* ★ 레시피 발행(2026-11-26): **완성 화면 사진 · 누를 단추 · 사이트**를 보고 고른다. 발행은 되돌릴 수 없다. */}
+        {approval.tool_name === "site_publish" && (
+          <div className="approval-publish">
+            <p className="approval-target">
+              <strong>{t("{0} 에 발행", approval.target?.site || String((approval.arguments ?? {}).site ?? ""))}</strong>
+              <code>{t("누를 단추: 「{0}」", approval.proof?.button || "?")}</code>
+            </p>
+            {shotUrl
+              ? <img className="approval-shot" src={shotUrl} alt={t("지금 작성 창 화면")} draggable={false} />
+              : <p className="decision-pending">{t("화면 사진을 불러오지 못했습니다 — 손자리 브라우저 창에서 직접 확인해 주세요.")}</p>}
+            <p className="decision-caution" role="alert"><ShieldAlert size={14} /> {t("발행은 되돌릴 수 없습니다. 거절하면 누르지 않고 작성 창은 그대로 둡니다.")}</p>
+          </div>
+        )}
         {/* ★ 날것 경로(「바탕화면/회의 메모.txt」) 대신 **어디에 쓰는지와 실제 경로**부터 (2026-09-24). */}
         {approval.target?.path && (
           <p className="approval-target">
@@ -93,6 +109,28 @@ export function ApprovalCard(props: {
       </section>
     </motion.div>
   );
+}
+
+/** 발행 카드의 사진을 한 번 받아 blob 주소로 건다. 카드가 바뀌면 옛 주소를 놓는다. */
+function useApprovalShot(approval: Approval, load?: (nonce: string) => Promise<string | null>): string | null {
+  const [url, setUrl] = useState<string | null>(null);
+  const wanted = approval.tool_name === "site_publish" && Boolean(approval.proof?.screenshot) && Boolean(load);
+  useEffect(() => {
+    setUrl(null);
+    if (!wanted || !load) return undefined;
+    let alive = true;
+    let made: string | null = null;
+    void load(approval.nonce).then((got) => {
+      made = got;
+      if (alive) setUrl(got);
+      else if (got) URL.revokeObjectURL(got);
+    }).catch(() => undefined);
+    return () => {
+      alive = false;
+      if (made) URL.revokeObjectURL(made);
+    };
+  }, [approval.nonce, wanted, load]);
+  return url;
 }
 
 /**
@@ -347,6 +385,90 @@ export function PackEnableCard(props: {
             <small>{t("대화에서 물은 뒤 바로 켭니다 · 설정 › 팩에서 끕니다")}</small>
           </button>
         )}
+      </section>
+    </motion.div>
+  );
+}
+
+/** 그림 모델 받기 승인 카드인가(`gen_image` 가 모델이 없어 L2 로 올라온 카드 · 2026-11-26 밤). */
+export function isGenImageModelsAsk(approval: Approval | null | undefined): boolean {
+  return approval?.target?.kind === "genimage_models";
+}
+
+/** 그림 모델 줄 이름 — 모델 id 대신 사람 말(받기 카드 `genImageRowName` 과 같은 말). */
+function genImageAskRowName(id: string): string {
+  if (id.startsWith("sdcpp-cudart")) return t("CUDA 런타임");
+  if (id.startsWith("sdcpp")) return t("실행기(stable-diffusion.cpp)");
+  if (id === "klein-4b-q8") return t("그림 모델 FLUX.2 klein 4B");
+  if (id === "klein-text-q8") return t("글 읽기 모델 Qwen3-4B");
+  if (id === "klein-vae") return t("그림 풀기 FLUX.2 small decoder");
+  return id;
+}
+
+/**
+ * 그림 모델 받기 — **채팅 본문 안** 승인 카드(2026-11-26 밤 대표 「그리기 시작 전에 확인해, 떠 있는 창이 아니라 채팅 안에 받을까요 카드」).
+ *
+ * - 모델이 없는데 그림을 부탁받으면 백엔드가 `gen_image` 를 L2 로 올려 이 카드를 띄운다 — 그리기(「그림 모델을 올리는 중」)는 시작하지 않는다.
+ * - 줄마다 크기 · 라이선스(원문 링크) · 받는 자리 · 남은 자리가 먼저 보인다. **누른 것이 받기 동의** — 저절로 받지 않는다.
+ * - 자리가 모자라면 받기 단추를 막는다(팩 켜기 카드 `PackEnableCard` 와 같은 꼴 · 같은 규칙).
+ */
+export function GenImageModelsAskCard(props: {
+  approval: Approval;
+  busy: boolean;
+  cardRef: RefObject<HTMLElement>;
+  onDecide: (approve: boolean) => void;
+}) {
+  const target = props.approval.target ?? {};
+  const rows = (target.rows ?? []).filter((row) => row.state !== "ready");
+  const ready = (target.rows ?? []).filter((row) => row.state === "ready");
+  const blocked = target.disk_ok === false;
+  const free = typeof target.disk_free_bytes === "number" ? formatBytes(target.disk_free_bytes) : "";
+  return (
+    <motion.div className="spine-node decision" {...enter}>
+      <span className="spine-dot"><Download size={15} /></span>
+      <section className="spine-decision pack-ask genimage-ask" ref={props.cardRef} data-testid="genimage-models-ask">
+        <header>
+          <div>
+            <strong>{t("그림 모델이 아직 없습니다 — 받을까요?")}</strong>
+            {(target.download_bytes ?? 0) > 0 && <small>{t("약 {0}", formatBytes(target.download_bytes ?? 0))}</small>}
+          </div>
+        </header>
+        <div className="pack-ask-body">
+          {target.why && <p className="pack-ask-why"><b>{t("그릴 것")}</b> {target.why}</p>}
+          <p className="pack-ask-summary">{t("그림을 그리려면 이 PC 에 그림 모델을 한 번 받아야 합니다. 받는 동안은 그리지 않습니다.")}</p>
+          {rows.length > 0 && (
+            <ul className="pm-list">
+              {rows.map((row) => (
+                <li key={row.id} className="pm-row" data-state={row.state}>
+                  <span className="pm-name">{genImageAskRowName(row.id)}</span>
+                  <span className="pm-size">{formatBytes(row.size)}</span>
+                  {row.license_url && (
+                    <a className="pm-license" href={row.license_url} target="_blank" rel="noreferrer" title={row.license}>
+                      {(row.license || "").split("(")[0].trim()}
+                    </a>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {ready.length > 0 && <p className="pack-ask-size">{t("이미 있는 것 {0}개는 받지 않습니다", ready.length)}</p>}
+          <div className={`pack-ask-fetch${blocked ? " is-blocked" : " is-fetch"}`} role={blocked ? "alert" : undefined}>
+            {blocked ? (
+              <p className="pack-ask-fetch-main">
+                {t("자리가 모자랍니다. 필요 {0} · 남은 자리 {1}", formatBytes(target.disk_needed_bytes ?? 0), free || "?")}
+              </p>
+            ) : (
+              <p className="pack-ask-size">{[target.place ? t("받는 자리 {0}", target.place) : "", free ? t("남은 자리 {0}", free) : ""].filter(Boolean).join(" · ")}</p>
+            )}
+          </div>
+          <p className="pack-ask-size">{t("받기를 누르면 위 라이선스에 동의하고 받습니다. 받은 뒤 파일마다 원본과 같은지 확인합니다.")}</p>
+        </div>
+        <div className="decision-actions">
+          <button className="deny" disabled={props.busy} onClick={() => props.onDecide(false)}><X size={15} /> {t("나중에")}</button>
+          <button className="approve" disabled={props.busy || blocked} onClick={() => props.onDecide(true)}>
+            <Download size={15} /> {t("받기")}
+          </button>
+        </div>
       </section>
     </motion.div>
   );

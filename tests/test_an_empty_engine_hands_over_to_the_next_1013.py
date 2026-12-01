@@ -48,7 +48,7 @@ def _engines(page: _Page) -> list[str]:
 def test_an_engine_that_came_back_empty_hands_over_to_the_next(tmp_path: Path) -> None:
     page = _NaverShowsOnlyAds()
 
-    found = _worker(tmp_path)._search(page, {"query": "가상 마우스 X1"})
+    found = _worker(tmp_path)._search(page, {"query": "가상 마우스 X1", "engine": "naver"})
 
     assert _engines(page) == ["naver", "google"]
     assert found["result_count"] == 6 and found["engine"] == "google"
@@ -59,7 +59,7 @@ def test_an_engine_that_came_back_empty_hands_over_to_the_next(tmp_path: Path) -
 def test_when_every_engine_is_empty_it_says_zero_once_with_the_whole_story(tmp_path: Path) -> None:
     page = _NaverShowsOnlyAds(google="empty")
 
-    found = _worker(tmp_path)._search(page, {"query": "가상 마우스 X1"})
+    found = _worker(tmp_path)._search(page, {"query": "가상 마우스 X1", "engine": "naver"})
 
     assert found["result_count"] == 0
     assert [item["status"] for item in found["attempts"]] == ["empty", "ok"], found["attempts"]
@@ -69,7 +69,7 @@ def test_an_empty_engine_followed_by_a_blocked_one_is_still_an_honest_zero(tmp_p
     """다음 엔진이 막혔다고 「검색엔진이 전부 막혔다」로 끝내지 않는다 — 앞 엔진은 열렸고 0건이었다."""
     page = _NaverShowsOnlyAds(google="blocked")
 
-    found = _worker(tmp_path)._search(page, {"query": "가상 마우스 X1"})
+    found = _worker(tmp_path)._search(page, {"query": "가상 마우스 X1", "engine": "naver"})
 
     assert found["result_count"] == 0 and found["engine"] == "naver"
     assert [(item["engine"], item["status"]) for item in found["attempts"]] == [("naver", "empty"), ("google", "blocked")]
@@ -84,7 +84,7 @@ def test_a_tab_search_stays_on_the_engine_that_has_that_tab(tmp_path: Path) -> N
 
     page = _BlogTabEmpty()
 
-    found = _worker(tmp_path)._search(page, {"query": "가상 마우스 X1", "tab": "blog"})
+    found = _worker(tmp_path)._search(page, {"query": "가상 마우스 X1", "tab": "blog", "engine": "naver"})
 
     assert _engines(page) == ["naver"]
     assert found["result_count"] == 0
@@ -95,7 +95,7 @@ def test_an_engine_with_results_is_not_second_guessed(tmp_path: Path) -> None:
 
     found = _worker(tmp_path)._search(page, {"query": "가상 마우스 후기"})
 
-    assert _engines(page) == ["naver"], "흔한 길에 이동을 보태지 않는다"
+    assert _engines(page) == ["google"], "흔한 길에 이동을 보태지 않는다"
     assert found["fallback_used"] is False and found["result_count"] > 0
 
 

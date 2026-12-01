@@ -1435,6 +1435,30 @@ fn sjComLead com S E = (
 '''
 
 
+OUT_KEYS = r'''
+-- ★ 11-26 창고 80번(현업 판정 11-25): 원본 장면의 구간 밖 키(−30 프레임)가 .bip 에 같이 담겨, 입히고 구간을 맞춘 뒤에도 남았다.
+--   입히기는 원본 그대로가 원칙이라 지우지 않는다 — COM(수직 · 수평 · 회전)과 Spine~Head 의 구간 밖 키를 세어 알리기만 한다.
+fn sjOutKeys com S E = (
+  local cs = #(#("COM 수직", com.controller.vertical.controller), #("COM 수평", com.controller.horizontal.controller), \
+               #("COM 회전", com.controller.turning.controller))
+  for nm in #("Spine", "Spine1", "Neck", "Head") do (
+    local n = getNodeByName (com.name + " " + nm) exact:true
+    if n != undefined do append cs #(nm, n.controller)
+  )
+  local total = 0
+  local parts = ""
+  for c in cs do (
+    local fr = #()
+    try (for k in c[2].keys do (local f = k.time.frame as integer; if f < S or f > E do append fr f)) catch ()
+    if fr.count > 0 do (total += fr.count; parts += " " + c[1] + (fr as string))
+  )
+  if total == 0 then "구간 밖 키 없음" else \
+    ("참고: 구간(" + (S as string) + "~" + (E as string) + ") 밖 키 " + (total as string) + "개 —" + parts + \
+     " · 원본 장면에서 온 키(지우지 않았다 · 키 정렬 · 점검은 구간 안만 본다)")
+)
+'''
+
+
 def apply_script(bip: Path, biped: str = "", label: str = "", frames: tuple[int, int] | None = None,
                  *, match_height: bool = True, stride: float = 1.0, arm_spread: float = 0.0,
                  blend_bip: Path | None = None, blend: float = 0.0,
@@ -1504,6 +1528,7 @@ def apply_script(bip: Path, biped: str = "", label: str = "", frames: tuple[int,
         "-- 손자리 애니메이터 팩: 창고 동작 입히기(입히기 전 장면을 보관(Hold)한다)\n(\n" + _FIND_BIPED + COM_MATCH + BODY_FIT + (FOOT_LOCK if foot_lock else "") + POSE_FN + (BLEND if blending else "") +
         (KEY_TRIM if (trimming or amount_path is not None) else "") +
         (FEET_HOLD if feet_tools else "") +
+        OUT_KEYS +
         r'''fn sjProbe = (
   local pts = #()
   for o in objects where (classof o.controller == BipSlave_Control) and (matchPattern o.name pattern:"*Hand" or matchPattern o.name pattern:"*Foot") do (
@@ -1526,6 +1551,7 @@ def apply_script(bip: Path, biped: str = "", label: str = "", frames: tuple[int,
          if backup is not None else f'  local bkNote = "복사본 없음"\n') +
         f'  holdMaxFile()\n'
         f'  biped.loadBipFile com.controller {_q(bip)}{load_opts}\n' + rng +
+        f'  local outNote = sjOutKeys com (animationRange.start.frame as integer) (animationRange.end.frame as integer)\n' +
         (f'  local comNote = "원본 그대로(무게중심 맞춤 · 첫끝 덮기 · 발 고정 안 함)"\n' if raw else
          f'  local comNote = sjComMatch com (animationRange.start.frame as integer) keepPos keepFoot\n') + fit +
         f'  local after = sjProbe()\n'
@@ -1536,5 +1562,5 @@ def apply_script(bip: Path, biped: str = "", label: str = "", frames: tuple[int,
         f'  local verdict = if moved > (0.01 * h) then "키 바뀜" else "키가 안 바뀐 것 같다 — 확인 필요"\n'
         f'  "sonjari: applied {label} → " + com.name + " (" + (animationRange.start.frame as integer) as string + "~" + '
         f'(animationRange.end.frame as integer) as string + ") · " + verdict + " · " + comNote + " · " + fitNote + '
-        f'" · " + bkNote + " · 되돌리기: 편집 › 가져오기(Fetch)"\n)\n)\n'
+        f'" · " + outNote + " · " + bkNote + " · 되돌리기: 편집 › 가져오기(Fetch)"\n)\n)\n'
     )

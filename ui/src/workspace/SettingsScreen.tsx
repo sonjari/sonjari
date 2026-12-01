@@ -15,8 +15,13 @@ import { lang, setLang, t, type Lang } from "../i18n";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Archive, Brain, Cpu, FlaskConical, Link2, Loader2, MessagesSquare, Mic, RotateCcw, Settings2, ShieldCheck,
-  Sparkles, Stethoscope, Undo2, Workflow, X, FileInput, Package, MessageCircle, UserRound, NotebookPen, Plug,
+  Sparkles, Stethoscope, Undo2, Workflow, X, FileInput, Package, MessageCircle, UserRound, NotebookPen, Plug, Globe2, Blocks, ArrowRightLeft,
 } from "lucide-react";
+import { ExternalSearchSection } from "./ExternalSearch";
+import { DelegationHookSection } from "./DelegationHookSection";
+import { ExtensionsSection } from "./ExtensionsSection";
+import { MoverStart } from "./Mover";
+import { ConnectionRows } from "./ConnectionsCard";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isTauri, loadBootstrap, type JarvisClient } from "../backend";
 import { readNotifyEnabled, writeNotifyEnabled } from "../notify";
@@ -57,6 +62,12 @@ const EXTRA_SECTIONS: { id: Section; label: string; heading: string; icon: React
   { id: "about_me", label: t("나에 대한 지침"), heading: t("사용자 지정"), icon: <UserRound size={15} /> },
   { id: "packs", label: t("팩"), heading: t("사용자 지정"), icon: <Package size={15} /> },
   { id: "connect", label: t("연결"), heading: t("사용자 지정"), icon: <Link2 size={15} /> },
+  // 2026-12-01 대표: 바깥 검색(검색만 업체에 · 결과는 내 크롬). 업데이트 뒤 카드의 「설정에서 보기」가 여기로 온다.
+  { id: "search", label: t("바깥 검색"), heading: t("사용자 지정"), icon: <Globe2 size={15} /> },
+  // 2026-12-01: 클로드가 만든 확장 — 정적 검사 · 미리보기(대표 결정 가: 격리 증명 전에는 허용 없음).
+  { id: "extensions", label: t("확장"), heading: t("사용자 지정"), icon: <Blocks size={15} /> },
+  // 2026-12-01 대표: AI 이사 시작은 대화 입력창 위가 아니라 여기서. 진행 중인 카드만 대화에 뜬다.
+  { id: "mover", label: t("AI 이사"), heading: t("사용자 지정"), icon: <ArrowRightLeft size={15} /> },
   // 2026-11-04: 남의 MCP 서버를 Sonjari 에 꽂는 곳(「연결」은 거꾸로 — Sonjari 를 클로드 · 커서에 꽂는 곳).
   { id: "mcp", label: t("MCP 서버 꽂기"), heading: t("사용자 지정"), icon: <Plug size={15} /> },
   // ★ 2026-10-22 대표: 서기를 실험실에서 꺼냈다 — 클로드 코드와 같이 쓰는 기능이라 「연결」 바로 아래.
@@ -309,13 +320,19 @@ export function SettingsScreen({ client, open, onClose, initialSection = "genera
           {section === "about_me" && <AboutMeSection api={setupApi} />}
           {section === "packs" && client && <PacksSection client={client} />}
           {section === "mcp" && client && <McpSection client={client} />}
+          {section === "search" && client && <ExternalSearchSection client={client} />}
+          {section === "extensions" && client && <ExtensionsSection client={client} />}
+          {section === "mover" && client && <MoverStart client={client} onStarted={onClose} />}
           {section === "connect" && (
             <div className="settings-block">
               {/* 2026-10-19: 클로드를 이은 까닭이 숫자로 보이는 자리 — 연결 설정 바로 위. */}
               {/* 2026-11-13: 클로드 데스크톱은 업데이트된 도구 목록을 스스로 다시 안 받는다 — 옛 연결일 때만 다시 켜기. */}
               {client && <ClaudeFreshCard client={client} setupApi={setupApi} />}
               {client && <SavingsCard client={client} />}
-              <ConnectPanel api={setupApi} />
+              {/* 12-01 대표: 다른 AI 앱 줄도 같은 목록 안에(「왜 통합이 안 됐노」). */}
+              <ConnectPanel api={setupApi} claudeOnly extraRows={<ConnectionRows api={setupApi} />} />
+              {/* 2026-12-01: 위임 훅 — 클로드가 웹을 여러 장 읽으면 「손자리에 넘기라」 한 줄(기본 꺼짐). */}
+              <DelegationHookSection api={setupApi} />
               {/* 2026-11-12: 깃허브 연결 — 저장소 받기 · PR 의 바탕(설계 docs/설계_깃허브연결_2026-11-12.ko.md). */}
               {client && <GithubSection client={client} />}
               {/* 2026-10-19: 반대 방향 — 클로드가 손자리에 맡기는 길(위) 옆에, 손자리가 막히면 내 클로드에게 넘기는 스위치.

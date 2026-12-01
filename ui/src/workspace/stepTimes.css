@@ -1,0 +1,23 @@
+/* 걸음별 시간 (12-01). 「손자리의 컴퓨터」 칸 = 기계 쪽 찬 바닥. 막대 색은 뜻만:
+   brand = 손자리가 직접 한 일(찾기 · 누르기), signal = 기다리게 만든 것(화면 바뀜 기다림 — 사람이 보는 느림의 주범), 회색 = 차례 · 그 밖. */
+.computer-tally .st-toggle { margin-left: auto; padding: 0; border: 0; background: none; color: rgb(var(--m-text-3)); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.computer-tally .st-toggle:hover { color: rgb(var(--m-text-1)); }
+.st { margin: 6px 0 4px; padding: 10px 12px; border-radius: var(--r-2); background: rgb(var(--machine-2)); }
+.st-job { margin: 0 0 8px; font-size: var(--fs-1); color: rgb(var(--m-text-2)); font-variant-numeric: tabular-nums; }
+.st-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 8px; font-size: var(--fs-1); color: rgb(var(--m-text-3)); }
+.st-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.st-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
+.st-rows { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow: auto; }
+.st-rows li { display: grid; grid-template-columns: 22px 1fr 44px; gap: 8px; align-items: center; padding: 3px 0; font-size: var(--fs-1); font-variant-numeric: tabular-nums; }
+.st-n { color: rgb(var(--m-text-3)); text-align: right; }
+.st-s { color: rgb(var(--m-text-3)); text-align: right; }
+.st-rows li.slow .st-s { color: rgb(var(--signal-bright)); font-weight: var(--fw-bold); }
+.st-bar { display: flex; height: 8px; border-radius: 3px; overflow: hidden; background: rgb(var(--machine-3)); }
+.st-bar i { display: block; height: 100%; min-width: 1px; }
+.st-wait { background: rgb(var(--text-5) / .55); }
+.st-find { background: rgb(var(--brand) / .6); }
+.st-act { background: rgb(var(--brand)); }
+.st-settle { background: rgb(var(--signal) / .85); }
+.st-other, .st-plain { background: rgb(var(--text-4) / .5); }
+.st-why { margin: 8px 0 0; font-size: var(--fs-1); color: rgb(var(--m-text-2)); }
+.st-note { margin: 6px 0 0; font-size: var(--fs-1); color: rgb(var(--m-text-3)); }

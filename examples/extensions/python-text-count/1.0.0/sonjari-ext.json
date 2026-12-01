@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "python-text-count",
+  "version": "1.0.0",
+  "name": "python text count",
+  "summary": "Count Unicode code points in a string.",
+  "license": "MIT",
+  "runtime": "python",
+  "entry": "server.py",
+  "skill": "SKILL.md",
+  "server": {
+    "executable": "python",
+    "argv": [
+      "server.py"
+    ],
+    "cwd": "."
+  },
+  "permissions": {
+    "read": [],
+    "write": [],
+    "network": [],
+    "exec": []
+  },
+  "limits": {
+    "seconds": 10
+  },
+  "files": {
+    "LICENSE": {
+      "sha256": "463ccf2a8f8021b6c7447ba7eee75a25e4babb8831dd844b1493a92b5aa1c194",
+      "license": "MIT"
+    },
+    "SKILL.md": {
+      "sha256": "d8eea09d627df78257cb5053639e9bcd50097b4f54f107704ecfbc1d3d1efd0d",
+      "license": "MIT"
+    },
+    "server.py": {
+      "sha256": "d550c699460a1f26e459625e480fcbcf09affb00a5dbcf7db5b3ea6d9f143aa0",
+      "license": "MIT"
+    }
+  },
+  "dependencies": [],
+  "checks": [
+    {
+      "arguments": {
+        "text": "가😀"
+      },
+      "expected": "2"
+    },
+    {
+      "arguments": {},
+      "expected": "expected one text string"
+    }
+  ]
+}

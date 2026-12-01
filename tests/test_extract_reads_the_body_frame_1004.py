@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from alture_jarvis.browser import BrowserWorker, single_item_view
+from test_browser_popup_budget_1201 import chromium, session
 
 SUMMARY = "핵심 정보\n근무형태\n정규직 수습기간 3개월\n급여\n면접 후 결정\n근무지역\n대전 유성구\n" + "회사 소개가 이어집니다. " * 40
 OWN_BODY = "모집부문\n정부R&D 사업관리 담당자\n자격요건\nRCMS, IRIS 사용 경험\n우대사항\n연구비 정산 경력\n" + "상세 업무 설명입니다. " * 30
@@ -161,11 +162,17 @@ def test_other_addresses_are_untouched(url: str) -> None:
     assert single_item_view(url) == url
 
 
-def test_reviewed_procedures_keep_their_address() -> None:
+def test_reviewed_procedures_keep_their_address(session) -> None:
     """스크랩·관심기업 절차는 이어 보기 화면에서 셀렉터를 세어 정했다 — 검토된 주소는 바꾸지 않는다."""
-    import inspect
+    worker, page, _ = session
+    worker.begin_browser_job("fixture", "공고를 찾아줘")
+    relay = "https://www.saramin.co.kr/zf_user/jobs/relay/view?view_type=search&rec_idx=51000001"
+    single = "https://www.saramin.co.kr/zf_user/jobs/view?rec_idx=51000001"
+    page.context.route("**/*", lambda route: route.fulfill(content_type="text/html", body="<p>공고</p>"))
 
-    source = inspect.getsource(BrowserWorker._open)
+    worker._open(page, {"url": relay}, trusted=True)
+    assert page.url == relay
 
-    assert "if not trusted:" in source and "url = single_item_view(url)" in source
-    assert "single_item_view(self._validate_url(raw_url))" in inspect.getsource(BrowserWorker._open_result)
+    worker._last_results = [{"rank": 1, "url": relay, "title": "공고"}]
+    worker._open_result(page, {"rank": 1})
+    assert page.url == single

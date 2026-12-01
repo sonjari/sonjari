@@ -465,6 +465,7 @@ def _compact_tool_descriptions(tools: list[dict[str, Any]]) -> list[dict[str, An
 def _platform_scoped_tool_definitions(
     tools: list[dict[str, Any]], request_text: str, *, compact: bool = False,
     planned: frozenset[str] | set[str] = frozenset(), pack_lean: bool = False,
+    selected_pack_tools: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """`compact`(작은 컨텍스트)일 때만 요청에 없는 서비스에 올리는 손과 이야기가 안 나온 도구 가족을 모델 표면에서 뺀다.
 
@@ -478,6 +479,9 @@ def _platform_scoped_tool_definitions(
     for tool in tools:
         name = str((tool.get("function") or {}).get("name") or "")
         if compact and _platform_write_unrequested(name, request_text, planned):
+            continue
+        if name in selected_pack_tools:
+            kept.append(tool)
             continue
         if compact and name not in _ALWAYS_ON_TOOLS and _compact_family_unrequested(name, request_text):
             continue

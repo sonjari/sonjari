@@ -62,7 +62,7 @@ def test_old_loop_shape_really_died_on_that_error() -> None:
 
     t = threading.Thread(target=old_run, daemon=True)
     t.start()
-    t.join(2)
+    t.join(30)  # 12-01: 바쁜 CI 윈도우 시험기에서 2초를 넘겨 한 번 떨어짐(코드와 무관) — 뜻은 그대로 「죽는다」
     assert not t.is_alive()
 
 

@@ -20,8 +20,8 @@ from alture_jarvis.plopfit import PlopfitTools
 # 쿠팡과 정확히 같은 이야기다 — 사이트가 아니라 우리가 문제였다.
 
 
-def test_browser_auto_routes_korean_to_naver() -> None:
-    assert BrowserWorker._search_engines("여수 지역 AI 지원사업", "auto") == ["naver", "google"]
+def test_browser_auto_routes_korean_to_google() -> None:
+    assert BrowserWorker._search_engines("여수 지역 AI 지원사업", "auto") == ["google", "naver"]
 
 
 def test_browser_auto_routes_technical_queries_to_google() -> None:

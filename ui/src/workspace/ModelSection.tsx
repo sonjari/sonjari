@@ -281,7 +281,7 @@ export function ModelSection({ api, onChanged }: { api: SetupApi | null; onChang
                   ? t("{0} 까지 · 램 부스트 · 램 {1}GB", ctxLabel(ctx), row.ram_boost.ram_gb.toFixed(0))
                   : row.fits
                   ? t("{0} 까지 · {1}GB", ctxLabel(ctx), need?.toFixed(1) ?? "?") + (row.text_only ? t(" · 글만 읽기") : "")
-                  : t("{0}GB 필요{1}", need?.toFixed(1) ?? "?", usable ? ` · 이 PC ${usable.toFixed(1)}GB` : "")}
+                  : t("{0}GB 필요{1}", need?.toFixed(1) ?? "?", usable ? t(" · 이 PC {0}GB", usable.toFixed(1)) : "")}
               </span>
               <span className="model-row-have">
                 {row.installed ? t("받아 둠") : <span className="num">{t("받기")} {row.download_gb.toFixed(1)}GB</span>}

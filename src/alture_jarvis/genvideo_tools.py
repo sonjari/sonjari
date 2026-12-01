@@ -24,6 +24,7 @@ from .genvideo import commands
 from .genvideo.runner import GenVideoError, VideoRunner
 from .genvideo.storyboard import ASPECTS, StoryboardError, parse
 from .models import RiskLevel
+from .pack_attach import ATTACH_INSTRUCTION, ResultAttach
 from .tool_gateway import ToolGateway, ToolSpec
 
 PACK_ID = "genvideo"
@@ -139,7 +140,154 @@ GEN_VIDEO_FINISH_TOOL = {
     },
 }
 
-ALL_TOOLS = [GEN_VIDEO_CHECK_TOOL, GEN_VIDEO_PREP_TOOL, GEN_VIDEO_BATCH_TOOL, GEN_VIDEO_STATUS_TOOL, GEN_VIDEO_FINISH_TOOL]
+_MV_CUTS_SCHEMA = {
+    "type": "array", "items": {"type": "object"},
+    "description": ("[{\"shot\": \"P1\", \"file\": \"고른 시안 mp4 절대 경로 또는 BLACK(검은 화면)\", \"t0\": 노래 시각 초, \"t1\": 초}, …] — "
+                    "t0 · t1 은 귀가 잰 실제 박자 · 마디 경계(요청 BPM 으로 계산하지 말 것). 앞 컷 t1 = 다음 컷 t0(틈 · 겹침 금지) · "
+                    "같은 장면 두 번 금지(BLACK 은 여러 번 됨)"),
+}
+
+MV_CUT_PLAN_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "mv_cut_plan",
+        "description": (
+            "뮤비 컷 표 짜기(모델 없음 · 한 곡 약 1초): 노래의 박을 직접 재서(numpy · librosa 와 같은 방식) 마디 격자를 만들고, "
+            "당신이 쓴 장면 순서표(장면마다 마디 수)를 마디 경계 - 2장에 붙인다. 빠르기 갈래(절반 · 두 배)는 bpm_hint(노래 만들 때 요청한 BPM)로 "
+            "고른다 — agrees_with_hint 가 false 면 후보(bpm_candidates)를 사람에게 보여 준다. loudness_db_per_half_sec(0.5초마다 세기)로 "
+            "조용함 → 터짐 자리를 찾아 first_bar_at(마디 첫 박) · 장면 순서를 정한다. 편집 규칙: 반주 · 절 = 2마디 · 후렴 = 1~2마디 · "
+            "움직이는 컷 2.5초 미만은 warnings · 같은 장면 두 번 금지. 결과 cuts 의 file 칸을 고른 시안으로 채워 mv_assemble 에 넘긴다."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "song": {"type": "string", "description": "노래 파일 절대 경로(wav · mp3)"},
+                "sequence": {"type": "array", "items": {"type": "object"}, "description": (
+                    "[{\"shot\": \"I1\", \"until\": 4.9}, {\"shot\": \"P1\", \"bars\": 2}, {\"shot\": \"BLACK\", \"bars\": 1}, "
+                    "{\"shot\": \"O1\", \"until\": \"end\"}] — 위에서부터 차례로 · bars = 마디 수 · until = 끝 초(반주 앞 박 없는 곳)")},
+                "bpm_hint": {"type": "number", "description": "노래 만들 때 요청한 BPM — 빠르기 갈래만 고른다(박 위치는 잰다)"},
+                "first_bar_at": {"type": "number", "description": "한 마디의 첫 박이 오는 초(예: 밴드가 터지는 자리) · 없으면 처음 잰 박"},
+                "beats_per_bar": {"type": "integer", "description": "한 마디 박 수(기본 4 · 3/4 박자면 3)"},
+                "end": {"type": "number", "description": "끝 초(기본 노래 길이)"},
+            },
+            "required": ["song", "sequence"],
+        },
+    },
+}
+
+MV_CAST_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "mv_cast",
+        "description": (
+            "뮤비 출연진 사진(그림 모델 klein 4B · 뒤에서 돈다 · mv_frames_status 로 받는다): 멤버마다 1024² 스튜디오 인물 사진을 씨앗 둘로 "
+            "그려 얼굴이 하나인 판을 고르고, 다 고르면 2×2 단체 사진(group)을 붙인다. 결과 cast 를 그대로 mv_frames 의 cast 로 쓴다. "
+            "desc 에 나이 · 성별 · 머리(색 · 꼴) · 옷을 적는다 — 멤버끼리 머리를 다르게(11-25 베이스 첫 후보 넷이 보컬과 같은 검은 앞머리라 "
+            "헷갈렸다). 실존 연예인 이름 · 「닮게」는 쓰지 않는다(초상권). 「서로 다른 얼굴인가」는 숫자로 못 잰다 — 11-25 얼굴 대조 눈금이 "
+            "같은 사람 0.57~0.75 · 다른 사람 0.34~0.65 로 겹쳤다 — 사진을 열어 사람이 본다."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "members": {"type": "array", "items": {"type": "object"}, "description": (
+                    "[{\"name\": \"bass\", \"role\": \"bassist\", \"desc\": \"a young Korean man in his mid twenties, light brown "
+                    "wavy curly hair, bright smile, light grey hoodie\"}] — 6명까지")},
+                "band": {"type": "string", "description": "어떤 무리인가(기본 an indie rock band)"},
+                "seeds": {"type": "array", "items": {"type": "integer"}, "description": "기본 [7, 42]"},
+            },
+            "required": ["members"],
+        },
+    },
+}
+
+MV_FRAMES_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "mv_frames",
+        "description": (
+            "뮤비 장면 첫 그림(그림 모델 klein 4B · 뒤에서 돈다 · mv_frames_status 로 받는다): 장면마다 1664×960 으로 크게 그린다"
+            "(832×480 으로 그리면 넓은 장면 얼굴이 뭉개졌다 · 영상 굽기가 줄여 넣는다). 씨앗을 차례로(기본 7 · 42 · 21) 그리고 "
+            "얼굴 수가 people 과 맞는 판이 나오면 멈춘다(크게 그리면 사람 수가 틀어지는 일이 잦다). 장면 글의 {이름} 자리는 출연진 설명"
+            "(머리 · 옷 · 성별)으로 바뀐다 — 단체 장면에서 머리 · 성별이 바뀌던 것을 막는다. wide=true 면 「앞사람 초점 · 뒤 흐림 · 역광 · "
+            "관객은 실루엣」을 붙인다. **뒤에서 본 구도(seen from behind · back view …) + 단체 사진 참조는 막는다**(머리만 돌아감 · "
+            "한 사람만 돌아섬 — 11-25 둘 다 겪음) — 뒷모습은 한 사람 사진만. 실루엣 · 뒷모습 · 관객이 큰 장면은 people 을 비운다"
+            "(얼굴을 못 센다). 한 장 약 33초(3060 · n=1)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "cast": {"type": "object", "description": (
+                    "{\"bass\": {\"image\": \"절대 경로\", \"role\": \"bassist\", \"desc\": \"light brown wavy curly hair, light grey hoodie\"}, "
+                    "\"all4\": {\"image\": \"단체 사진\", \"kind\": \"group\", \"count\": 4}} — kind 기본 person")},
+                "shots": {"type": "array", "items": {"type": "object"}, "description": (
+                    "[{\"shot\": \"P8\", \"refs\": [\"all4\", \"hero\"], \"prompt\": \"Low angle wide shot … {hero} at front center …\", "
+                    "\"people\": 4, \"wide\": true, \"seeds\": [7, 42, 21]}] — 참조 3장까지 · 한 판 그림 36장까지")},
+                "aspect": {"type": "string", "enum": ["16:9", "9:16", "1:1"], "description": "기본 16:9(1664×960)"},
+            },
+            "required": ["cast", "shots"],
+        },
+    },
+}
+
+MV_FRAMES_STATUS_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "mv_frames_status",
+        "description": (
+            "mv_frames 판의 진행 · 결과. 장면마다 results(씨앗 · 그림 경로 · 얼굴 수) · chosen(고른 그림) · state(done · needs_person "
+            "= 얼굴 수 맞는 판 없음 · unchecked = 얼굴을 못 셈). chosen 은 「사람 수가 맞다」일 뿐 「같은 사람이다」는 아니다 — 그림을 열어 "
+            "얼굴 · 머리 · 옷을 보고, 맞으면 gen_video_batch 의 first_image 로 쓴다."
+        ),
+        "parameters": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]},
+    },
+}
+
+MV_ASSEMBLE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "mv_assemble",
+        "description": (
+            "뮤비 붙이기: 컷 표 + 고른 시안 + 노래 → 한 편(mp4 · 832×480 · 24장). 컷이 모자라면 끝 장면을 늘리고 넘치면 자른다 — "
+            "경계를 마디에 정확히 맞추려고(누적 시각을 장 단위로 끊어 오차가 쌓이지 않는다). 빠진 장면 · 같은 장면 두 번 · 틈 · 겹침이 "
+            "있으면 붙이지 않고 돌려보낸다. 붙인 뒤 mv_check 를 저절로 돌려 check 에 싣는다(경계마다 화면이 바뀌나 · 튐 · 길이 · 소리). "
+            "새 파일만 만든다(덮어쓰지 않음). 158초 · 49컷에 약 1~2분."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "song": {"type": "string", "description": "노래 파일 절대 경로(wav · mp3)"},
+                "cuts": _MV_CUTS_SCHEMA,
+                "name": {"type": "string", "description": "결과 파일 이름(확장자 없이 · 기본 mv)"},
+            },
+            "required": ["song", "cuts"],
+        },
+    },
+}
+
+MV_CHECK_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "mv_check",
+        "description": (
+            "붙인 뮤비 점검(모델 없음 · 숫자만): 컷 경계마다 화면이 실제로 바뀌나(±1장) · 경계 밖 큰 튐(깨진 장면 · 밀린 경계) · "
+            "검은 칸이 검은가 · 길이(±0.1초) · 소리 줄. 11-25 역검증: 한 컷을 0.5초 민 판에서 두 군데를 다 잡았다. "
+            "얼굴 · 사람이 바뀌었는지는 못 본다 — 사람에게 보여 줄 때 그 칸은 「눈으로 볼 것」이라고 말한다."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "video": {"type": "string", "description": "점검할 mp4 절대 경로"},
+                "cuts": _MV_CUTS_SCHEMA,
+            },
+            "required": ["video", "cuts"],
+        },
+    },
+}
+
+ALL_TOOLS = [GEN_VIDEO_CHECK_TOOL, GEN_VIDEO_PREP_TOOL, GEN_VIDEO_BATCH_TOOL, GEN_VIDEO_STATUS_TOOL, GEN_VIDEO_FINISH_TOOL,
+             MV_CUT_PLAN_TOOL, MV_CAST_TOOL, MV_FRAMES_TOOL, MV_FRAMES_STATUS_TOOL, MV_ASSEMBLE_TOOL, MV_CHECK_TOOL]
+VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv"}
+AUDIO_EXT = {".wav", ".mp3", ".flac", ".m4a", ".ogg"}
 
 
 def genvideo_dirs(config: JarvisConfig) -> tuple[list[Path], list[Path], Path]:
@@ -185,15 +333,65 @@ def command_probe(command: str, timeout: float = 15.0) -> Callable[[], str | Non
     return probe
 
 
+def video_finish_note(job_id: str, found: dict[str, Any], *, folder: str = "", lang: str = "ko") -> str:
+    """영상 판이 뒤에서 끝났을 때 **그 대화에 붙이는 글** — 언어 모델 없이 영수증만으로(11-27 · 3D `finish_note` 와 같은 결).
+
+    숫자 · 경로는 영수증에 있는 것만 옮긴다. 시안(batch)이면 다음 할 일(고르기 판 보고 고르기 → 본판)을 한 줄 붙인다.
+    """
+    receipt = found.get("receipt") or {}
+    files = receipt.get("files") or {}
+    measured = receipt.get("measured") or {}
+    state = str(found.get("state") or "")
+    kind = str(found.get("kind") or "")
+    en = lang == "en"
+    what = ("final cut" if kind == "finish" else "video drafts") if en else ("영상 본판" if kind == "finish" else "영상 시안")
+    error = str(found.get("error") or "")
+    if state != "done":
+        if error == "cancelled":
+            return f"The {what} job {job_id} was cancelled." if en else f"{what} 굽기(판 {job_id})를 취소했어요."
+        return (f"The {what} job {job_id} did not finish: {error or '—'}" if en
+                else f"{what} 굽기(판 {job_id})가 끝나지 못했어요 — {error or '—'}")
+    sec = measured.get("sec")
+    done, failed = measured.get("done"), measured.get("failed")
+    clips = [str(c) for c in files.get("clips") or []]
+    sheet = files.get("pick_sheet")
+    lines: list[str] = []
+    if en:
+        lines.append(f"The {what} are ready (job {job_id}" + (f" · {sec:g} s" if isinstance(sec, (int, float)) else "") + ").")
+        if isinstance(done, int):
+            lines.append(f"- Clips made: {done}" + (f" · failed: {failed}" if failed else ""))
+        if folder:
+            lines.append(f"- Folder: `{folder}`")
+        if sheet:
+            lines.append(f"- Pick sheet: `{sheet}`")
+        if kind != "finish" and clips:
+            lines.append("Pick the candidates you like from the pick sheet, then ask for the final cut.")
+        return "\n".join(lines)
+    lines.append(f"{what} 굽기가 끝났어요" + (f" — {sec:g}초 걸림" if isinstance(sec, (int, float)) else "") + f"(판 {job_id}).")
+    if isinstance(done, int):
+        lines.append(f"- 만든 컷: {done}개" + (f" · 실패 {failed}개" if failed else ""))
+    if folder:
+        lines.append(f"- 폴더: `{folder}`")
+    if sheet:
+        lines.append(f"- 고르기 판: `{sheet}`")
+    if kind != "finish" and clips:
+        lines.append("고르기 판에서 마음에 드는 후보를 골라 말씀해 주시면 본판으로 굽습니다.")
+    return "\n".join(lines)
+
+
 class GenVideoTools:
     def __init__(self, config: JarvisConfig, resolve: Callable[[str], Path], packs: Any = None) -> None:
         self.config = config
         self._resolve = resolve
         self.packs = packs
         self._runner: VideoRunner | None = None
+        self._frames: Any = None
         #: runtime 이 꽂는 이 기기 손자리 상태(「working」 · 「idle」).
         self.local_state: Callable[[], str | None] | None = None
         self.publish: Callable[[str, dict[str, Any]], Any] | None = None
+        #: 손자리 판이 맡긴 시안 · 본판이 끝나면 그 대화에 영수증 글을 붙이는 문(11-27 · 3D 와 같은 결 · `pack_attach`).
+        #: runtime 이 `attach.on_finished` 를 꽂는다.
+        self.attach = ResultAttach()
 
     @property
     def ollama_tools(self) -> list[dict[str, Any]]:
@@ -215,10 +413,20 @@ class GenVideoTools:
             (GEN_VIDEO_BATCH_TOOL, RiskLevel.L1, self.gen_video_batch),
             (GEN_VIDEO_STATUS_TOOL, RiskLevel.L0, self.gen_video_status),
             (GEN_VIDEO_FINISH_TOOL, RiskLevel.L1, self.gen_video_finish),
+            # 새 mp4 하나를 만든다(덮어쓰지 않음) · 점검은 읽기만.
+            (MV_CUT_PLAN_TOOL, RiskLevel.L0, self.mv_cut_plan),
+            # 그래픽카드로 새 그림 파일들(덮어쓰지 않음) · 상태는 읽기만.
+            (MV_CAST_TOOL, RiskLevel.L1, self.mv_cast),
+            (MV_FRAMES_TOOL, RiskLevel.L1, self.mv_frames),
+            (MV_FRAMES_STATUS_TOOL, RiskLevel.L0, self.mv_frames_status),
+            (MV_ASSEMBLE_TOOL, RiskLevel.L1, self.mv_assemble),
+            (MV_CHECK_TOOL, RiskLevel.L0, self.mv_check),
         ):
             spec = tool["function"]
             gateway.register(ToolSpec(name=spec["name"], description=str(spec["description"]),
-                                      parameters=dict(spec["parameters"]), risk_level=risk, handler=handler))
+                                      parameters=dict(spec["parameters"]), risk_level=risk, handler=handler,
+                                      # 맡긴 손자리 판 번호 — 끝나면 그 대화에 결과를 붙인다(`attach`). 굽기를 맡기는 둘만.
+                                      needs_job_context=spec["name"] in {"gen_video_batch", "gen_video_finish"}))
 
     def _local_probe(self) -> str | None:
         getter = self.local_state
@@ -249,12 +457,21 @@ class GenVideoTools:
         return self._runner
 
     def _emit(self, job_id: str) -> None:
-        publish = self.publish
-        if publish is None or self._runner is None:
+        if self._runner is None:
             return
         found = self._runner.get(job_id)
-        if found:
+        self.attach.maybe_finished(job_id, found)
+        publish = self.publish
+        if publish is not None and found:
             publish("genvideo_stage", {k: v for k, v in found.items() if v is not None})
+
+    def _handed(self, job_id: str, owner: str) -> bool:
+        """맡긴 판의 주인을 적고, 결과가 저절로 붙는지 돌려준다. 적기 전에 벌써 끝난 판(바로 실패 등)도 한 번 넘긴다."""
+        self.attach.own(job_id, owner)
+        if not self.attach.attaches(job_id):
+            return False
+        self.attach.maybe_finished(job_id, self.runner.get(job_id))
+        return True
 
     def shutdown(self) -> None:
         if self._runner is not None:
@@ -299,15 +516,19 @@ class GenVideoTools:
         return {"ok": True, **made}
 
     def gen_video_batch(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        owner = str(arguments.pop("__job_id", "") or "").strip()
         self._require_enabled()
         try:
             board = parse(arguments.get("storyboard"), resolve=self._resolve)
             job_id = self.runner.submit_batch(board)
         except (StoryboardError, GenVideoError) as exc:
             return {"ok": False, "error": str(exc)}
-        return {"ok": True, "job_id": job_id, "runs": board["runs"], "notes": board["notes"],
-                "skipped_cuts": [c["id"] for c in board["cuts"] if c["kind"] != "gen"],
-                "instruction": "뒤에서 돈다. gen_video_status(job_id) 로 진행 · 영수증을 받아라 — 3초 컷 하나 보통 30~60초(12GB 카드 실측)."}
+        out = {"ok": True, "job_id": job_id, "runs": board["runs"], "notes": board["notes"],
+               "skipped_cuts": [c["id"] for c in board["cuts"] if c["kind"] != "gen"],
+               "instruction": "뒤에서 돈다. gen_video_status(job_id) 로 진행 · 영수증을 받아라 — 3초 컷 하나 보통 30~60초(12GB 카드 실측)."}
+        if self._handed(job_id, owner):
+            out.update(result_attaches=True, instruction=ATTACH_INSTRUCTION + " 영상 무대에서 진행이 보인다.")
+        return out
 
     def gen_video_status(self, arguments: dict[str, Any]) -> dict[str, Any]:
         self._require_enabled()
@@ -319,9 +540,12 @@ class GenVideoTools:
         receipt = found.get("receipt") or {}
         if receipt.get("files"):
             out["folder"] = str(self.runner.out_root / job_id)
+        if found.get("state") in {"queued", "running"} and self.attach.attaches(job_id):
+            out["result_attaches"] = True
         return out
 
     def gen_video_finish(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        owner = str(arguments.pop("__job_id", "") or "").strip()
         self._require_enabled()
         picks = arguments.get("picks") or []
         if isinstance(picks, dict):
@@ -332,5 +556,198 @@ class GenVideoTools:
                                                anchor=arguments.get("anchor") is not False)
         except GenVideoError as exc:
             return {"ok": False, "error": str(exc)}
-        return {"ok": True, "job_id": job_id,
-                "instruction": "뒤에서 돈다. gen_video_status(job_id) 로 받아라 — 본판은 컷당 5~6분 걸린다(12GB 카드 실측)."}
+        out = {"ok": True, "job_id": job_id,
+               "instruction": "뒤에서 돈다. gen_video_status(job_id) 로 받아라 — 본판은 컷당 5~6분 걸린다(12GB 카드 실측)."}
+        if self._handed(job_id, owner):
+            out.update(result_attaches=True, instruction=ATTACH_INSTRUCTION + " 영상 무대에서 진행이 보인다.")
+        return out
+
+    # ── 뮤비 모드(11-25 · 설계 §7) ─────────────────────────────────────────
+    def _media(self, raw: Any, exts: set[str], what: str) -> Path:
+        text = str(raw or "").strip()
+        if not text:
+            raise ValueError(f"{what} 가 비었다")
+        path = self._resolve(text)
+        if not path.is_file() or path.suffix.lower() not in exts:
+            raise ValueError(f"{what} 파일이 아니다({', '.join(sorted(exts))}) — {path.name}")
+        return path
+
+    def _mv_cuts(self, raw: Any) -> list[dict[str, Any]]:
+        from .genvideo import mv
+
+        if not isinstance(raw, list) or not raw:
+            raise ValueError("cuts 가 비었다")
+        cuts = []
+        for index, item in enumerate(raw):
+            if not isinstance(item, dict):
+                raise ValueError(f"cuts[{index}] 가 객체가 아니다")
+            file = str(item.get("file") or "").strip()
+            if file and file != mv.BLACK:
+                file = str(self._media(file, VIDEO_EXT, f"cuts[{index}].file"))
+            cuts.append({"shot": str(item.get("shot") or ""), "file": file, "t0": item.get("t0"), "t1": item.get("t1")})
+        return cuts
+
+    def _ffmpeg(self) -> str:
+        from .video_read.scan import ffmpeg_exe
+
+        exe = ffmpeg_exe()
+        if not exe:
+            raise ValueError("ffmpeg 가 없다 — 붙이기 · 점검을 못 한다")
+        return exe
+
+    @property
+    def frames_jobs(self) -> Any:
+        if self._frames is None:
+            from .genimage_tools import make_image_runner
+            from .genvideo.frames import FramesJobs
+
+            text_models = None
+            try:
+                from .gen3d.swap import LocalTextModels
+
+                text_models = LocalTextModels()
+            except Exception:  # noqa: BLE001
+                text_models = None
+            # 그림 도구와 같은 판정 · 같은 러너 만들기(11-26 밤 · 자리 판정을 한 곳으로).
+            images = make_image_runner(self.config, self.runner.out_root / "mv_frames" / "img", text_models=text_models)
+
+            def detector() -> Path | None:
+                folder = getattr(self.config, "face_model_dir", None)
+                path = Path(folder) / "face_detection_yunet_2023mar.onnx" if folder else None
+                return path if path is not None and path.is_file() else None
+
+            self._frames = FramesJobs(self.runner.out_root / "mv_frames", images.generate, detector)
+        return self._frames
+
+    def mv_frames(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        from .genvideo import frames as fr
+
+        self._require_enabled()
+        try:
+            raw_cast = arguments.get("cast")
+            if not isinstance(raw_cast, dict) or not raw_cast:
+                raise ValueError("cast 가 비었다")
+            cast: dict[str, dict[str, Any]] = {}
+            for name, item in raw_cast.items():
+                if not isinstance(item, dict):
+                    raise ValueError(f"cast.{name} 가 객체가 아니다")
+                kind = str(item.get("kind") or "person")
+                if kind not in ("person", "group", "thing"):
+                    raise ValueError(f"cast.{name}.kind 는 person · group · thing")
+                cast[str(name)] = {**item, "kind": kind, "image": str(self._image(item.get("image"), f"cast.{name}.image"))}
+            aspect = str(arguments.get("aspect") or "16:9")
+            shots = arguments.get("shots")
+            found = fr.validate_spec(cast, shots if isinstance(shots, list) else [], aspect=aspect)
+            if found["errors"]:
+                return {"ok": False, "error": " · ".join(found["errors"]), "errors": found["errors"]}
+            job_id = self.frames_jobs.submit(found["jobs"], cast, aspect)
+        except PermissionError:
+            raise
+        except (ValueError, TypeError, OSError) as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "job_id": job_id, "shots": len(found["jobs"]), "images_max": found["images"],
+                "size": list(fr.FRAME_SIZES[aspect]),
+                "instruction": f"뒤에서 돈다. mv_frames_status(job_id) 로 받아라 — 한 장 약 33초 · 최대 {found['images']}장."}
+
+    def mv_cast(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        from .genvideo import frames as fr
+
+        self._require_enabled()
+        members = arguments.get("members")
+        seeds = arguments.get("seeds")
+        found = fr.cast_shots(members if isinstance(members, list) else [], band=str(arguments.get("band") or "an indie rock band"),
+                              seeds=[int(s) for s in seeds] if isinstance(seeds, list) and seeds else None)
+        if found["errors"]:
+            return {"ok": False, "error": " · ".join(found["errors"]), "errors": found["errors"]}
+        job_id = self.frames_jobs.submit(found["jobs"], {}, "1:1", kind="cast", finish=fr.finish_cast)
+        return {"ok": True, "job_id": job_id, "members": len(found["jobs"]),
+                "instruction": "뒤에서 돈다. mv_frames_status(job_id) 로 받아라 — 끝나면 cast(멤버마다 사진 · group 단체 사진)를 mv_frames 에 그대로 넘긴다."}
+
+    def mv_frames_status(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        self._require_enabled()
+        found = self.frames_jobs.get(str(arguments.get("job_id") or "").strip())
+        if found is None:
+            return {"ok": False, "error": "not_found"}
+        for shot in found.get("shots", []):
+            shot.pop("prompt", None)  # 길다 — 준 글(prompt_given)만 돌려준다
+        return {"ok": True, **found}
+
+    def mv_cut_plan(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        from .genvideo import beats as beat_mod
+        from .genvideo import mv
+
+        self._require_enabled()
+        try:
+            song = self._media(arguments.get("song"), AUDIO_EXT, "song")
+            hint = arguments.get("bpm_hint")
+            hint = float(hint) if hint not in (None, "", 0) else None
+            found = beat_mod.analyse(song, self._ffmpeg(), bpm_hint=hint)
+            end = float(arguments.get("end") or found["duration_sec"])
+            first = arguments.get("first_bar_at")
+            per_bar = int(arguments.get("beats_per_bar") or 4)
+            if per_bar not in (2, 3, 4, 6):
+                raise ValueError("beats_per_bar 는 2 · 3 · 4 · 6")
+            grid = mv.bar_grid(found["beats"], first_bar_at=float(first) if first not in (None, "") else None,
+                               beats_per_bar=per_bar, until=end)
+            sequence = arguments.get("sequence")
+            if not isinstance(sequence, list):
+                raise ValueError("sequence 는 목록")
+            cuts = mv.plan_cuts(grid, sequence, start=0.0, end=end)
+            check = mv.validate_cuts([{**c, "file": c["file"] or "(고를 시안)"} for c in cuts])
+        except PermissionError:
+            raise
+        except (ValueError, TypeError, OSError) as exc:
+            return {"ok": False, "error": str(exc)}
+        shots = [c["shot"] for c in cuts if c["shot"] != mv.BLACK]
+        return {"ok": True, "cuts": cuts, "shots": len(set(shots)), "errors": check["errors"], "warnings": check["warnings"],
+                "bpm": found["bpm"], "bpm_candidates": found["bpm_candidates"], "bpm_hint": hint,
+                "agrees_with_hint": found["agrees_with_hint"], "beat_strength": found["beat_strength"],
+                "beat_clear": found["beat_clear"],
+                "bars": len(grid), "bar_sec": round(float(grid[1] - grid[0]), 3) if len(grid) > 1 else None,
+                "duration_sec": found["duration_sec"], "loudness_db_per_half_sec": found["loudness_db_per_half_sec"],
+                "instruction": ("beat_clear 가 false 면 박이 뚜렷하지 않은 노래다 — 사람에게 말하고 컷 길이를 초(until)로 적는 편이 낫다. "
+                                "박 위치는 librosa 와 맞춰 본 것(노래 10곡 · 같은 갈래 6곡 F 0.78~0.85)이지 정답이 아니다 — 붙인 뒤 사람이 "
+                                "박에 맞는지 본다. cuts 의 file 을 고른 시안으로 채워 mv_assemble 에 넘긴다.")}
+
+    def mv_assemble(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        from .genvideo import mv
+
+        self._require_enabled()
+        try:
+            song = self._media(arguments.get("song"), AUDIO_EXT, "song")
+            cuts = self._mv_cuts(arguments.get("cuts"))
+            # 표의 흠을 ffmpeg 찾기보다 먼저 본다 — ffmpeg 가 없는 PC 에서도 고칠 것은 표라고 알려 준다(12-02 공개 CI)
+            found = mv.validate_cuts(cuts)
+            if found["errors"]:
+                return {"ok": False, "error": "컷 표에 흠: " + " · ".join(found["errors"])}
+            exe = self._ffmpeg()
+            stem = "".join(ch for ch in str(arguments.get("name") or "mv") if ch.isalnum() or ch in "-_")[:40] or "mv"
+            folder = self.runner.out_root / "mv"
+            index = 1
+            while (folder / f"{stem}_{index}.mp4").exists():
+                index += 1
+            out = folder / f"{stem}_{index}.mp4"
+            made = mv.assemble(cuts, song, out, exe=exe, song_offset=float(cuts[0]["t0"]))
+            check = mv.check_video(out, cuts, end=float(cuts[-1]["t1"]), exe=exe)
+        except PermissionError:
+            raise  # 경로 검사 거절은 다른 도구처럼 그대로 올린다(PermissionError 는 OSError 의 한 종류)
+        except (ValueError, TypeError, OSError) as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, **made, "check": check,
+                "instruction": "check.problems 가 비었어도 얼굴 · 사람 바뀜은 숫자로 못 본다 — 사람에게 보여 주고 고친 장면을 다시 붙인다."}
+
+    def mv_check(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        from .genvideo import mv
+
+        self._require_enabled()
+        try:
+            video = self._media(arguments.get("video"), VIDEO_EXT, "video")
+            cuts = self._mv_cuts(arguments.get("cuts"))
+            found = mv.validate_cuts(cuts)
+            if found["errors"]:
+                return {"ok": False, "error": "컷 표에 흠: " + " · ".join(found["errors"])}
+            return {"ok": True, **mv.check_video(video, cuts, end=float(cuts[-1]["t1"]), exe=self._ffmpeg())}
+        except PermissionError:
+            raise  # 경로 검사 거절은 다른 도구처럼 그대로 올린다(PermissionError 는 OSError 의 한 종류)
+        except (ValueError, TypeError, OSError) as exc:
+            return {"ok": False, "error": str(exc)}

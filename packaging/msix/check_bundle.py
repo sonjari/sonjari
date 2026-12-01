@@ -36,6 +36,7 @@ REQUIRED = {
     "truststore": "HTTPS 검사를 윈도우에 맡김 — 없으면 초기화한 PC 에서 Ollama 받기가 인증서로 죽는다(2026-09-24)",
     "websockets": "브라우저 무대 — 화면 밖 크롬에 CDP 로 따로 붙어 화면 스트림·사람 입력을 넣는다(2026-09-24)",
     "mcp": "Claude·Codex 연결",
+    "tomlkit": "Codex 연결 설정의 옛 이름 이전·해제 시 이웃 TOML 표와 주석 보존 (MIT)",
     "starlette": "원격 입구(remote_gateway) — 노트북의 클로드 코드가 테일스케일로 붙는 HTTP 문(2026-10-21). fastapi 가 이미 데려온다",
     "playwright.sync_api": "실제 크롬 조종 — 이게 빠져서 포장본이 웹 조사를 못 했다(2026-09-16)",
     "docx": "워드 문서 만들기",
@@ -85,6 +86,8 @@ REQUIRED = {
 
 #: 없어도 제품은 돈다(그 기능만 꺼진다). 빌드는 알려만 준다.
 OPTIONAL = {
+    "ruff": "파이썬 저장 진단(PATH의 ruff도 사용 가능)",
+    "yaml": "Prettier의 YAML 설정 읽기",
     "ultralytics": "사람 인식",
     "bleak": "블루투스",
     "psutil": "프로세스 목록(없으면 PowerShell 로 대신 본다)",

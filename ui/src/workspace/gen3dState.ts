@@ -7,6 +7,7 @@
  * - `job_id` 는 손자리 판(대화) · `gen_id` 는 3D 한 판. 한 대화에서 512 → 1024 로 다시 구우면 판이 둘이다.
  * - 남은 시간은 만들지 않는다 — 단계마다 **실제 걸린 초**만 보인다.
  */
+import { lang } from "../i18n";
 
 export type Gen3dStep = { index: number; name: string; sec?: number };
 
@@ -16,7 +17,11 @@ export type Gen3dReceipt = {
   measured?: {
     faces?: number; holes_filled?: number; floaters_dropped?: number;
     vram_peak_mib?: number; sec?: number; watertight?: boolean;
+    /** 윈도우: 굽는 동안 줄어든 램(MiB) — 굽기 전 남은 램 − 굽는 동안 가장 적게 남은 램(11-29). */
+    ram_used_mib?: number;
   };
+  /** 이 판에서 클로드에 실제로 보낸 그림 양(11-29 · 토큰 효율 기본값). 없으면 화면은 그 줄을 그리지 않는다. */
+  host_view_cost?: { images?: number; px?: number; tokens_est?: number };
   printable?: { ok: boolean; why?: string[] };
   not_done?: string[];
   model?: { name?: string; precision?: string; res?: number; license?: string };
@@ -119,6 +124,7 @@ export function stepFill(take: Gen3dTake, index: number, partial?: number): numb
 
 export function formatFaces(faces: number | undefined): string {
   if (!faces) return "";
+  if (lang() === "en") return faces >= 1_000 ? `${Math.round(faces / 1_000)}k` : String(faces);
   return faces >= 10_000 ? `${(faces / 10_000).toFixed(1).replace(/\.0$/, "")}만` : faces.toLocaleString("ko-KR");
 }
 

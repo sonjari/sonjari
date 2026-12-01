@@ -1,0 +1,386 @@
+{
+  "$defs": {
+    "Check": {
+      "additionalProperties": false,
+      "properties": {
+        "arguments": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Arguments",
+          "type": "object"
+        },
+        "expected": {
+          "title": "Expected",
+          "type": "string"
+        }
+      },
+      "required": [
+        "arguments",
+        "expected"
+      ],
+      "title": "Check",
+      "type": "object"
+    },
+    "Dependency": {
+      "additionalProperties": false,
+      "properties": {
+        "license": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "License",
+          "type": "string"
+        },
+        "license_choice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LicenseChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9-]{0,62}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "maxLength": 100,
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*)?(\\+[a-zA-Z0-9-]+(\\.[a-zA-Z0-9-]+)*)?$",
+          "title": "Version",
+          "type": "string"
+        },
+        "files": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Files",
+          "type": "array"
+        },
+        "dependencies": {
+          "items": {
+            "$ref": "#/$defs/Dependency"
+          },
+          "title": "Dependencies",
+          "type": "array"
+        }
+      },
+      "required": [
+        "license",
+        "name",
+        "version",
+        "files",
+        "dependencies"
+      ],
+      "title": "Dependency",
+      "type": "object"
+    },
+    "FilePin": {
+      "additionalProperties": false,
+      "properties": {
+        "license": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "License",
+          "type": "string"
+        },
+        "license_choice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LicenseChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "license",
+        "sha256"
+      ],
+      "title": "FilePin",
+      "type": "object"
+    },
+    "LicenseChoice": {
+      "additionalProperties": false,
+      "properties": {
+        "selected": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Selected",
+          "type": "string"
+        },
+        "notice": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Notice",
+          "type": "string"
+        }
+      },
+      "required": [
+        "selected",
+        "notice"
+      ],
+      "title": "LicenseChoice",
+      "type": "object"
+    },
+    "Limits": {
+      "additionalProperties": false,
+      "properties": {
+        "seconds": {
+          "default": 10,
+          "maximum": 10,
+          "minimum": 1,
+          "title": "Seconds",
+          "type": "integer"
+        },
+        "memory_mib": {
+          "default": 256,
+          "maximum": 256,
+          "minimum": 1,
+          "title": "Memory Mib",
+          "type": "integer"
+        },
+        "response_bytes": {
+          "default": 1048576,
+          "maximum": 1048576,
+          "minimum": 1,
+          "title": "Response Bytes",
+          "type": "integer"
+        }
+      },
+      "title": "Limits",
+      "type": "object"
+    },
+    "Permissions": {
+      "additionalProperties": false,
+      "properties": {
+        "read": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Read",
+          "type": "array"
+        },
+        "write": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Write",
+          "type": "array"
+        },
+        "network": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Network",
+          "type": "array"
+        },
+        "exec": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Exec",
+          "type": "array"
+        }
+      },
+      "title": "Permissions",
+      "type": "object"
+    },
+    "Server": {
+      "additionalProperties": false,
+      "properties": {
+        "executable": {
+          "enum": [
+            "python",
+            "node"
+          ],
+          "title": "Executable",
+          "type": "string"
+        },
+        "argv": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 1,
+          "minItems": 1,
+          "title": "Argv",
+          "type": "array"
+        },
+        "cwd": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Cwd",
+          "type": "string"
+        }
+      },
+      "required": [
+        "executable",
+        "argv",
+        "cwd"
+      ],
+      "title": "Server",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "license": {
+      "maxLength": 256,
+      "minLength": 1,
+      "title": "License",
+      "type": "string"
+    },
+    "license_choice": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LicenseChoice"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "schema_version": {
+      "maximum": 1,
+      "minimum": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "id": {
+      "pattern": "^[a-z][a-z0-9-]{0,62}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "version": {
+      "maxLength": 100,
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*)?(\\+[a-zA-Z0-9-]+(\\.[a-zA-Z0-9-]+)*)?$",
+      "title": "Version",
+      "type": "string"
+    },
+    "name": {
+      "maxLength": 256,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "summary": {
+      "maxLength": 256,
+      "minLength": 1,
+      "title": "Summary",
+      "type": "string"
+    },
+    "runtime": {
+      "enum": [
+        "python",
+        "node"
+      ],
+      "title": "Runtime",
+      "type": "string"
+    },
+    "entry": {
+      "maxLength": 256,
+      "minLength": 1,
+      "title": "Entry",
+      "type": "string"
+    },
+    "skill": {
+      "default": "SKILL.md",
+      "maxLength": 256,
+      "minLength": 1,
+      "title": "Skill",
+      "type": "string"
+    },
+    "server": {
+      "$ref": "#/$defs/Server"
+    },
+    "permissions": {
+      "$ref": "#/$defs/Permissions"
+    },
+    "limits": {
+      "$ref": "#/$defs/Limits"
+    },
+    "files": {
+      "additionalProperties": {
+        "$ref": "#/$defs/FilePin"
+      },
+      "maxProperties": 256,
+      "minProperties": 1,
+      "propertyNames": {
+        "maxLength": 256,
+        "minLength": 1
+      },
+      "title": "Files",
+      "type": "object"
+    },
+    "dependencies": {
+      "items": {
+        "$ref": "#/$defs/Dependency"
+      },
+      "title": "Dependencies",
+      "type": "array"
+    },
+    "checks": {
+      "items": {
+        "$ref": "#/$defs/Check"
+      },
+      "minItems": 2,
+      "title": "Checks",
+      "type": "array"
+    }
+  },
+  "required": [
+    "license",
+    "schema_version",
+    "id",
+    "version",
+    "name",
+    "summary",
+    "runtime",
+    "entry",
+    "server",
+    "permissions",
+    "files",
+    "dependencies",
+    "checks"
+  ],
+  "title": "ExtensionManifest",
+  "type": "object"
+}

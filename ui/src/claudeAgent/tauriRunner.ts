@@ -7,13 +7,14 @@ import { listen } from "@tauri-apps/api/event";
 import type { JarvisClient } from "../backend";
 import type { AgentChatResult, AgentStreamEvent, ClaudeAgentStatus } from "../types";
 import type { AgentRunRequest, ClaudeRunner } from "./lane";
+import { t } from "../i18n";
 
 export function createTauriRunner(client: () => JarvisClient | null): ClaudeRunner {
   return {
     status: () => invoke<ClaudeAgentStatus>("claude_agent_status"),
     async prepare(lang: string) {
       const target = client();
-      if (!target) throw new Error("Sonjari 본체에 연결되지 않았습니다.");
+      if (!target) throw new Error(t("Sonjari 본체에 연결되지 않았습니다."));
       await target.prepareClaudeAgent(lang);
     },
     async run(request: AgentRunRequest, onStream: (event: AgentStreamEvent) => void) {

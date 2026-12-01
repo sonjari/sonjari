@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from . import stage_timing
+
 import base64
 import sys
 import difflib
@@ -9,6 +11,7 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import threading
 import time
@@ -88,12 +91,16 @@ from .plan import (
     names_a_desktop_source,
     asks_for_site_filter,
     is_continuation as plan_is_continuation,
+    is_retry,
+    changes_direction,
+    repeats_job,
     mutating_google_tools,
     unity_work_asked,
     wants_an_artifact as plan_wants_an_artifact,
     wants_code_action as plan_wants_code_action,
     wants_code as plan_wants_code,
     wants_the_sandbox as plan_wants_the_sandbox,
+    _without_prohibition_lists,
 )
 from .plopfit import PlopfitTools
 from .presentation import PresentationPolicy, paint_answer
@@ -128,11 +135,14 @@ from .unity_stage import UnityStage, bridge_stage
 from .unity_tools import UnityTools
 from .video_tools import VideoTools
 from .gen3d_tools import Gen3DTools
-from .genvideo_tools import GenVideoTools
+from .genvideo_tools import GenVideoTools, video_finish_note
+from .gensong_tools import GenSongTools, song_finish_note
+from .genimage_tools import GenImageTools
 from .animator_tools import AnimatorTools
 from .mcp_hub import McpHub
 from .mcp_tools import McpTools
 from .image_look import ImageLookTools
+from .pack_attach import PACK_MADE_TOOLS
 from .pack_models import ModelFetcher
 from .packs import PackError, PackRegistry
 from .tts import SupertonicTTS
@@ -388,6 +398,17 @@ _OUTPUT_FOLLOWUP_REFERENCE = re.compile(
 )
 _OUTPUT_FOLLOWUP_EDIT = re.compile(
     r"(고쳐|수정|바꿔|편집|추가|삭제|덧붙|행|열|셀)",
+    re.I,
+)
+
+# 그림을 새로 그려 달라는 부탁(2026-11-26 밤) — 「그려 줘」 · 「그림/이미지 만들어 · 생성해」. 「이 그림 뭐야」 · 「그림 설명해」처럼
+# 그리는 동사가 없는 말은 안 걸린다. 쓰는 자리는 라우터의 만들기 · 조사 규칙 뒤(`_IMAGE_REQUEST` 를 쓰는 곳 주석).
+_IMAGE_REQUEST = re.compile(
+    r"(그려\s*(?:줘|주|봐|달라|다오|주세요|줄래)"
+    r"|그림\s*(?:을|를|도|좀|하나|한\s*장|\d+\s*장)?\s*(?:만들|그려|생성|뽑아)"
+    r"|이미지\s*(?:를|을|좀|하나|한\s*장|\d+\s*장)?\s*(?:만들|생성|그려|뽑아)"
+    r"|일러스트\s*(?:를|을|하나)?\s*(?:만들|그려|생성)"
+    r"|\b(?:draw|generate|create|make)\s+(?:me\s+)?(?:an?\s+)?(?:image|picture|illustration|drawing)\b)",
     re.I,
 )
 
@@ -760,7 +781,10 @@ USE_BROWSER_TOOL: dict[str, Any] = {
         "name": "use_browser",
         "description": (
             "최신 웹 정보 확인, 여러 출처 조사, 실제 사이트 탐색 또는 브라우저 조작이 "
-            "필요할 때 범용 Computer Use 에이전트로 작업을 위임한다."
+            "필요할 때 범용 Computer Use 에이전트로 작업을 위임한다. "
+            # ★ 2026-12-01 CGV 판: 「엑사 있지 않나」에 모델이 「Exa 도구가 없다 · API 키를 연결해 달라」고 지어냈다.
+            #   바깥 검색은 따로 된 도구가 아니라 이 안의 웹 검색이 먼저 쓰는 길이다 — 모델이 그걸 알아야 한다.
+            "웹 검색은 사용자가 설정에서 켠 바깥 검색(Exa 등)을 먼저 쓰므로, 따로 연결하거나 키를 받을 필요가 없다."
         ),
         "parameters": {
             "type": "object",
@@ -908,8 +932,15 @@ CAMERA_SUBJECT_PHRASES = ("카메라", "짐벌", "오즈모", "화면 방향", "
 #
 # 자기를 가리키는 말은 조사까지 붙여 쓴다. `너` 만 보면 **"너무"** 가 걸리고,
 # `네` 만 보면 **"네이버"** 가 걸린다.
+#
+# ★ 2026-11-27 대명사는 **낱말 첫머리에서만** 센다(앞이 한글이면 안 된다). 「장바구니 담기 … 절대 안 되는 것」의
+#   「니 」가 「너」로, 20자 안의 「안 되」가 몸 상태 말로 걸려 쿠팡 · 네이버 · 11번가 가격 비교 과제(6e330c37)가 자기 진단
+#   판이 됐고, 엑셀을 다 만든 18째 걸음에 하네스가 `self_check` 를 밀어 넣어 답이 「모든 기관이 정상입니다」로 덮였다.
+#   운영 요청 6,055건 역검증: 옛 42 → 새 35. 빠진 7건(장바구니 둘 · 「안되네 · 있네」 둘 · 「아니 」 같은 「…니 」 셋)은 전부
+#   몸 상태 질문이 아니었고, 새로 걸린 것은 0.
 _SELF_REFERENCE = re.compile(
-    rf"({SELF_NAME_PATTERN}|스스로|본인|자가|시스템|너\s|너는|너의|너한테|네\s|네가|네\s*상태|니\s)"
+    rf"({SELF_NAME_PATTERN}|스스로|자가|시스템"
+    r"|(?<![가-힣])(?:본인|너\s|너는|너의|너한테|네\s|네가|네\s*상태|니\s))"
 )
 # 「이상」은 홀로 두지 않는다 — "3개 이상"이 걸린다. 뒤에 오는 말로 묶는다.
 _HEALTH_SIGN = re.compile(
@@ -932,6 +963,9 @@ def _asks_about_own_health(prompt: str) -> bool:
     따옴표 속 제목(「'[벤치] 자비스 실행 점검' 일정」)은 사람이 붙인 이름이라 뺀다.
     """
     text = _QUOTED.sub(" ", " ".join(str(prompt or "").split()))
+    # ★ 2026-11-28 「하지 말 것 · 절대 안 되는 것: …」 목록은 일에 붙은 제약이라 의도 판별에서 뺀다(계획 단계 9f978e01 과 같은 함수).
+    #   11-27 장바구니 판의 진짜 뿌리 — 「안 되는 것」이 몸 상태 말로 읽혔다. r/LLMDevs 댓글(heeeeyYaaa) 지적 · 대표 「빼라」.
+    text = _without_prohibition_lists(text)
     for own in _SELF_REFERENCE.finditer(text):
         for sign in _HEALTH_SIGN.finditer(text):
             gap = sign.start() - own.end() if sign.start() >= own.end() else own.start() - sign.end()
@@ -1036,6 +1070,55 @@ def _mentions_known_site(compact: str) -> bool:
     return False
 
 
+#: 붙인 그림의 형식 → 확장자. 그림 도구가 받는 것만(`genimage_tools.IMAGE_EXT`).
+_PICTURE_SUFFIX = {"image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/webp": ".webp", "image/bmp": ".bmp"}
+_ATTACHED_PICTURES_MAX = 3
+
+
+def keep_attached_pictures(root: Path, job_id: str, payload: dict[str, Any]) -> list[Path]:
+    """붙인 그림(`payload.attachments` 의 image/*)을 `root/_refs/attached_<시각>_<판>/` 에 쓴다. 쓴 경로들."""
+    folder: Path | None = None
+    kept: list[Path] = []
+    seen: set[str] = set()
+    for item in list(payload.get("attachments") or [])[:6]:
+        if len(kept) >= _ATTACHED_PICTURES_MAX:
+            break
+        if not isinstance(item, dict):
+            continue
+        suffix = _PICTURE_SUFFIX.get(str(item.get("mime_type") or "").lower())
+        encoded = str(item.get("data_base64") or "")
+        if not suffix or not encoded:
+            continue
+        if "," in encoded and encoded.lstrip().startswith("data:"):
+            encoded = encoded.split(",", 1)[1]
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+        except Exception:  # noqa: BLE001 — 못 푸는 것은 `_attachments` 가 따로 말한다
+            continue
+        if not raw or len(raw) > 32 * 1024 * 1024:
+            continue
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest in seen:
+            continue
+        seen.add(digest)
+        if folder is None:
+            tag = re.sub(r"[^A-Za-z0-9]", "", job_id)[:8] or "chat"
+            folder = Path(root) / "_refs" / f"attached_{time.strftime('%Y%m%d_%H%M%S')}_{tag}_{os.urandom(2).hex()}"
+            folder.mkdir(parents=True, exist_ok=True)
+        stem = re.sub(r"[^\w.-]+", "_", Path(str(item.get("name") or "picture")).stem, flags=re.UNICODE).strip("._")[:60] or "picture"
+        target = folder / f"{len(kept) + 1}_{stem}{suffix}"
+        target.write_bytes(raw)
+        kept.append(target)
+    return kept
+
+
+def attached_pictures_note(paths: list[Path]) -> str:
+    """모델에게 알리는 사실 한 덩어리 — 붙인 그림이 이 PC 어디에 있나(그림 도구에 그 경로를 그대로 쓴다)."""
+    listed = "\n".join(f"- `{path}`" for path in paths)
+    return ("\n\n[시스템] 사용자가 붙인 그림을 이 PC 에 파일로 남겼다(붙인 순서):\n" + listed
+            + "\n이 그림을 바탕으로 그리거나 고칠 때는 gen_image 의 refs 에, 3D 로 만들 때는 gen_3d 의 image_path 에 이 경로를 그대로 넣는다.")
+
+
 class JarvisRuntime:
     def __init__(self, config: JarvisConfig | None = None) -> None:
         self.config = config or JarvisConfig.from_env()
@@ -1067,7 +1150,9 @@ class JarvisRuntime:
         self.store.record_build_manifest()
         # 걸음이 **실제로 본 것**. 잡 장부(store)는 짧은 증거만 남기므로 원문은
         # 여기에 따로 둔다 — 화면이 걸음을 누를 때만 HTTP 로 가져간다.
-        self.observations = ObservationStore()
+        self.known_secrets = KnownSecrets()
+        self.observations = ObservationStore(data_dir=self.config.data_dir, retained_jobs=self.store.result_file_owners,
+                                             known_secrets=self.known_secrets)
         self.external_actions = ExternalActionStore(
             self.config.database_path,
             dedupe_window_sec=self.config.external_action_dedupe_window_sec,
@@ -1097,7 +1182,6 @@ class JarvisRuntime:
         )
         # 아는 비밀 값(제어 토큰 · 이 프로세스 환경의 비밀 이름 값 · 구글 토큰 · 작업 폴더의 .env)을 **모든 도구 결과**에서 가린다.
         # 값은 메모리에만 든다. 설명: `known_secrets`.
-        self.known_secrets = KnownSecrets()
         self.known_secrets.learn(str(self.config.control_token or ""), "손자리 제어 토큰")
         self.known_secrets.learn_environment(dict(os.environ))
         self.gateway.known_secrets = self.known_secrets
@@ -1109,6 +1193,9 @@ class JarvisRuntime:
             max_chars=160_000, max_pages=160, pdf_ocr=self._ocr_scanned_pdf
         )
         self.browser = BrowserWorker(self.config)
+        from .external_search import ExternalSearch
+        self.external_search = ExternalSearch(self.config.data_dir, self.known_secrets)
+        self.browser.external_search = self.external_search
         # 그림으로 된 본문(통이미지 공고·상품 상세)을 읽는 손 — 브라우저가 그림 조각을 주면 모델이 보이는 글자를 옮겨 적는다.
         self.browser.image_text_reader = self._read_image_text
         # 그 조각을 읽는 동안 화면에 「지금 이것을 읽는 중」을 비춘다(걸음 상자 안의 작은 그림). 모델에게는 안 간다.
@@ -1180,6 +1267,7 @@ class JarvisRuntime:
         )
         self.gen3d_tools.register(self.gateway)
         self.gen3d_tools.publish = self.events.publish  # 화면 3D 무대 알림(gen3d_stage)
+        self.gen3d_tools.on_finished = self._attach_pack_result  # 뒤에서 끝나면 그 대화에 결과 글(11-26 대표 결정 (가))
         # 영상 생성 팩(2026-11-16) — 콘티 → 컷 시안 · 본판 · 영수증. 경로 검사는 파일 도구와 같은 함수. 굽기 전마다 이 기기 손자리가
         # 일하는 중(state 가 idle 아님)이면 기다린다.
         self.genvideo_tools = GenVideoTools(
@@ -1188,6 +1276,30 @@ class JarvisRuntime:
         self.genvideo_tools.register(self.gateway)
         self.genvideo_tools.publish = self.events.publish
         self.genvideo_tools.local_state = lambda: "idle" if self.state.snapshot().state.value == "idle" else "working"
+        # 손자리 판이 맡긴 시안 · 본판이 끝나면 그 대화에 영수증 글(11-27 · 3D 와 같은 결 · 언어 모델 안 부름).
+        self.genvideo_tools.attach.on_finished = lambda owner, job_id, found: self._attach_pack_note(
+            owner, job_id, "genvideo", str(found.get("state") or ""),
+            lambda lang: video_finish_note(job_id, found, folder=str(self.genvideo_tools.runner.out_root / job_id), lang=lang),
+        )
+        # 노래 팩(2026-11-25) — 가사 · 스타일 글 → 노래 후보 · 구간 다시. 영상 · 그림 굽기와 한 줄(heavy_slot).
+        self.gensong_tools = GenSongTools(
+            self.config, lambda raw: self.local_computer._resolve(raw, must_exist=True), packs=self.packs,
+        )
+        self.gensong_tools.register(self.gateway)
+        # 손자리 판이 맡긴 곡 굽기가 끝나면 그 대화에 판 기록 글(11-27 · 3D · 영상과 같은 결 · 언어 모델 안 부름).
+        self.gensong_tools.attach.on_finished = lambda owner, job_id, found: self._attach_pack_note(
+            owner, job_id, "gensong", str(found.get("state") or ""), lambda lang: song_finish_note(job_id, found, lang=lang),
+        )
+        # 그림 모델(2026-11-24 · 기본 기능 · 팩 아님) — 글 · 참조 그림 → 그림. 모델 파일이 없으면 목록에 안 낀다. 경로 검사는 파일 도구와 같은 함수.
+        self.genimage_tools = GenImageTools(self.config, lambda raw: self.local_computer._resolve(raw, must_exist=True))
+        self.genimage_tools.register(self.gateway)
+        self.genimage_tools.publish = self.events.publish  # 화면 그림 무대 알림(genimage_stage · 11-26)
+        # 그림 모델 받기(기본 기능 · 11-25) — 팩과 같은 받기 장치를 「genimage」 내장 목록으로 한 벌 더. 사람이 카드에서 누를 때만 받는다.
+        from .genimage.fetch import make_fetcher as _genimage_fetcher
+
+        self.genimage_models = _genimage_fetcher(self.config)
+        # 모델이 없을 때 그리기 전에 채팅 안 「받을까요?」 카드(11-26 밤) — 받기 장치를 그림 도구에 꽂는다.
+        self.genimage_tools.models = self.genimage_models
         # 팩 켜기 UX(2026-11-16 · 설계_팩켜기UX). 권하기 판정(이 PC 안에서만 · 켜지 않음) + 켜 달라고 청하는 문(사람이 카드에서 누름).
         from .pack_hints import PackHints, read_signals as _pack_signals
         from .pack_request import PackRequestTools, attach_next_line
@@ -1424,6 +1536,8 @@ class JarvisRuntime:
             self.video_tools,
             self.gen3d_tools,
             self.genvideo_tools,
+            self.gensong_tools,
+            self.genimage_tools,
             self.windows_automation,
             self.mac_automation,
             self.hwp,
@@ -1480,6 +1594,7 @@ class JarvisRuntime:
             observations=self.observations,
             claude_code=self.claude_code,
             code_scout=self.code_scout,
+            packs=self.packs,
         )
         self.agent.api_escalation = self.api_escalation
         self.gate_watcher = HumanGateWatcher(
@@ -1687,7 +1802,10 @@ class JarvisRuntime:
         kept = [entry for entry in steers.get(session, []) if now - entry[0] < self.LATE_STEER_TTL_SEC]
         for text in texts:
             said = " ".join(str(text or "").split())
-            if said:
+            if repeats_job(said):
+                # A late retry names this job. Never cache its model prompt as instructions.
+                self.__dict__.setdefault("_late_retry_jobs", {})[session] = (now, said, job_id)
+            elif said and not changes_direction(said) and not payload.get("handoff_direction"):
                 kept.append((now, said, base))
         steers[session] = kept[-8:]
 
@@ -1704,6 +1822,20 @@ class JarvisRuntime:
 
     #: 손자리가 **스스로 적은 초대** — 이 말이 답에 있으면 「이어서 해줘」를 받아야 한다(예고 알림 · 멈춘 판 기록).
     _CONTINUE_INVITATIONS = ("「이어서 해줘」", 'Say "continue"', 'Send "continue"')
+
+    def _retry_contract(self, session_id: str, prompt: str, payload=None):
+        from .retry_contract import resolve
+        if not plan_is_continuation(prompt):
+            return None
+        marker = self.__dict__.get("_late_retry_jobs", {}).pop(session_id, None)
+        expected = marker[2] if marker and marker[1] == " ".join(prompt.split()) else ""
+        if expected and time.time() - marker[0] >= self.LATE_STEER_TTL_SEC:
+            return None
+        try:
+            rows = self.memory.recent(session_id, limit=4)
+            return resolve(rows, self.store.get_job, session_id, expected, time.time(), self.LATE_STEER_TTL_SEC, payload)
+        except (AttributeError, KeyError, TypeError, ValueError, RuntimeError, OSError, sqlite3.Error):
+            return None
 
     def _unfinished_turn_base(self, session_id: str, prompt: str) -> str:
         """「이어서 해줘」가 **덜 끝난 앞 판**을 가리키면 그 판의 요청(아니면 빈 문자열).
@@ -1724,6 +1856,9 @@ class JarvisRuntime:
             recent = self.memory.recent(session_id, limit=10) or []
         except Exception:  # noqa: BLE001 — 기억을 못 읽으면 원래 길로 간다
             return ""
+        if is_retry(prompt):
+            contract = self._retry_contract(session_id, prompt)
+            return contract[0] if contract else ""
         after_answer = False
         for row in reversed(recent):
             role = str(row.get("role") or "")
@@ -1951,12 +2086,14 @@ class JarvisRuntime:
                 # 모델이 제한 시간에 걸렸으면 무엇이 몇 초 안 왔는지 · 자동으로 이어 갔는지 · 그래픽카드 비율(agent 가 예외에 단다).
                 wait=getattr(exc, "jarvis_wait", None) if not cancelled else None,
             )
+            notes = list(getattr(getattr(self, "agent", None), "applied_steer", lambda _: [])(job_id))
             self.memory.add_exchange(
                 self._session_id(payload),
                 display_prompt,
                 note,
                 user_metadata={
                     "job_id": job_id,
+                    **({"steer_notes": notes} if notes else {}),
                     **({"model_prompt": prompt[:12_000]} if prompt and prompt != display_prompt else {}),
                     **({"caller": str(payload.get("caller"))[:80]} if payload.get("caller") else {}),
                     **({"caller_place": str(payload.get("caller_place"))[:40]} if payload.get("caller_place") else {}),
@@ -2346,14 +2483,17 @@ class JarvisRuntime:
         refreshed = False
         while not self._warmup_stop.wait(3.0):
             try:
-                if not getattr(self.config, "front_prime_enabled", False):
-                    continue
                 if self.state.snapshot().state != JarvisState.IDLE:
                     continue
                 # 3D · 영상을 굽는 동안은 데우지 않는다 — 램이 모자라 내린 언어 모델을 도로 올리면 굽기가 몇 배 느려진다(11-17 · `pack_ram`).
                 from .pack_ram import heavy_busy, take_reprime
 
                 if heavy_busy():
+                    continue
+                if not getattr(self.config, "front_prime_enabled", False):
+                    # 앞부분 데우기를 꺼 둔 PC 도 굽기가 내린 모델은 끝난 뒤 **한 번** 다시 올린다(11-26 밤 · 첫 답이 모델 올리기를 기다리지 않게).
+                    if take_reprime():
+                        self.ollama.warmup()
                     continue
                 if take_reprime():
                     self.ollama.front_engine_unloaded()
@@ -2395,7 +2535,9 @@ class JarvisRuntime:
     SCRIBE_QUIET_SEC = 90.0
 
     def _scribe_folders(self) -> list[Path]:
-        return [Path(part.strip()).expanduser() for part in str(getattr(self.config, "scribe_folders", "") or "").split(";") if part.strip()]
+        from .scribe import configured_folders
+
+        return configured_folders(self.config)
 
     def _scribe_loop(self) -> None:
         """노는 시간에 서기 한 덩어리씩(`scribe.Scribe`). 사람 일이 오면 그 부르기는 끊긴다(`ollama.background_chat`).
@@ -2463,7 +2605,7 @@ class JarvisRuntime:
         projects += [{"folder": str(path), "name": path.name, "workdir": "", "sessions": 0, "last_at": 0.0, "chosen": True,
                       "missing": not path.is_dir()} for path in folders if os.path.normcase(str(path)) not in listed]
         try:
-            hooks = scribe_hooks.status(home)
+            hooks = scribe_hooks.status(home, self.config)
         except Exception:  # noqa: BLE001 — 설정 파일이 깨져도 화면은 뜬다
             hooks = {"installed": False, "events": []}
         return {"enabled": bool(getattr(self.config, "scribe_enabled", False)), "projects": projects, "hooks": hooks,
@@ -2736,6 +2878,8 @@ class JarvisRuntime:
         "local_write_document": ("path", "output_path"),
         "local_edit_spreadsheet": ("path", "output_path"),
         "local_edit_document": ("path", "output_path"),
+        # 팩이 만든 그림 · 3D · 영상 · 노래(2026-11-27 · 장부 `output_paths` — `pack_attach.made_files`).
+        **{tool: ("output_paths",) for tool in PACK_MADE_TOOLS},
     }
     _IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp"})
 
@@ -3052,6 +3196,51 @@ class JarvisRuntime:
         finally:
             self.media.resume_after_interaction()
 
+    #: 팩 결과 글을 붙이기 전에 주인 판이 끝나기를 기다리는 최대 초 — 판이 끝나야 그 판의 질문 · 답이 대화에 저장된다.
+    PACK_RESULT_OWNER_WAIT_SEC = 3600.0
+
+    def _attach_pack_result(self, owner_job_id: str, gen_id: str, found: dict[str, Any], intent: str = "") -> None:
+        """뒤에서 돌던 3D 판이 끝났다 — 그 판을 맡긴 대화에 결과 글을 **코드가** 붙인다(11-26 대표 결정 (가) · 제미나이도 이 방식).
+
+        - 언어 모델을 부르지 않는다: 굽는 동안 글 모델이 그래픽 메모리를 내줬을 수 있다(카드 한 장 · 11-26 대표). 글은 영수증에서만(`finish_note`).
+        - 주인 판(대화 한 턴)이 아직 안 끝났으면 끝난 뒤에 붙인다 — 그 턴의 질문 · 답보다 먼저 저장되면 순서가 뒤집힌다.
+        - 붙인 뒤 `conversation_appended` 를 알린다(화면이 그 대화를 보고 있으면 다시 읽는 자리 · 화면 쪽은 아직 안 함 — 설계만).
+        """
+        from .gen3d_tools import finish_note
+
+        JarvisRuntime._attach_pack_note(
+            self, owner_job_id, gen_id, "gen3d", str(found.get("state") or ""),
+            lambda lang: finish_note(gen_id, found, lang=lang, intent=intent),
+        )
+
+    def _attach_pack_note(self, owner_job_id: str, gen_id: str, pack: str, state: str, make_text: Any) -> None:
+        """팩 판(3D · 영상 · 노래)의 결과 글을 주인 판이 끝난 뒤 그 대화에 붙이고 `conversation_appended` 를 알린다(11-27 · 셋이 한 길).
+
+        `make_text(lang)` 는 영수증 · 판 기록만으로 글을 만든다 — 언어 모델을 부르지 않는다(카드 한 장 · 굽기와 안 부딪히게).
+        """
+        from . import ui_i18n
+
+        def _work() -> None:
+            deadline = time.monotonic() + self.PACK_RESULT_OWNER_WAIT_SEC
+            job = self.store.get_job(owner_job_id)
+            while job is not None and str(job.get("status") or "") in {"queued", "running", "waiting_approval"} and time.monotonic() < deadline:
+                time.sleep(1.0)
+                job = self.store.get_job(owner_job_id)
+            if job is None:
+                return
+            session_id = self._session_id(job.get("payload") or {})
+            text = make_text(ui_i18n.lang())
+            message_id = self.memory.add_message(
+                session_id, "assistant", text, kind="pack_result",
+                metadata={"job_id": owner_job_id, "pack": pack, "gen_id": gen_id, "state": state},
+            )
+            self.events.publish("conversation_appended", {
+                "session_id": session_id, "message_id": message_id, "kind": "pack_result", "job_id": owner_job_id, "gen_id": gen_id,
+                "pack": pack,
+            })
+
+        threading.Thread(target=_work, name=f"pack-result-{gen_id}", daemon=True).start()
+
     def _session_id(self, payload: dict[str, Any]) -> str:
         return normalize_session_id(
             str(payload.get("session_id") or self.config.conversation_session_id)
@@ -3092,6 +3281,27 @@ class JarvisRuntime:
             parts.append(header + part)
             used += len(header) + len(part)
         return "".join(parts).strip(), True
+
+    def _keep_attached_pictures(self, job_id: str, payload: dict[str, Any]) -> list[Path]:
+        """사람이 대화에 붙인 그림을 그림 출력 뿌리 안 `_refs/attached_<시각>_<판>/` 에 파일로 쓴다 — 경로를 돌려준다.
+
+        ★ 2026-11-26 맥 실물: 붙인 사진은 모델에게 base64 로만 가고 파일로 남지 않아, 「이 사진을 바탕으로 그려 줘」에서
+          gen_image refs(이 PC 경로만 받는다)로 넘길 수 없었다. 대기 무대의 참고 사진(`GenImageTools._save_refs`)과 같은 자리 ·
+          같은 규칙(그림 출력 뿌리 안 · 덮어쓰지 않음)으로 남긴다. 그 자리는 그림 도구가 이미 읽는 뿌리라 gen_3d image_path 로도 쓴다.
+        - 그림 도구(gen_image 또는 3D 팩)가 이 기기에 없으면 남기지 않는다(쓸 데 없는 사본을 문서 폴더에 쌓지 않게).
+        - 같은 바이트는 한 번만(`_attachments` 와 같은 지문) · 최대 3장(gen_image refs 상한).
+        """
+        try:
+            usable = bool(self.genimage_tools.active_ollama_tools) or bool(self.gen3d_tools.enabled())
+        except Exception:  # noqa: BLE001
+            usable = False
+        if not usable:
+            return []
+        try:
+            root = self.genimage_tools.runner.out_root
+        except Exception:  # noqa: BLE001
+            return []
+        return keep_attached_pictures(root, job_id, payload)
 
     def _attachments(
         self, payload: dict[str, Any], query: str
@@ -3148,10 +3358,12 @@ class JarvisRuntime:
             except Exception as exc:
                 # ★ 2026-09-17: 옛 한글(.hwp)·.doc·.xls 하나가 섞이면 판 전체가 `attachment_read_failed` 로 죽고
                 #   사람은 영문 오류만 봤다. 못 읽은 것은 **못 읽었다고 모델에게 알리고** 나머지로 답하게 한다.
+                shown["text_unavailable"] = True
                 context.append(f"[첨부 파일: {name}] 이 파일은 읽지 못했습니다 — {_unreadable_advice(name, exc)}")
                 continue
             text = document.text.strip()
             if not text:
+                shown["text_unavailable"] = True
                 warning = " ".join(document.warnings) or "본문을 추출하지 못했습니다."
                 context.append(f"[첨부 파일: {name}] {warning}")
                 continue
@@ -3325,7 +3537,8 @@ class JarvisRuntime:
                 "배치나 색상을 관찰한 척하지 않는다. 디자인 감상에는 카메라를 "
                 "언급하거나 이 앱에 화면이 없다고 주장하지 말고 자연스럽게 답한다."
             )
-        message = chat(prompt, **kwargs)
+        with stage_timing.job.phase("model_wall"):
+            message = chat(prompt, **kwargs)
         invalid_tool = rejected(message)
         invalid_answer = ungrounded(message)
         memory_denied = not invalid_tool and not invalid_answer and denies_memory(message)
@@ -3342,7 +3555,8 @@ class JarvisRuntime:
                 "다음 대화에서 기억한다. 저장 기능이 없다거나 세션이 끝나면 사라진다고 말하지 말고, "
                 "기억한다고 짧게 답하라."
             )
-            retry = chat(prompt, **kwargs)
+            with stage_timing.job.phase("model_wall"):
+                retry = chat(prompt, **kwargs)
             # 두 번째도 부정하면 그 말을 내보내느니 사실만 짧게 말한다 — 거짓말보다 짧은 참말이 낫다.
             if denies_memory(retry):
                 retry = {**retry, "content": "네, 알려 주신 내용은 사실 서랍에 저장해 다음 대화에서도 기억합니다."}
@@ -3388,7 +3602,8 @@ class JarvisRuntime:
                     "화면을 직접 보지 않았으면 색상·배치를 본 척하지 말고, "
                     "화면에 대한 사용자의 감상에 짧고 자연스럽게 답하라."
                 )
-        message = chat(prompt, **kwargs)
+        with stage_timing.job.phase("model_wall"):
+            message = chat(prompt, **kwargs)
         if rejected(message):
             # 같은 잘못을 다시 제안해도 실행하거나 에이전트에 넘기지 않는다.
             if streamer is not None:
@@ -3991,6 +4206,21 @@ class JarvisRuntime:
             return ""
         return sentence
 
+    def _pack_skill_for(self, prompt: str) -> str:
+        """켠 스킬팩 가운데 이 말과 맞는 스킬 이름(팩이 들고 온 낱말로만). 없으면 빈 문자열."""
+        packs = getattr(self, "packs", None)
+        library = getattr(self, "skills", None)
+        if packs is None or library is None:
+            return ""
+        candidates = set(getattr(library, "pack_skill_names", ()) or ())
+        if not candidates:
+            return ""
+        try:
+            matched = match_skills(prompt, available=candidates, limit=1, extra_triggers=packs.triggers())
+        except Exception:  # noqa: BLE001 — 지목은 덤이다. 못 하면 예전처럼 메뉴로 찾는다.
+            return ""
+        return str(matched[0][0]) if matched else ""
+
     def _pack_work(self, prompt: str, asked: str = "") -> str:
         """이 말에 켠 스킬팩이 붙고 그 팩이 일의 갈래를 적어 왔으면 그 갈래(`packs.WORK_KINDS`). 아니면 빈 문자열 (2026-10-11).
 
@@ -4427,6 +4657,16 @@ class JarvisRuntime:
             self.events.publish(
                 "agent_route_selected",
                 {"route": "web_research", "reason": "explicit_research_request", "prompt": prompt[:200]},
+            )
+            return "agent", "", None
+        if _IMAGE_REQUEST.search(prompt) and self.genimage_tools.active_ollama_tools:
+            # ★ 2026-11-26 밤: 「그림 한 장 그려 줘」가 길잡이(라우터)에서 「그림을 만들 기능이 없습니다」로 말만 하고 끝났다.
+            #   「그림 하나 만들어주라」는 위 만들기 규칙(`_requires_sandbox`)에 걸려 손 있는 길로 갔지만, 「그려 줘」를 받는 규칙이 없었다.
+            #   만들기 · 조사 규칙 **뒤**에 둔다 — 운영 요청 6,053건에 대 보니 이 그물에 걸린 6건 중 워드클라우드 · QR PNG · 레딧 조사 4건은
+            #   이미 그 규칙들이 받아 가던 판이고, 남는 것은 진짜 그림 부탁 2건뿐이었다(라우터에서 말로 끝나던 길만 바뀐다).
+            self.events.publish(
+                "agent_route_selected",
+                {"route": "gen_image", "reason": "image_generation_requested", "prompt": prompt[:200]},
             )
             return "agent", "", None
         if _asks_to_act_before_telling(prompt):
@@ -5512,7 +5752,59 @@ class JarvisRuntime:
                 self.events.publish("model_wait", {"job_id": job_id, "message": message or ""})
 
             stack.enter_context(wait_note_to(wait_note, english=not re.search(r"[가-힣]", prompt_text)))
-            return self._chat_job_inner(job)
+            from .external_search import search_request
+            private_context = mode == "code" or any(
+                payload.get(k) for k in ("delegated", "delegated_repo", "project_folder")
+            )
+            search_text = prompt_text
+            if payload.get("handoff_direction"):
+                search_text = str(payload.get("display_prompt") or "")
+            elif payload.get("origin") == "mcp" and payload.get("needs"):
+                # 예전 MCP/대기 중인 잡에는 모델용 prompt만 남아 있다. 원문을 추측하지 않는다.
+                task = payload.get("mcp_task_text") or ""
+                search_text = task if task and prompt_text.startswith(task + "\n\n") else ""
+            from . import browser_input
+            stack.enter_context(browser_input.scope(browser_input.restrictions(str(payload.get("display_prompt") or prompt_text))))
+            stack.enter_context(search_request("" if private_context else search_text))
+            from . import code_services
+            stack.enter_context(code_services.job_tools(
+                job_id, str(payload.get("display_prompt") or prompt_text), code=mode == "code",
+                cancelled=lambda: self.agent._cancelled(job_id),
+            ))
+            from .code_consent import delegated_job
+            clock = stage_timing.new_clock("routing")
+            times = {}
+            browser = getattr(self, "browser", None)
+            if browser is not None and not callable(getattr(browser, "begin_browser_job", None)):
+                browser = None
+            if browser is not None and job_id:
+                browser.begin_browser_job(job_id, str(payload.get("mcp_task_text") or search_text))
+            parked = False
+            with stage_timing.job.bind(clock):
+                try:
+                    result = self._chat_job_inner(stack.enter_context(delegated_job(self, job)))
+                except (ApprovalRequired, ContinuationRequired):
+                    parked = True
+                    if browser is not None and job_id:
+                        browser.park_browser_job(job_id)
+                    raise
+                finally:
+                    if browser is not None and job_id and not parked:
+                        try:
+                            browser.finish_browser_job(job_id)
+                        except Exception:
+                            import logging
+                            logging.getLogger(__name__).exception("browser_job_tab_cleanup_failed")
+
+                    try:
+                        if clock is not None:
+                            times = clock.milliseconds()
+                            self.events.publish("job_stage_times", {"job_id": job_id, "_stage_ms": times})
+                    except Exception:
+                        pass
+            if times and isinstance(result, dict) and isinstance(result.get("agent_trace"), dict):
+                result["agent_trace"]["_stage_ms"] = times
+            return result
 
     def _chat_job_inner(self, job: dict[str, Any]) -> dict[str, Any]:
         payload = job["payload"]
@@ -5539,6 +5831,10 @@ class JarvisRuntime:
         if unseen_pictures:
             model_prompt += (f"\n\n[시스템] 사용자가 그림 {unseen_pictures}장을 붙였지만 지금 모델은 그림을 읽지 못해 **보지 못했다.** "
                              "그림을 본 것처럼 말하지 마라. 그림 없이 답할 수 있는 것만 답하라.")
+        # ★ 붙인 그림을 그림 도구에 쓸 수 있게 파일로 남긴다(11-27 · 맥 실물 11-26 — 붙인 사진을 gen_image refs 로 못 넘김).
+        kept_pictures = self._keep_attached_pictures(str(job.get("id") or ""), payload)
+        if kept_pictures:
+            model_prompt += attached_pictures_note(kept_pictures)
         if code_mode:
             # 경로는 API 입구에서 허용 루트·존재·디렉터리 여부까지 검증됐다. 여기서는
             # 모델이 어느 저장소에 대한 요청인지 잃지 않게 사실만 붙인다. 먼저 읽게
@@ -5589,11 +5885,26 @@ class JarvisRuntime:
             prompt,
         )
         # ★ 끝난 판에 덧붙인 말로 시작한 판이면 **앞 판 요청 + 덧붙인 말**이 이 판의 요구다(`_remember_late_steer`).
-        late_steer_base = "" if (handoff or self_reply) else self._late_steer_base(session_id, prompt)
+        retry_requested = False
+        if not (handoff or self_reply):
+            retry_requested = repeats_job(prompt)
+            if not retry_requested and re.fullmatch(r"(?:그렇게\s*)?(?:해|진행해)\s*줘요?", prompt):
+                # A bare assent may refer to an invitation. The invitation only selects
+                # the route; the contract still comes from the paired, unfinished job.
+                retry_requested = bool(self._unfinished_turn_base(session_id, prompt))
+        retry = self._retry_contract(session_id, prompt, payload) if retry_requested else None
+        late_steer_base = "" if (handoff or self_reply or retry_requested) else self._late_steer_base(session_id, prompt)
         # ★ 「이어서 해줘」가 덜 끝난 앞 판을 가리키면 그 판의 요청을 물려받는다(`_unfinished_turn_base`) — 덧붙인 말과 같은 길.
-        unfinished_base = "" if (handoff or late_steer_base or self_reply) else self._unfinished_turn_base(session_id, prompt)
+        unfinished_base = ""
+        if retry:
+            unfinished_base = retry[0]
+
         steer_base = late_steer_base or unfinished_base
         steer_plan = f"{steer_base} {' '.join(prompt.split())}" if steer_base else ""
+        if retry:
+            from . import browser_input
+            steer_plan = f"{unfinished_base}\n{prompt}"
+            browser_input.extend(browser_input.restrictions(steer_plan))
         # ★ 켠 스킬팩의 「시키는 말」(`_pack_ask`). 여기서부터 아래는 전부 붙인 글을 본다 — 갈래 · 요구 · 스킬 붙이기.
         #   사람에게 보이는 말(`display_prompt`)과 「이어서 해줘」인지의 판단은 위에서 **친 그대로**의 말로 끝냈다.
         #   이어받은 인계 판은 건드리지 않는다 — 그 요구는 사람이 본 문장과 고른 방향에서만 온다.
@@ -5618,7 +5929,7 @@ class JarvisRuntime:
                 {"job_id": str(job["id"]), "base": steer_base[:200]},
             )
         asked_text = handoff[0] if handoff else (steer_plan or prompt)
-        handoff_read_only = bool(handoff and handoff[1])
+        handoff_read_only = bool((handoff and handoff[1]) or (retry and retry[1]))
         # Code 탭은 **모델 선택**이지 매 문장을 코드 산출물로 바꾸는 플래그가 아니다.
         # 2026-08-25 라이브에서 "하이하이"가 sandbox 검증을 요구하다 실패한 원인이
         # ``code_mode or`` 였다. 변경 동사가 있는 요청에만 실행 검증을 건다.
@@ -5674,6 +5985,11 @@ class JarvisRuntime:
             route = "answer"
             routed_answer = str(self_reply.get("answer") or "")
             routed_observation = {"route_reason": "self_talk", "self_talk": {k: v for k, v in self_reply.items() if k != "answer"}}
+        elif retry_requested and not retry and not checkpoint_exists:
+            use_agent = False
+            routed_answer = ("Which task should I retry?" if _english.english_dominant(prompt)
+                             else "어떤 작업을 다시 할까요?")
+            routed_observation = {"route_reason": "retry_target_unknown"}
         elif not use_agent and agent_mode == "auto" and self.config.agent_routing_enabled:
             # ★ 이어받기는 **갈래를 정하기 전에** 본다 (전략안 §44). 최근 한도로 멈춘 대화가 기록에
             #   없으면 모델을 한 번도 안 부르고 None — 평소 대화는 그대로다. 고장 나도 대화는 간다.
@@ -5775,22 +6091,63 @@ class JarvisRuntime:
                 if hit():
                     observe_reasons.add(reason)
             # 덜 끝난 판을 이어 가라는 말에 **걸음 없이** 답하면 그것은 이어 간 것이 아니다 — 이유가 안 뽑혀도 보고 오게 한다.
-            if unfinished_base and not observe_reasons:
+            if unfinished_base and not is_retry(prompt) and not observe_reasons:
                 observe_reasons.add("unfinished")
             must_observe = bool(observe_reasons)
         agent_trace: dict[str, Any] | None = None
         created_outputs: list[str] = []
         if use_agent:
+            if not steer_plan and plan_is_continuation(prompt):
+                steer_plan = prompt
             # 「바탕화면에 x.png 로」— 상자가 같은 이름을 내면 거기로 보낸다(`LocalComputerTools.expect_delivery`).
             #   판이 끝나면(또는 예외로 멈추면 다음 판이 덮으므로) 아래에서 잊는다. 이어받은 판은 여기로 다시 와서 다시 적는다.
             asked_delivery = requested_delivery(asked_text) if handoff is None else None
             if asked_delivery is not None:
                 self.local_computer.expect_delivery(str(job["id"]), asked_delivery)
+            pack_skill = str(payload.get("skill") or "")
+            if not pack_skill and (code_mode or coding_requested) and plan_is_continuation(display_prompt):
+                # 같은 대화 바로 앞 판의 실제 선택만 잇는다. 답변 본문의 팩 이름은 근거가 아니다.
+                previous = next((m for m in reversed(self.memory.recent(session_id, limit=4))
+                                 if m.get("role") == "assistant"), {})
+                verification = (previous.get("metadata") or {}).get("agent_verification") or {}
+                pack_skill = str(verification.get("code_pack") or "")
+            if not pack_skill and not (code_mode or coding_requested):
+                # 코워크: 팩 다리가 팩 도구를 목록 뒤로 숨긴다(속도 덩이). 「그림 그려 줘」처럼 팩이 들고 온 낱말과 맞는
+                #   요청이면 그 팩은 숨기지 않게 지목한다 — 고르는 길은 `_pack_ask` 와 같은 match_skills(새 낱말 목록 없음).
+                #   11-30 클로드 깨기: 11월 팩 도구를 쓴 19판(462 중)이 지목 없이 요청 문장만으로 팩 도구를 바로 썼다.
+                pack_skill = self._pack_skill_for(display_prompt)
+            # 비공개 맥락 대조(바깥 검색)는 앞 대화 전부를 본다 — 「다시 해 줘」 판(retry)에서 모델에게 주는 대화만 비운다(12-01 두 가지 합침).
+            memory = self._memory_context(session_id, prompt)
+            history = [] if retry else memory
+            prior_reads = self._prior_session_reads(session_id, str(job["id"]))
+            prior_numbers = self._prior_session_numbers(session_id, str(job["id"]))
+            profile = self.profile.content
+            thinking_card = self.skills.thinking_card()
+            skill_note = self._skill_instruction(
+                model_prompt if handoff is None else asked_text,
+                job_id=str(job["id"]), for_agent=True,
+                asked=str(payload.get("skill") or ""), code_mode=bool(code_mode or coding_requested),
+            )
+            # 검색을 맡은 스레드에 모델이 실제로 받은 자료를 넘긴다. 복구 판과 그림은
+            # 글만으로 대조할 수 없어 바깥 검색을 열지 않는다.
+            from .external_search import extend_private_material, private_material, public_material, request_text
+            if (request_text.get() and not checkpoint_exists and not (attachment_images or unseen_pictures)
+                    and (not payload.get("attachments") or attachment_context)
+                    and not any(item.get("text_unavailable") for item in attachment_metadata)):
+                private_material.set("")
+                # 우리 고정 글은 비공개 대조 자료가 아니라 공개 낱말 사전이다(12-01 · `external_search.public_material`).
+                public_material.set("\n".join(str(x or "") for x in (pack_ask, thinking_card, skill_note)))
+                extend_private_material(
+                    *(item["content"] for item in memory), attachment_context, str(payload.get("reference") or ""),
+                    *(payload.get("needs") or []), prompt if payload.get("handoff_direction") else "",
+                    steer_base, profile,
+                    prior_reads.get("prior_answer", ""), *prior_reads.get("prior_reads", []), *prior_numbers,
+                )
             agent_result = self.agent.run(
                 prompt,
                 job_id=str(job["id"]),
-                history=self._memory_context(session_id, prompt),
-                system_context=self.profile.content,
+                history=history,
+                system_context=profile,
                 origin=str(payload.get("origin") or "voice"),
                 asked_for_self_check=asked_for_self_check,
                 must_observe=must_observe,
@@ -5805,14 +6162,9 @@ class JarvisRuntime:
                 #   `_requires_named_source` 가 먼저 걸려 여기로 빠지는데, 붙이는
                 #   자리는 라우터의 모델 호출 쪽에만 있었기 때문이다.
                 #   사이트 이름 한 조각으로 갈렸던 것이다.
-                thinking_card=self.skills.thinking_card(),
-                skill_note=self._skill_instruction(
-                    model_prompt if handoff is None else asked_text,
-                    job_id=str(job["id"]), for_agent=True,
-                    # 부르는 쪽(클로드·MCP·화면)이 지목한 스킬. 없으면 빈 문자열.
-                    asked=str((job.get("payload") or {}).get("skill") or ""),
-                    code_mode=bool(code_mode or coding_requested),
-                ),
+                thinking_card=thinking_card,
+                selected_pack_skill=pack_skill,
+                skill_note=skill_note,
                 model_role="code" if code_mode or coding_requested else "chat",
                 reasoning=str(payload.get("reasoning") or ""),
                 plan_push=payload.get("plan_push") if isinstance(payload.get("plan_push"), bool) else None,
@@ -5826,12 +6178,15 @@ class JarvisRuntime:
                 declared_work=pack_work,
                 # 바깥 AI 가 정한 「돌려받을 항목」 — 본문 읽기의 찾을 칸이 된다(`agent._with_find_terms` · 2026-10-24).
                 find_terms=tuple(str(item) for item in (payload.get("needs") or []) if isinstance(item, str)),
+                # 이어받기 서기 기록 — 모델에게만, 「지시 아님」으로(ChatRequest.reference 주석). 위의 판정 · 계획은 안 본다.
+                reference=str(payload.get("reference") or "")[:12_000],
                 # 바깥 AI 가 켠 「끝까지」(`sonjari_task` 의 finish_all · 2026-11-15) — 걸음 예산을 바깥 상한(48)까지. 참일 때만.
                 finish_all=payload.get("finish_all") is True,
-                **self._prior_session_reads(session_id, str(job["id"])),
+                **prior_reads,
                 # 같은 대화 앞 판들에서 도구가 준 숫자 — 「지금까지 조사한 것 정리」가 막히지 않게(2026-10-24 · `_prior_session_numbers`).
-                prior_numbers=self._prior_session_numbers(session_id, str(job["id"])),
+                prior_numbers=prior_numbers,
             )
+            stage_timing.job.switch("answer_delivery")
             self.local_computer.forget_delivery(str(job["id"]))
             # 망가진 표 구분줄(`:---0`)은 화면이 표를 글로 뭉갠다 — 보이기 전에 고쳐 쓴다(2026-09-30 촬영 판).
             answer = repair_table_rules(agent_result.answer)
@@ -6013,6 +6368,7 @@ class JarvisRuntime:
                 #   화면은 이 번호로 상자를 그 질문 바로 뒤에 붙인다(`ui/src/trajectory.ts` buildTimeline).
                 "job_id": str(job["id"]),
                 "attachments": attachment_metadata,
+                **({"retry_request": retry[0], "retry_read_only": retry[1]} if retry else {}),
                 **({"model_prompt": context_prompt[:12_000]} if context_prompt else {}),
                 **({"steer_notes": steer_notes} if steer_notes else {}),
                 # 누가 맡겼나(MCP 호스트 이름). 대화 목록·말풍선이 그 출처의 이음선을 두른다.
@@ -6082,6 +6438,8 @@ class JarvisRuntime:
                 else "answered"
             ),
         }
+        if (result.get("delegated") or {}).get("ok") is False:
+            result["completion_state"] = "partial"
         # 그림자 기록(2026-10-09) — 판이 끝난 **뒤** 모델로 일곱 칸을 한 번 더 읽고 기록만 붙인다.
         # 판 도중에는 모델을 따로 부르지 않는다(서버 대화 캐시가 깨져 판이 느려진다).
         intent_shadow.attach(
@@ -6307,7 +6665,8 @@ class JarvisRuntime:
         self.state.reset("stale_state_reconciled")
         return self.state.snapshot().state
 
-    def prepare_delegated_code(self, folder: str, check: str) -> dict[str, Any]:
+    def prepare_delegated_code(self, folder: str, check: str, *, key: str = "",
+                               expected_workspace: Path | None = None) -> dict[str, Any]:
         """바깥 AI 가 맡긴 코드 일의 작업 자리를 만든다 — 그 저장소의 새 가지. 못 만들면 그 이유로 예외를 낸다.
 
         세 문을 차례로 지난다:
@@ -6315,14 +6674,10 @@ class JarvisRuntime:
           2. 확인 명령은 손자리가 돌릴 수 있는 것이어야 한다 — 모델이 직접 부를 때와 같은 문. 가지를 만들기 **전에** 본다.
           3. 가지는 우리 산출물 폴더 밑에 만든다. 원래 폴더는 건드리지 않는다.
         """
-        if not folder:
-            raise ValueError("check 는 repo 와 같이 줘야 합니다 — 어느 저장소에서 돌릴 명령인지 알 수 없습니다.")
-        root = self.local_computer.resolve_allowed_path(folder, must_exist=True)
-        if not root.is_dir():
-            raise NotADirectoryError(f"repo 는 폴더여야 합니다: {root}")
-        if check:
-            self.local_computer.check_project_command(check, root=root)
-        made = delegated_branch.prepare(str(root), home=Path(self.config.output_dir) / "workspace" / "delegated")
+        from .code_consent import validate
+        root, _ = validate(self.local_computer, folder, check)
+        made = delegated_branch.prepare(str(root), home=Path(self.config.output_dir).resolve() / "workspace" / "delegated",
+                                        key=key, expected_workspace=expected_workspace)
         if not made.get("ok"):
             raise ValueError(f"{made.get('error')}: {made.get('detail') or ''}".strip(": "))
         self.local_computer.admit_code_workspace(str(made["workspace"]))
@@ -6334,18 +6689,29 @@ class JarvisRuntime:
 
     def _finish_delegated(self, delegated: dict[str, Any], title: str, agent_trace: dict[str, Any] | None) -> dict[str, Any]:
         """맡긴 코드 일이 끝나면 가지에 커밋하고 바뀐 것을 요약한다. 합치지 않는다 — 합치는 것은 맡긴 쪽이 본 뒤에 정한다."""
+        from .code_consent import active
+        grant = active.get()
+        if grant and (not grant.valid(grant.job, str(delegated.get("workspace") or ""))
+                      or not delegated_branch.registered_tree(Path(grant.scope["repo"]), Path(delegated["worktree"]),
+                                                              grant.scope["branch"])):
+            return {"ok": False, "error": "delegated_scope_changed"}
         done = delegated_branch.finish(
             str(delegated.get("worktree") or ""), str(delegated.get("base") or ""),
             message=f"손자리 작업: {' '.join(str(title or '').split())[:120]}",
         )
         check = ((agent_trace or {}).get("verification") or {}).get("declared_check")
-        return {
+        context = {
             "repo": str(delegated.get("repo") or ""), "branch": str(delegated.get("branch") or ""),
             "worktree": str(delegated.get("worktree") or ""), "base": str(delegated.get("base") or ""),
+            "check": check if isinstance(check, dict) else None,
+        }
+        if not done.get("ok"):
+            return {**context, **done}
+        return {
+            **context, "ok": True,
             "head": str(done.get("head") or ""), "changed": done.get("changed") or [],
             "changed_count": int(done.get("changed_count") or 0), "stat": str(done.get("stat") or ""),
             "wording_only": list(done.get("wording_only") or []),
-            "check": check if isinstance(check, dict) else None,
             "take_home": delegated_branch.take_home(
                 str(delegated.get("repo") or ""), str(delegated.get("branch") or ""),
                 str(delegated.get("base") or ""), str(delegated.get("worktree") or ""),

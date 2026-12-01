@@ -18,6 +18,9 @@
 이건 설정이 아니라 규칙이다. 모드를 넓혀도 이 목록은 안 넓어진다 —
 넓히려면 이 파일을 고쳐야 하고, 고치면 시험이 잡는다.
 
+**브라우저 「읽기만」도 모드가 정한다(2026-11-28).** 계획만 켜지고 나머지 모드는 꺼진다 — 꺼도 되돌릴 수 없는 누르기
+(결제 · 삭제 · 발행 · 제출)는 `browser.py` 의 낱말 판정이 승인 길(`browser_click_confirmed`)로 보낸다. 읽기만은 그 위의 첫 문일 뿐이다.
+
 **예외 하나 — 「권한 무시」(2026-09-23 사장님 결정).** 클로드 코드의 bypass 와 같은 자리라
 지우기·폴더 권한·PC 설정까지 묻지 않는다. 그래도 `NEVER_BYPASS`(결제·메일 보내기·발행)는
 남는다 — 돈이 빠지거나 남에게 나간 것은 되돌릴 수 없기 때문이다.
@@ -35,6 +38,8 @@ ALWAYS_ASK: frozenset[str] = frozenset({
     # 밖으로 나간다 — 되돌릴 수 없다
     "google_gmail_send",
     "naver_blog_publish",
+    # 레시피의 마지막 발행 단추(2026-11-26 대표 · 설계_레시피_발행승인) — 완성 화면 사진을 보고 사람이 누른다.
+    "site_publish",
     # 남의 것을 지운다
     "google_calendar_delete",
     "schedule_cancel",
@@ -60,6 +65,8 @@ ALWAYS_ASK: frozenset[str] = frozenset({
 NEVER_BYPASS: frozenset[str] = frozenset({
     "google_gmail_send",
     "naver_blog_publish",
+    # 레시피 발행(2026-11-26) — 남에게 나가고 되돌릴 수 없다. 권한 무시여도 묻는다.
+    "site_publish",
     "payment_confirm",
     # ★ 2026-11-16 대표 결정(설계_팩켜기UX §5): 권한 무시여도 팩 켜기는 묻는다 — 10GB 받기 · 새 실행 권한을 동의 없이 열지 않는다.
     "sonjari_pack_request",
@@ -82,6 +89,7 @@ MODES: dict[str, dict[str, Any]] = {
             "shell_autorun_enabled": True,
             "local_write_enabled": True,
             "approval_bypass_enabled": False,
+            "browser_read_only": False,
         },
     },
     "ask": {
@@ -92,6 +100,7 @@ MODES: dict[str, dict[str, Any]] = {
             "shell_autorun_enabled": False,
             "local_write_enabled": True,
             "approval_bypass_enabled": False,
+            "browser_read_only": False,
         },
     },
     "reversible": {
@@ -103,6 +112,7 @@ MODES: dict[str, dict[str, Any]] = {
             "shell_autorun_enabled": False,
             "local_write_enabled": True,
             "approval_bypass_enabled": False,
+            "browser_read_only": False,
         },
     },
     "read_only": {
@@ -113,6 +123,7 @@ MODES: dict[str, dict[str, Any]] = {
             "shell_autorun_enabled": False,
             "local_write_enabled": False,
             "approval_bypass_enabled": False,
+            "browser_read_only": True,
         },
     },
     "bypass": {
@@ -123,6 +134,7 @@ MODES: dict[str, dict[str, Any]] = {
             "shell_autorun_enabled": True,
             "local_write_enabled": True,
             "approval_bypass_enabled": True,
+            "browser_read_only": False,
         },
     },
 }
@@ -191,6 +203,7 @@ WRITE_TOOL_NAMES: frozenset[str] = frozenset({
     "schedule_cancel",
     "schedule_create",
     "site_promote_draft",
+    "site_publish",
     "ui_click_target",
     "undo_action",
     "watch_cancel",
@@ -204,6 +217,11 @@ WRITE_TOOL_NAMES: frozenset[str] = frozenset({
 })
 
 DEFAULT_MODE = "ask"
+
+
+def requires_write_permission(name: str) -> bool:
+    # 디버깅은 진단이지만, 실행한 프로젝트 코드가 파일을 바꿀 수 있다.
+    return name in WRITE_TOOL_NAMES or name == "local_debug"
 
 
 def apply_mode(config: Any, mode: str) -> dict[str, Any]:
@@ -251,6 +269,8 @@ def mode_of(config: Any) -> str:
         "shell_autorun_enabled": bool(getattr(config, "shell_autorun_enabled", False)),
         "local_write_enabled": bool(getattr(config, "local_write_enabled", True)),
         "approval_bypass_enabled": bool(getattr(config, "approval_bypass_enabled", False)),
+        # ★ 2026-11-28: 브라우저 읽기만도 모드가 정한다. 빠져 있어서 새 손님은 어느 모드에서도 브라우저가 누르기 · 입력을 못 했다.
+        "browser_read_only": bool(getattr(config, "browser_read_only", False)),
     }
     for name, meta in MODES.items():
         if all(current[key] == value for key, value in meta["settings"].items()):

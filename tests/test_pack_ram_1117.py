@@ -146,6 +146,62 @@ def test_gen3d_windows_keeps_the_model_when_ram_is_plenty(tmp_path: Path) -> Non
     assert pack_ram.take_reprime() is False
 
 
+def test_gen3d_windows_single_card_unloads_even_when_ram_is_plenty(tmp_path: Path) -> None:
+    """11-23: 손님 PC 는 대개 카드 한 장 — 글 모델과 3D 가 같은 그래픽 메모리를 나눈다(영상 팩과 같은 규칙)."""
+    image = tmp_path / "ship.png"
+    image.write_bytes(b"png")
+    text = _Text3D([{"name": "swift-27b", "mib": 14000}])
+    runner = _platform_runner(tmp_path, "win32", text_models=text)
+    runner._memory_probe = lambda: dict(PLENTY)
+    runner._card_count = lambda: 1
+    found = _wait3d(runner, runner.submit(image))
+    assert found["state"] == "done" and text.unloaded_calls == [["swift-27b"]]
+    notes = found["receipt"]["not_done"]
+    assert any("카드가 하나라" in x and "swift-27b" in x for x in notes)
+    assert not any("램이 모자라" in x for x in notes)
+    assert found["receipt"]["measured"]["ram"]["single_card"] is True
+
+
+def test_gen3d_windows_single_card_unloads_even_with_the_ram_rule_off(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("JARVIS_PACK_RAM_UNLOAD", "0")
+    image = tmp_path / "ship.png"
+    image.write_bytes(b"png")
+    text = _Text3D([{"name": "swift-27b", "mib": 14000}])
+    runner = _platform_runner(tmp_path, "win32", text_models=text)
+    runner._memory_probe = lambda: dict(PLENTY)
+    runner._card_count = lambda: 1
+    found = _wait3d(runner, runner.submit(image))
+    assert text.unloaded_calls == [["swift-27b"]]
+
+
+@pytest.mark.parametrize("cards", [0, 2, 3])
+def test_gen3d_windows_two_cards_or_unknown_keep_the_model(tmp_path: Path, cards: int) -> None:
+    image = tmp_path / "ship.png"
+    image.write_bytes(b"png")
+    text = _Text3D([{"name": "swift-27b", "mib": 14000}])
+    runner = _platform_runner(tmp_path, "win32", text_models=text)
+    runner._memory_probe = lambda: dict(PLENTY)
+    runner._card_count = lambda: cards
+    found = _wait3d(runner, runner.submit(image))
+    assert found["state"] == "done" and text.unloaded_calls == []
+    assert not any("카드가 하나라" in x for x in found["receipt"]["not_done"])
+
+
+def test_gen3d_windows_card_count_failure_keeps_the_model(tmp_path: Path) -> None:
+    image = tmp_path / "ship.png"
+    image.write_bytes(b"png")
+    text = _Text3D([{"name": "swift-27b", "mib": 14000}])
+    runner = _platform_runner(tmp_path, "win32", text_models=text)
+    runner._memory_probe = lambda: dict(PLENTY)
+
+    def boom() -> int:
+        raise RuntimeError("nvidia-smi 없음")
+
+    runner._card_count = boom
+    found = _wait3d(runner, runner.submit(image))
+    assert found["state"] == "done" and text.unloaded_calls == []
+
+
 def test_gen3d_mac_still_always_unloads_and_ignores_the_ram_rule(tmp_path: Path) -> None:
     image = tmp_path / "ship.png"
     image.write_bytes(b"png")

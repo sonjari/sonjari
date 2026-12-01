@@ -153,10 +153,13 @@ def test_workspace_is_allowed_even_when_an_old_env_allowlist_overrides_defaults(
     assert str(local.workspace_root) in local.status()["allowed_roots"]
 
 
-def test_code_workspace_relative_edits_stay_in_selected_project_without_approval(
-    tmp_path: Path,
+@pytest.mark.parametrize("mode", ["ask", "workspace", "reversible"])
+def test_code_workspace_relative_edits_stay_in_selected_project_according_to_mode(
+    tmp_path: Path, mode: str,
 ) -> None:
+    from test_local_project_command import _use_mode
     local, gateway = _stack(tmp_path)
+    _use_mode(local, gateway, mode)
     project = local.allowed_roots[0] / "selected-project"
     project.mkdir()
     target = project / "src" / "app.py"
@@ -164,16 +167,18 @@ def test_code_workspace_relative_edits_stay_in_selected_project_without_approval
     target.write_text("VALUE = 1\n", encoding="utf-8")
     local.authorize_code_workspace("code-job", str(project))
 
-    changed = gateway.execute(
-        "local_apply_edit",
-        {"path": "src/app.py", "old": "VALUE = 1", "new": "VALUE = 2"},
-        job_id="code-job",
-    )
+    args = {"path": "src/app.py", "old": "VALUE = 1", "new": "VALUE = 2"}
+    if mode == "ask":
+        with pytest.raises(ApprovalRequired) as pending:
+            gateway.execute("local_apply_edit", args, job_id="code-job")
+        assert target.read_text(encoding="utf-8") == "VALUE = 1\n"
+        gateway.store.decide_approval(pending.value.nonce, True)
+    changed = gateway.execute("local_apply_edit", args, job_id="code-job")
 
     assert changed.ok is True
-    assert changed.risk_level == "L1"
+    assert changed.risk_level == ("L2" if mode == "ask" else "L1")
     assert target.read_text(encoding="utf-8") == "VALUE = 2\n"
-    assert not gateway.store.list_approvals(status="pending")
+    assert len(gateway.store.list_approvals()) == (1 if mode == "ask" else 0)
 
 
 def test_code_workspace_relative_index_path_can_be_read_without_approval(

@@ -121,14 +121,26 @@ flowchart TB
 | | |
 |---|---|
 | 하는 일 | 클로드가 콘티를 짜면, 손자리가 내 그래픽카드로 컷 시안을 굽고 영상 대신 영수증을 돌려줍니다. 걸린 시간 · 검사(움직임 · 멈춤 · 너무 어두움 · 튐 · 소리) · 장면 사진 판 · 고르기 판이 들어 있습니다. 고른 컷만 본판으로 다시 굽습니다. 글자 · 로고 · 앱 화면은 굽지 않고 코드로 합성합니다 |
-| 더해지는 도구 | `gen_video_check`, `gen_video_prep`, `gen_video_batch`, `gen_video_status`, `gen_video_finish` |
+| 더해지는 도구 | `gen_video_check`, `gen_video_prep`, `gen_video_batch`, `gen_video_status`, `gen_video_finish`, `mv_cut_plan`, `mv_cast`, `mv_frames`, `mv_frames_status`, `mv_assemble`, `mv_check` |
 | 쓰는 곳 | `내 문서/Sonjari/genvideo` 아래 묶음마다 새 폴더(덮어쓰지 않음), 켤 때 받는 실행기와 모델(약 0.98GB + 18.3GB) |
 | 실행 | `sd-cli` 를 컷마다 한 번, 한 번에 하나, 창 없이 돌립니다. 검사에는 `ffmpeg` 를 씁니다. 그래픽카드가 하나뿐인 PC 는 굽기 전에 글 모델을 잠시 내립니다 |
 | 인터넷 | 만들 때는 쓰지 않습니다. 켤 때 한 번 실행기와 모델을 받는데, 크기와 라이선스를 먼저 보여 드리고 받은 뒤 해시를 확인합니다 |
 | 바탕 | [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)(MIT), 시안은 FastWan2.2-TI2V-5B, 본판은 Wan2.2-TI2V-5B(Apache-2.0). 소리까지 내는 LTX-2.x 는 선택이고, 그 라이선스에 직접 동의하고 직접 받아 두신 경우에만 씁니다 |
 | 잰 숫자 | RTX 3060 12GB · 832×480 · 3초 컷: 시안 31~57초(4번), 본판 약 370초(1번). 윈도우만 됩니다 |
 
-이 두 팩의 라이선스(0.4.49 부터): 개인 · 비상업 용도, 그리고 100명 미만이면서 연 매출 100만 달러 미만인 회사는 무료입니다.
+### 노래 팩
+
+| | |
+|---|---|
+| 하는 일 | 클로드가 가사와 스타일 글을 쓰면, 손자리가 내 그래픽카드로 노래 후보를 여러 곡 굽고 곡마다 길이와 소리 흐름 숫자를 돌려줍니다. 고르는 것은 사람이 듣고 합니다. 고른 곡은 이상한 구간만 다시 그릴 수 있습니다. 영상 팩의 뮤비 도구(`mv_*`)와 이어 씁니다 |
+| 더해지는 도구 | `gen_song_check`, `gen_song_plan`, `gen_song_batch`, `gen_song_status`, `gen_song_repaint` |
+| 쓰는 곳 | `내 문서/Sonjari/gensong` 아래 판마다 새 폴더(덮어쓰지 않음), 켤 때 받는 실행기와 모델(약 0.01GB + 3.7GB) |
+| 실행 | `ace-synth` 를 곡마다 한 번, 한 번에 하나, 창 없이 돌립니다. 영상 · 그림 굽기와 한 줄로 기다립니다 |
+| 인터넷 | 만들 때는 쓰지 않습니다. 켤 때 한 번 실행기와 모델을 받는데, 크기와 라이선스를 먼저 보여 드리고 받은 뒤 해시를 확인합니다 |
+| 바탕 | [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp)(MIT), [ACE-Step 1.5 GGUF](https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF) turbo(MIT). 남의 목소리를 따라 하는 기능(음색 참조)은 쓰지 않습니다 |
+| 잰 숫자 | RTX 3060 12GB: 160초 곡 한 곡 16~20초. 같은 씨앗과 설정이면 같은 곡이 다시 나옵니다. 윈도우만 됩니다 |
+
+3D · 영상 · 노래 팩의 라이선스(0.4.49 부터 · 노래 팩은 처음부터): 개인 · 비상업 용도, 그리고 100명 미만이면서 연 매출 100만 달러 미만인 회사는 무료입니다.
 [PolyForm Noncommercial](https://polyformproject.org/licenses/noncommercial/1.0.0) 과 [PolyForm Small Business](https://polyformproject.org/licenses/small-business/1.0.0) 1.0.0 중 맞는 쪽을 고르시면 됩니다.
 
 분야 팩을 켠 상태에서 클로드 코드나 코덱스를 연결하면, 그 팩의 사용법도 손자리 사용법 옆에 같이 설치되고 팩의 도구가 MCP 로

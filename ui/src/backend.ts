@@ -1,9 +1,10 @@
 import { lang, t, type Lang } from "./i18n";
+import type { Provider, Turn } from "./workspace/moverApi";
 import { invoke } from "@tauri-apps/api/core";
 import type { Observation, StepRow } from "./workspace/observation";
 import type { HealthOllama } from "./workspace/readiness";
 import type { ModelLoading } from "./workspace/ModelLoadLine";
-import type { BackendBootstrap, BrowserFrame, BrowserStatus, LiveFrame, LiveInputEvent, LiveSelect, LiveState, Capabilities, ChatAttachment, ChatOrigin, CoworkTakeoverPrepared, JobOutput, UndoOffer, ConversationHistory, ConversationSummary, DiscoverPersonResult, ExternalActionPreview, GoogleStatus, GithubStatus, GithubLoginPoll, StrataStatus, StrataSwitchResult, McpFreshness, JarvisEvent, JarvisPublicConfig, JobDetail, JobSummary, PeopleStatus, PermissionModes, ScheduleList, ScheduleRow, SelfCheckStatus, SelfHealResult, UpdateStatus, UsageShowStatus, WhatsNewStatus, LearnedFacts, WorkspaceMode, HandoffDirection, SettingsView, SettingsPatchResult, SettingValue, SkillDomainsView, ScribeStatus, BackupSummary, PackInfo, PackModelsStatus, PacksView, McpServerRow, UnitySetupView, UnityDraft, UnityEditorView, UnityRecipeCard, UnityRoom, UnitySchedule, UnityStageFrame, DiscordStatus, DiscordStepResult, DiscordRequestsView, ModelAliasesView, DiscordAliasItem, SavingsReceipt, WeeklyReceipt, ReceiptImageSaved } from "./types";
+import type { BackendBootstrap, BrowserFrame, BrowserStatus, LiveFrame, LiveInputEvent, LiveSelect, LiveState, Capabilities, ChatAttachment, ChatOrigin, CoworkTakeoverPrepared, JobOutput, UndoOffer, ConversationHistory, ConversationSummary, DiscoverPersonResult, ExternalActionPreview, GoogleStatus, GithubStatus, GithubLoginPoll, StrataStatus, StrataSwitchResult, McpFreshness, JarvisEvent, JarvisPublicConfig, JobDetail, JobSummary, PeopleStatus, PermissionModes, ScheduleList, ScheduleRow, SelfCheckStatus, SelfHealResult, UpdateStatus, UsageShowStatus, WhatsNewStatus, ExternalSearchStatus, LearnedFacts, WorkspaceMode, HandoffDirection, SettingsView, SettingsPatchResult, SettingValue, SkillDomainsView, ScribeStatus, BackupSummary, PackInfo, PackModelsStatus, PacksView, McpServerRow, UnitySetupView, UnityDraft, UnityEditorView, UnityRecipeCard, UnityRoom, UnitySchedule, UnityStageFrame, DiscordStatus, DiscordStepResult, DiscordRequestsView, ModelAliasesView, DiscordAliasItem, SavingsReceipt, WeeklyReceipt, ReceiptImageSaved } from "./types";
 
 declare global {
   interface Window {
@@ -256,6 +257,24 @@ export class JarvisClient {
     this.socket?.close();
   }
 
+  pendingHumanTurns(): Promise<{ ids: string[] }> {
+    return this.request("/v1/human-turns", { method: "GET", cache: "no-store" });
+  }
+
+  getHumanTurn(id: string): Promise<Turn> {
+    return this.request(`/v1/human-turns/${encodeURIComponent(id)}`, { method: "GET", cache: "no-store" });
+  }
+
+  startMover(provider: Provider): Promise<Turn> {
+    return this.request("/v1/ai-moves", { method: "POST", body: JSON.stringify({ provider }) });
+  }
+
+  updateHumanTurn(card: Turn, action: "requested" | "cancel"): Promise<Turn> {
+    return this.request(`/v1/human-turns/${encodeURIComponent(card.id)}/actions`, {
+      method: "POST", body: JSON.stringify({ revision: card.revision, action }),
+    });
+  }
+
   async getState(): Promise<{ state: string }> {
     return this.request("/v1/state", { method: "GET" });
   }
@@ -371,6 +390,8 @@ export class JarvisClient {
     reasoning: "" | "auto" | "fast" | "normal" | "deep" = "",
     // 출처 도장의 「찾아보고 다시 답하기」(2026-09-30) — 갈래 추측 없이 에이전트로, 본 걸음이 있어야 답한다.
     observe = false,
+    // 이어받기 서기 기록(2026-11-30 W2) — 요청 글이 아니라 따로 칸으로. 서버가 모델에게만 「지시 아님」으로 건넨다.
+    reference = "",
   ): Promise<{ id: string; status: string }> {
     holdForeground();
     return this.request<{ id: string; status: string }>("/v1/chat", {
@@ -388,6 +409,7 @@ export class JarvisClient {
         ...(handoffDirection ? { handoff_direction: handoffDirection } : {}),
         ...(reasoning ? { reasoning } : {}),
         ...(observe ? { observe: true } : {}),
+        ...(reference ? { reference } : {}),
       }),
     });
   }
@@ -658,9 +680,28 @@ export class JarvisClient {
     return this.packModelsCall(packId, "/leftovers/remove", "POST");
   }
 
+  /** 그림 모델(기본 기능 · 11-25)의 받은 상태 — 팩 받기와 같은 모양. 「그림 만들기」를 눌렀는데 없으면 받기 카드가 이것을 그린다. */
+  genImageModels(): Promise<PackModelsStatus> {
+    return this.modelsCall("/v1/genimage/models", "GET");
+  }
+
+  /** 그림 모델 받기를 시작한다 — 사람이 카드에서 누른 것이 동의다. 디스크가 모자라면 507({@link PackModelsError}). */
+  fetchGenImageModels(): Promise<PackModelsStatus> {
+    return this.modelsCall("/v1/genimage/models/fetch", "POST");
+  }
+
+  /** 그림 모델 받기를 멈춘다. 받은 부분은 남는다(다음에 이어 받는다). */
+  cancelGenImageModels(): Promise<PackModelsStatus> {
+    return this.modelsCall("/v1/genimage/models/cancel", "POST");
+  }
+
   /** 상태 번호를 잃지 않는다 — 409 · 507 은 사람에게 다른 말을 해야 해서 `request` 의 글자만 남기는 길을 못 쓴다. */
-  private async packModelsCall(packId: string, tail: string, method: "GET" | "POST"): Promise<PackModelsStatus> {
-    const response = await fetch(`${this.bootstrap.baseUrl}/v1/packs/${encodeURIComponent(packId)}/models${tail}`, {
+  private packModelsCall(packId: string, tail: string, method: "GET" | "POST"): Promise<PackModelsStatus> {
+    return this.modelsCall(`/v1/packs/${encodeURIComponent(packId)}/models${tail}`, method);
+  }
+
+  private async modelsCall(path: string, method: "GET" | "POST"): Promise<PackModelsStatus> {
+    const response = await fetch(`${this.bootstrap.baseUrl}${path}`, {
       method,
       headers: { "Content-Type": "application/json", "X-JARVIS-TOKEN": this.bootstrap.controlToken },
       ...(method === "POST" ? { body: "{}" } : {}),
@@ -744,6 +785,47 @@ export class JarvisClient {
     );
     if (!response.ok) throw new Error(`gen3d_file_${response.status}`);
     return response.blob();
+  }
+
+  /** 그림 판의 파일 하나(중간 그림 · 완성 그림) — 판 번호와 이름만 보낸다(경로 없음 · 11-26 그림 무대). */
+  async genImageFile(genId: string, name: string): Promise<Blob> {
+    const response = await fetch(
+      `${this.bootstrap.baseUrl}/v1/genimage/${encodeURIComponent(genId)}/file/${encodeURIComponent(name)}`,
+      { headers: { "X-JARVIS-TOKEN": this.bootstrap.controlToken }, cache: "no-store" },
+    );
+    if (!response.ok) throw new Error(`genimage_file_${response.status}`);
+    return response.blob();
+  }
+
+  /** 그림 무대 단추 — 실패하면 `genimage_<상태>:<본체 까닭>` 을 던진다(화면이 상태로 골라 한국어 · 영어 글을 붙인다). */
+  private async genImageCall<T>(path: string, body: unknown): Promise<T> {
+    const response = await fetch(`${this.bootstrap.baseUrl}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-JARVIS-TOKEN": this.bootstrap.controlToken },
+      body: JSON.stringify(body ?? {}),
+    });
+    if (!response.ok) {
+      let detail = "";
+      try { detail = String((await response.json())?.detail ?? ""); } catch { /* 본문 없음 */ }
+      throw new Error(`genimage_${response.status}:${detail}`);
+    }
+    return response.json() as Promise<T>;
+  }
+
+  genImageDraw(body: { prompt: string; shape: string; job_id: string; refs: { name: string; data_base64: string }[] }): Promise<{ ok: boolean }> {
+    return this.genImageCall("/v1/genimage/draw", body);
+  }
+
+  genImageDownload(genId: string): Promise<{ ok: boolean; name: string; folder: string }> {
+    return this.genImageCall(`/v1/genimage/${encodeURIComponent(genId)}/download`, {});
+  }
+
+  genImageReveal(genId: string): Promise<{ ok: boolean }> {
+    return this.genImageCall(`/v1/genimage/${encodeURIComponent(genId)}/reveal`, {});
+  }
+
+  genImageRedo(genId: string, jobId: string): Promise<{ ok: boolean }> {
+    return this.genImageCall(`/v1/genimage/${encodeURIComponent(genId)}/redo`, { job_id: jobId });
   }
 
   unityTakeOver(project = ""): Promise<{ ok: boolean; title?: string; error?: string }> {
@@ -862,6 +944,16 @@ eceipts` 에 저장한다 — 경로는 백엔드가 정한다. */
    * 답이 기댄 페이지의 사진 한 장(2026-10-18). 그 판 result.showcase 의 index 번째 — 경로는 안 보낸다(백엔드가 기록에서 찾는다).
    * 화면 CSP 가 `img-src 'self' data: blob:` 라 `<img src>` 로 못 걸고, 토큰도 붙여야 해서 받아서 blob 으로 건다.
    */
+  /**
+   * 승인 카드의 완성 화면 사진(2026-11-26 · 레시피 발행). 경로는 안 보낸다 — 백엔드가 그 승인의 증거 기록에서 찾는다.
+   */
+  async fetchApprovalShot(nonce: string): Promise<Blob | null> {
+    const headers = new Headers();
+    if (this.bootstrap.controlToken) headers.set("X-JARVIS-TOKEN", this.bootstrap.controlToken);
+    const response = await fetch(`${this.bootstrap.baseUrl}/v1/approvals/${encodeURIComponent(nonce)}/shot`, { headers });
+    return response.ok ? response.blob() : null;
+  }
+
   async fetchShowcaseShot(jobId: string, index: number): Promise<Blob | null> {
     const headers = new Headers();
     if (this.bootstrap.controlToken) headers.set("X-JARVIS-TOKEN", this.bootstrap.controlToken);
@@ -983,6 +1075,21 @@ eceipts` 에 저장한다 — 경로는 백엔드가 정한다. */
   /** 판이 바뀐 뒤 처음이면 `show: true` 와 그 판의 글(2026-10-20). 막 깐 사람 · 이미 본 판이면 `show: false`. */
   getWhatsNew(language: Lang): Promise<WhatsNewStatus> {
     return this.request(`/v1/whats-new?lang=${language === "en" ? "en" : "ko"}`, { method: "GET" }, true);
+  }
+
+  /** 확장 미리보기(12-01 · 정적 검사뿐 · 확장 실행 0회). */
+  getExtensionPreviews(): Promise<import("./workspace/ExtensionsSection").ExtensionPreviews> {
+    return this.request("/v1/extensions/previews", { method: "GET" }, true);
+  }
+
+  /** 바깥 검색(검색만 업체에 맡김 · 결과 페이지는 이 PC 크롬) 상태 — 백엔드 `external_search.status` (12-01). */
+  getExternalSearch(): Promise<ExternalSearchStatus> {
+    return this.request("/v1/settings/external-search", { method: "GET" }, true);
+  }
+
+  /** 켜기는 고지에 동의한 판 번호(`version`)와 같이 보내야 받는다. 끄기는 `{ enabled: false }`. 열쇠는 이 길로만 · 화면에 다시 안 보인다. */
+  configureExternalSearch(body: { enabled: false } | { enabled: true; consent: true; version: number; provider: string; key?: string }): Promise<ExternalSearchStatus> {
+    return this.request("/v1/settings/external-search", { method: "PUT", body: JSON.stringify(body) }, true);
   }
 
   markWhatsNewSeen(version: string): Promise<{ ok: boolean }> {

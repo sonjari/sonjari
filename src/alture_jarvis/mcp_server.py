@@ -448,6 +448,23 @@ class JarvisMcpBridge:
         #: 도구 목록 자동 갱신(2026-11-13) — 마지막으로 목록을 받아 간 클로드 세션 · 본체 판 지켜보기.
         self.session: Any = None
         self.tool_watch = ToolListWatch()
+        self._listed_task = False
+        self._delegation_session = ""
+        self._local_hook_model = ""
+        self._runtime_healthy = False
+
+    def refresh_delegation_connection(self, healthy: bool) -> None:
+        sid = self._delegation_session
+        if self.via or not sid:
+            return
+        from pathlib import Path
+        from .delegate_hook import connection, digest
+
+        path = os.environ.get("JARVIS_TOKEN_FILE") or default_token_file()
+        if path:
+            available = healthy and self._runtime_healthy and self._listed_task and self._allowed is not None
+            profile = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"
+            connection(Path(path).parent, sid, available, self._local_hook_model, digest(str(profile.resolve())))
 
     async def current_build(self) -> str:
         """본체의 지금 판 지문(/health build). 본체가 꺼져 있거나 재시작 중이면 ""."""
@@ -455,8 +472,17 @@ class JarvisMcpBridge:
             client = await self._http()
             response = await client.get(f"{self.base_url}/health", timeout=5)
             response.raise_for_status()
-            return str(response.json().get("build") or "")
+            health = response.json()
+            self._runtime_healthy = health.get("ok") is True
+            model = health.get("ollama")
+            self._local_hook_model = ""
+            if (isinstance(model, dict) and model.get("ok") is True and model.get("place") == "this_pc"
+                    and model.get("model_available") is True):
+                self._local_hook_model = model.get("model") or ""
+            return str(health.get("build") or "")
         except Exception:  # noqa: BLE001 — 판을 못 보면 「안 바뀜」으로 둔다
+            self._runtime_healthy = False
+            self._local_hook_model = ""
             return ""
 
     def say(self, value: Any) -> Any:
@@ -727,6 +753,7 @@ class JarvisMcpBridge:
                 needs = clean_needs(arguments.get("needs"))
                 if needs:
                     body["needs"] = needs
+                    body["mcp_task_text"] = task
                     # ★ 2026-10-22 잡 7832a9a6: 「필요한 것」 다섯 중 넷이 「확인 못 함」이었다. 이름은 **채점에만** 쓰이고 일하는 모델에게는
                     #   간 적이 없었다 — 모델은 제 말로 표 머리(「① 미리 만드는지」)를 짓고, 채점은 「미리 색인 여부」를 찾다 못 찾았다.
                     #   이름 겹침으로 뜻을 맞추는 것은 원리상 깨진다(`outbound.check_needs` 의 10-19 설명) — 그래서 이름을 **일하는 쪽에 준다.**
@@ -988,14 +1015,51 @@ class JarvisMcpBridge:
             text = self.say(text)
         return text, failed
 
+    async def _extension_preview(self, target: str, *, draft: bool) -> tuple[str, bool]:
+        if self.via == "remote" or not self.filter.allows(GUIDE_TOOL):
+            return "이 연결에서는 로컬 확장 폴더를 검사할 수 없습니다.", True
+        parts = target.split("/")
+        if len(parts) != 2 or not all(parts) or len(target) > 164:
+            return "확장 ID/판을 적으세요. 예: local-counter/1.0.0", True
+        client = await self._http()
+        try:
+            response = await client.get(
+                f"{self.base_url}/v1/extensions/preview",
+                params={"extension_id": parts[0], "version": parts[1], "draft": draft},
+                headers={"X-JARVIS-TOKEN": self.token},
+            )
+        except httpx.RequestError:
+            return "손자리 본체에 연결하지 못했습니다.", True
+        if response.status_code == 422:
+            return "확장 ID 또는 판 형식이 잘못되었습니다.", True
+        if response.status_code not in (200, 400):
+            return f"확장 조회에 실패했습니다 (HTTP {response.status_code}).", True
+        try:
+            payload = response.json()
+        except ValueError:
+            return "확장 조회 응답을 읽을 수 없습니다.", True
+        if not isinstance(payload, dict):
+            return "확장 조회 응답 형식이 잘못되었습니다.", True
+        if response.status_code == 400:
+            return str(payload.get("detail") or "확장 선언을 확인하세요."), True
+        # 작성자 원문 및 JSON 잠금 초안은 호스트 언어로 번역하지 않는다.
+        return json.dumps(payload, ensure_ascii=False), False
+
     async def _call(self, name: str, arguments: dict[str, Any], *, caller: str = "") -> tuple[str, bool]:
         # 옛 이름(ontelic_task 등)으로 불러도 받는다 — 옛 지침을 들고 있는 호스트가 한동안 그 이름을 부른다(이름 2단계).
         name = LEGACY_TOOL_NAMES.get(name, name)
         if name == GUIDE_TOOL["name"] and str((arguments or {}).get("query") or "").strip():
             # 기능 카드 찾기(2026-11-12) — 파일을 못 뒤지는 부모용. 꺼진 팩 카드엔 「사람이 켜야 함」을 붙인다.
-            from .capability_cards import render_search
+            from .capability_cards import load_cards, render_search
 
             query = str(arguments["query"]).strip()
+            if query in ("손자리 확장 만들기", "확장 검사", "확장 잠금"):
+                # '만들기'만 겹치는 팩 카드가 SDK 사용법 뒤에 붙지 않게 한다.
+                cards = [card for card in load_cards() if card.id == "code/extension-author"]
+                return render_search(query, cards=cards, lang=self.lang), False
+            command = re.fullmatch(r"확장 (검사|잠금)\s+(.+)", query)
+            if command:
+                return await self._extension_preview(command[2], draft=command[1] == "잠금")
             if re.fullmatch(r"[A-Za-z0-9_]+", query) and query not in OWN_DOORS:
                 # 도구 이름 그대로 물으면 그 도구의 설명 · 매개변수 스키마(고정 문의 help 와 같은 것) — 같은 거름망을 지난 것만.
                 found = await self._door_lookup(query)
@@ -1098,6 +1162,12 @@ def build_server(bridge: JarvisMcpBridge) -> Any:
         if hasattr(bridge, "tool_watch") and hasattr(bridge, "current_build"):
             bridge.session = getattr(context, "session", None)
             bridge.tool_watch.listed(await bridge.current_build())
+        listed = await bridge.list_tools()
+        if isinstance(bridge, JarvisMcpBridge):
+            if is_claude_code(caller_of(context)):
+                bridge._delegation_session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+            bridge._listed_task = any(tool.get("name") == "sonjari_task" for tool in listed)
+            bridge.refresh_delegation_connection(bool(bridge.tool_watch.baseline))
         return ListToolsResult(
             tools=[
                 Tool(
@@ -1108,7 +1178,7 @@ def build_server(bridge: JarvisMcpBridge) -> Any:
                     ),
                     meta=ALWAYS_LOAD_META if str(tool["name"]) in ALWAYS_LOAD else None,
                 )
-                for tool in await bridge.list_tools()
+                for tool in listed
             ]
         )
 
@@ -1171,7 +1241,10 @@ async def watch_tool_list_once(bridge: Any) -> bool:
     session = getattr(bridge, "session", None)
     if session is None:
         return False
-    if not bridge.tool_watch.observe(await bridge.current_build()):
+    build = await bridge.current_build()
+    if isinstance(bridge, JarvisMcpBridge):
+        bridge.refresh_delegation_connection(bool(build))
+    if not bridge.tool_watch.observe(build):
         return False
     await session.send_tool_list_changed()
     return True
@@ -1217,6 +1290,7 @@ async def _run() -> None:
     finally:
         if watcher is not None:
             watcher.cancel()
+        bridge.refresh_delegation_connection(False)
         await bridge.aclose()
 
 

@@ -13,6 +13,7 @@ export const APPROVE_LABELS: Record<string, string> = {
   google_calendar_delete: t("승인 후 일정 삭제"),
   naver_blog_save_draft: t("승인 후 임시저장"),
   naver_blog_publish: t("승인 후 블로그 발행"),
+  site_publish: t("승인 후 발행"),
 };
 
 function field(label: string, value: string) {

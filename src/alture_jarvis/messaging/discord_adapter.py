@@ -166,6 +166,11 @@ class DiscordAdapter(BasePlatformAdapter):
         async def on_message(message: Any) -> None:
             await adapter._on_discord_message(message)
 
+        @client.event
+        async def on_interaction(interaction: Any) -> None:
+            # 슬래시 명령은 CommandTree 가 따로 받는다. 여기서는 우리 승인 단추(custom_id 앞머리)만 본다.
+            await adapter._on_component(interaction)
+
         for name, ko, en in (("new", "새 대화를 시작합니다", "Start a fresh conversation"),
                              ("stop", "지금 하는 일을 멈춥니다", "Stop the current task"),
                              ("status", "지금 하는 일을 봅니다", "Show the current task")):
@@ -335,6 +340,62 @@ class DiscordAdapter(BasePlatformAdapter):
             return []   # 허용 목록 밖 사람에게는 별명 표도 안 보인다
         table = await self._model_runner.backend.model_aliases()
         return self._model_runner.model_choices(current, list((table or {}).get("aliases") or []), event.lang)
+
+    # ── 승인 단추 (2026-11-26 · discord_approvals="buttons") ──────────────────
+
+    async def _on_component(self, interaction: Any) -> None:
+        """우리 승인 단추가 눌렸다. 허용 목록 밖 사람은 답 없이 버린다 · 표가 맞는지는 다리(`ApprovalButtonBinder`)가 본다."""
+        from .bridge import ApprovalButtonBinder
+
+        data = getattr(interaction, "data", None) or {}
+        custom_id = str(data.get("custom_id") or "") if isinstance(data, dict) else ""
+        if not custom_id.startswith(ApprovalButtonBinder.PREFIX + ":") or self._approval_click is None:
+            return
+        user_id = str(getattr(getattr(interaction, "user", None), "id", "") or "")
+        if not self.policy.allows(user_id):
+            return
+        # 디스코드는 3초 안에 답을 받아야 한다 — 본체에 결정을 전하는 동안 「생각 중」으로 먼저 받아 둔다.
+        try:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            reply, decided = await self._approval_click(custom_id, user_id)
+        except Exception as exc:  # noqa: BLE001 — 단추 하나가 다리를 꺾지 않게
+            log.warning("승인 단추 처리 실패: %s", REDACTOR.redact(type(exc).__name__))
+            return
+        try:
+            await interaction.followup.send(REDACTOR.redact(reply)[:DISCORD_MAX_MESSAGE] or "-", ephemeral=True)
+        except Exception:  # noqa: BLE001
+            pass
+        if decided and getattr(interaction, "message", None) is not None:
+            try:
+                await interaction.message.edit(view=None)   # 결정이 났으면 단추를 걷는다 — 같은 카드를 또 누를 일이 없게
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def send_approval_card(self, chat_id: str, text: str, image_path: Optional[str], approve_id: str,
+                                 deny_id: str, approve_label: str, deny_label: str) -> SendResult:
+        import discord
+
+        try:
+            channel = await self._channel(chat_id)
+            view = discord.ui.View(timeout=None)
+            view.add_item(discord.ui.Button(label=approve_label[:80], style=discord.ButtonStyle.success, custom_id=approve_id))
+            view.add_item(discord.ui.Button(label=deny_label[:80], style=discord.ButtonStyle.danger, custom_id=deny_id))
+            kwargs: dict[str, Any] = {"content": REDACTOR.redact(text)[:DISCORD_MAX_MESSAGE], "view": view,
+                                      "allowed_mentions": discord.AllowedMentions.none()}
+            if image_path:
+                path = Path(image_path)
+                if path.is_file() and path.stat().st_size <= self.max_upload_bytes:
+                    kwargs["file"] = discord.File(str(path), filename=path.name)
+            sent = await channel.send(**kwargs)
+            # 눌림은 `on_interaction` 하나로만 받는다 — 뷰 저장소에 남겨 두면 기본 콜백이 먼저 돌아 응답이 겹친다.
+            view.stop()
+            return SendResult(success=True, message_id=str(sent.id))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("승인 카드 보내기 실패: %s", REDACTOR.redact(exc))
+            return SendResult(success=False, error=REDACTOR.redact(exc))
 
     # ── 나가는 말 ─────────────────────────────────────────────────────────────
 

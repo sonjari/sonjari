@@ -113,6 +113,41 @@ def _texture(gltf: dict[str, Any], binary: bytes, material: int | None) -> Any:
         return None
 
 
+def wrap_root_rotation(path: str | Path, quat: tuple[float, float, float, float], tag: str) -> dict[str, Any]:
+    """장면 맨 위에 회전 노드 하나를 씌운다(메시 · 텍스처 바이트는 그대로 · JSON 덩어리만 다시 씀).
+
+    trellis.cpp 의 Pixal3D 판이 누운 좌표로 나와서(11-24) 세워 준다 — 이 함수 · 블렌더 · 뷰어가 모두 노드 회전을 읽는다.
+    같은 `tag` 로 두 번 부르면 아무것도 안 한다. quat 는 glTF 순서(x, y, z, w)."""
+    target = Path(path)
+    gltf, binary = _chunks(target.read_bytes())
+    extras = gltf.setdefault("asset", {}).setdefault("extras", {})
+    if extras.get(tag):
+        return {"skipped": "already"}
+    nodes = gltf.setdefault("nodes", [])
+    scenes = gltf.get("scenes") or []
+    if not scenes:
+        roots = []
+        for index in range(len(gltf.get("meshes") or [])):
+            nodes.append({"mesh": index})
+            roots.append(len(nodes) - 1)
+        scenes = [{"nodes": roots}]
+        gltf["scenes"], gltf["scene"] = scenes, 0
+    scene = scenes[int(gltf.get("scene", 0))]
+    nodes.append({"name": tag, "rotation": [float(v) for v in quat], "children": list(scene.get("nodes") or [])})
+    scene["nodes"] = [len(nodes) - 1]
+    extras[tag] = True
+    body = json.dumps(gltf, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    body += b" " * (-len(body) % 4)
+    chunks = struct.pack("<II", len(body), 0x4E4F534A) + body
+    if binary:
+        binary += b"\x00" * (-len(binary) % 4)
+        chunks += struct.pack("<II", len(binary), 0x004E4942) + binary
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_bytes(struct.pack("<4sII", b"glTF", 2, 12 + len(chunks)) + chunks)
+    tmp.replace(target)
+    return {"rotation": list(quat)}
+
+
 def read_glb(path: str | Path) -> Mesh:
     gltf, binary = _chunks(Path(path).read_bytes())
     meshes = gltf.get("meshes") or []

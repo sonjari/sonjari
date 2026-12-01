@@ -85,7 +85,11 @@ def test_the_run_loop_adds_earlier_numbers_at_every_grounding_gate() -> None:
     assert source.count("numbers_read_in(messages) | set(prior_numbers or ())") == 4
     from alture_jarvis.runtime import JarvisRuntime
 
-    assert "prior_numbers=self._prior_session_numbers(session_id" in inspect.getsource(JarvisRuntime)
+    # 바깥 검색 대조에도 쓰려고 한 번 모은다. 같은 판에서 그 값을 에이전트의 네 근거 문으로 넘겨야 한다.
+    runtime = inspect.getsource(JarvisRuntime._chat_job_inner)
+    collected = runtime.index('prior_numbers = self._prior_session_numbers(session_id, str(job["id"]))')
+    run = runtime.index("self.agent.run(", collected)
+    assert "prior_numbers=prior_numbers," in runtime[run:runtime.index("\n            )", run)]
 
 
 # ── 판단이라고 밝힌 의견 답은 찾으러 보내지 않는다 (대표 판 f7269ce4) ──────────────────────

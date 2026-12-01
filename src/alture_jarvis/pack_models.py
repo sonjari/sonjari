@@ -162,6 +162,9 @@ def parse_models(pack_id: str, raw: Any) -> tuple[dict[str, Any], ...]:
             raise ModelError(f"{where} — github_file 은 sha256 을 꼭 적는다")
         if "github_file" in clean_source and unpack:
             raise ModelError(f"{where} — github_file 은 풀지 않는다(파일 하나)")
+        if "hf" in clean_source and sha and (len(clean_source["include"]) != 1 or any(c in clean_source["include"][0] for c in "*?[")):
+            # 허깅페이스 칸의 sha256 은 파일 하나의 해시다(2026-11-25 그림 모델) — 무늬 · 여러 파일이면 어느 파일인지 모른다.
+            raise ModelError(f"{where} — hf 에 sha256 을 적으면 include 는 와일드카드 없는 파일 하나")
         if "build" in clean_source and kind != "binary":
             raise ModelError(f"{where} — build(직접 빌드해 넣는 것)는 binary 에만 쓴다")
         platform_tag = str(item.get("platform") or "").strip().lower()
@@ -536,6 +539,9 @@ class ModelFetcher:
                     if model["required"]:
                         self._set(pack_id, state="failed", failed=model["id"], current="", error=str(exc) or exc.__class__.__name__)
                         return
+                except Exception:  # noqa: BLE001 — 11-24: 꼭 필요하지 않은 칸(Pixal3D 무게)이 예상 밖으로 죽어도 팩 받기 전체를 「failed」로 만들지 않는다
+                    if model["required"]:
+                        raise
             self._set(pack_id, state="done", current="", error="")
         except Exception as exc:  # noqa: BLE001 — 스레드가 조용히 죽으면 화면이 영원히 「받는 중」이다
             self._set(pack_id, state="failed", current="", error=f"unexpected: {exc.__class__.__name__}: {exc}")
@@ -569,6 +575,8 @@ class ModelFetcher:
                 self._from_github_file(pack_id, model, target, cancel)
             else:
                 self._from_hf(pack_id, model, target, cancel)
+        if "hf" in model["source"] and model["sha256"]:
+            self._check_hf_file(model, target)
         self._write_license(model, target, from_mirror=used_mirror)
         target.mkdir(parents=True, exist_ok=True)
         (target / READY_FILE).write_text(json.dumps({
@@ -752,6 +760,21 @@ class ModelFetcher:
                 part.unlink(missing_ok=True)
                 raise ModelError(f"sha256_mismatch: {relative} — 지웠다")
             part.replace(out)
+
+    @staticmethod
+    def _check_hf_file(model: dict[str, Any], target: Path) -> None:
+        """허깅페이스 칸에 sha256 이 적혀 있으면 받은(또는 거울에서 들인) 그 파일을 한 번 더 대조한다(2026-11-25).
+
+        허브 라이브러리 길은 파일 해시를 우리가 안 봤다 — 고정한 커밋의 파일과 바이트가 같다는 것을 여기서 못 박는다.
+        틀리면 그 파일을 지우고 멈춘다(「준비됨」 표를 남기지 않는다).
+        """
+        path = target / model["source"]["include"][0]
+        if not path.is_file():
+            raise ModelError(f"hf_missing: {model['source']['include'][0]} 를 받지 못했다")
+        actual = _sha256(path)
+        if actual != model["sha256"]:
+            path.unlink(missing_ok=True)
+            raise ModelError(f"sha256_mismatch: {path.name} (받은 것 {actual[:12]}…) — 지웠다")
 
     # 한 파일 이어 받기
     def _download_file(self, url: str, part: Path, cancel: threading.Event, *, allowed_prefixes: tuple[str, ...]) -> None:

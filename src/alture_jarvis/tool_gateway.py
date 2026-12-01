@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from . import stage_timing
+
 import secrets
 import threading
 import time
@@ -7,9 +9,10 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .events import EventBus
+from . import code_consent
 from .jobs import ApprovalRequired, JobStore
 from .models import ApprovalStatus, RiskLevel, ToolResult
-from .permissions import ALWAYS_ASK, NEVER_BYPASS, WRITE_TOOL_NAMES
+from .permissions import ALWAYS_ASK, NEVER_BYPASS, requires_write_permission
 from .proof import ProofSpec
 
 #: 사람에게 선택지로 묻는 도구(`ask_user.py`). 승인 틀을 빌려 멈추고, 답은 승인 기록에 실려 온다.
@@ -160,6 +163,9 @@ class ToolSpec:
     # 모든 도구 인자에 job_id 를 섞으면 브라우저·외부 API로 내부 키가 새므로,
     # 명시한 도구에만 ``__job_id`` 를 건넨다.
     needs_job_context: bool = False
+    visible_in_catalog: Callable[[], bool] | None = None
+    pre_approval_job_check: Callable[[dict[str, Any], str], None] | None = None
+    delegated_approval: Callable[[dict[str, Any], str], bool] | None = None
 
     def effective_risk(self, arguments: dict[str, Any]) -> RiskLevel:
         """이번 호출에 실제로 적용할 등급."""
@@ -202,6 +208,10 @@ _PLATFORM_ONLY: tuple[tuple[str, frozenset[str]], ...] = (
     ("gen_3d", frozenset({"win32", "darwin"})),
     # 영상 생성 팩(2026-11-16): 윈도우 CUDA 판 sd-cli 만 쟀다(3060 12GB). 맥 Metal 판은 아직 안 쟀다 — 재면 darwin 을 더한다.
     ("gen_video", frozenset({"win32"})),
+    # 뮤비 모드(2026-11-25 · 영상 팩): ffmpeg 만 쓰지만 맥에서 붙이기 · 점검을 안 쟀다 — 영상 팩과 같이 윈도우만.
+    ("mv_", frozenset({"win32"})),
+    # 노래 팩(2026-11-25): 윈도우 Vulkan 판 ace-synth 만 쟀다(3060) — 맥 Metal 판은 아직 안 빌드 · 안 쟀다.
+    ("gen_song", frozenset({"win32"})),
     # 애니메이터 · 영상 → 포즈(2026-11-16): onnxruntime · cv2 가 맥 venv 에 없다(11-13 조사 실측). 맥에선 켜진 채 보이다가
     #   부르면 떼어 낸 프로세스 안에서 진다 → 모델에게 안 보이게 하고, 불리면 「맥에서는 아직」을 준다(_NOT_YET_ON_MAC).
     ("anim_pose_sheet", frozenset({"win32"})),
@@ -245,6 +255,10 @@ _NOT_YET_ON_MAC: tuple[tuple[str, str, str, str], ...] = (
     ("anim_video_to_biped", "tool", "영상 자세를 바이페드로 옮기기", "3ds Max 가 있는 윈도우 PC 의 손자리에서 하세요."),
     ("gen_video", "tool", "영상 생성(콘티 → 컷 시안 · 본판 굽기)",
      "엔비디아 그래픽카드(12GB 이상)가 있는 윈도우 PC 의 손자리에서 하세요 — 굽는 실행기가 CUDA 판만 있습니다(맥 Metal 판은 아직 안 쟀습니다)."),
+    ("gen_song", "tool", "노래 만들기(가사 · 스타일 글 → 노래 후보 · 구간 다시)",
+     "그래픽카드가 있는 윈도우 PC 의 손자리에서 하세요 — 노래 실행기가 윈도우 Vulkan 판만 있습니다(맥 판은 아직 안 만들었습니다)."),
+    ("mv_", "tool", "뮤비 붙이기 · 점검(컷 표 + 시안 + 노래)",
+     "윈도우 PC 의 손자리에서 하세요 — 맥에서는 붙이기 · 점검을 아직 안 재 봤습니다(영상 팩과 같이 윈도우만)."),
     ("hotkey", "feature", "음성 단축키", "대신할 길이 아직 없습니다 — 글로 시켜 주세요."),
     ("media", "feature", "말할 때 음악 자동 멈춤", "말을 걸기 전에 음악을 직접 멈춰 주세요."),
 )
@@ -327,7 +341,12 @@ class ToolGateway:
         self.known_secrets: Any = None
         #: 승인 카드에 **보여 줄 말**을 만드는 함수(도구 이름 → 인자 → 덧붙일 칸). 인자는 건드리지 않는다 —
         #: 승인 뒤 그 인자 그대로 재실행되기 때문이다(2026-09-24, 「바탕화면/회의 메모.txt」 카드).
-        self.approval_describers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {}
+        self.approval_describers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+            "delegated_workspace_consent": lambda scope: {
+                "path": scope["workspace"],
+                "label": f"이 폴더에서 파일 생성·수정·삭제, 확인 명령 {scope['command']}, 회귀 시험 {scope['baseline']}",
+            },
+        }
         #: 도구가 「이건 승인이 있어야 한다」는 오류로 멈추면 **같은 인자로 승인 도구를 대신 부른다**
         #: (도구 이름 → (오류 표식, 승인 도구)). 2026-09-30 코드 벤치: 자기 앱의 「추가」가
         #: `browser_click` 에서 막히고 「browser_click_confirmed 로 요청하라」는 **글**만 돌아왔다 —
@@ -369,7 +388,7 @@ class ToolGateway:
         ★ 막기만 하면 모델은 같은 벽에 계속 부딪친다 — **무엇을 대신 하면 되는지**
           같이 준다. 여기서는 「계획을 글로 답해라」가 그 다음 수다.
         """
-        if self.write_enabled or spec.name not in WRITE_TOOL_NAMES:
+        if self.write_enabled or not requires_write_permission(spec.name):
             return None
         return {
             "ok": False,
@@ -382,9 +401,9 @@ class ToolGateway:
             ),
         }
 
-    def _delegated(self, name: str, arguments: dict[str, Any] | None, job_id: str) -> bool:
+    def _delegated(self, spec: ToolSpec, arguments: dict[str, Any] | None, job_id: str) -> bool:
         """사람이 미리 맡긴 부름인가(ADR-PACK-1). 모르면(검사가 터지면) 맡기지 않은 것으로 — 카드."""
-        check = self.delegated_approvals.get(name)
+        check = self.delegated_approvals.get(spec.name, spec.delegated_approval)
         if check is None:
             return False
         try:
@@ -486,7 +505,10 @@ class ToolGateway:
     def list_tools(self) -> list[dict[str, Any]]:
         out = []
         for name in sorted(self._tools):
-            item = self._tools[name].public_dict()
+            spec = self._tools[name]
+            if spec.visible_in_catalog and not spec.visible_in_catalog():
+                continue
+            item = spec.public_dict()
             if (provide := self.description_providers.get(name)) is not None:
                 try:
                     item["description"] = str(provide()) or item["description"]
@@ -499,6 +521,7 @@ class ToolGateway:
             out.append(item)
         return out
 
+    @stage_timing.job.phase("tool_wall")
     def execute(
         self,
         name: str,
@@ -510,6 +533,27 @@ class ToolGateway:
         spec = self._tools.get(name)
         if spec is None:
             return ToolResult(False, name, status="not_found", error="unknown_tool")
+        return self._execute_spec(spec, arguments, job_id=job_id)
+
+    def approve_delegated_workspace(self, job_id: str, scope: dict) -> float:
+        # 모델 목록에는 올리지 않는다. 범위는 런타임이 실제 경로와 명령으로 만든다.
+        name = "delegated_workspace_consent"
+        if not self.write_enabled or not job_id:
+            raise PermissionError("delegated_write_not_allowed")
+        expiry = self.store.consumed_scope_expiry(job_id, name, scope)
+        if expiry <= time.time():
+            spec = ToolSpec(name, "맡긴 코드 작업 범위 승인", RiskLevel.L2, lambda _: {"ok": True})
+            result = self._execute_spec(spec, scope, job_id=job_id, person_only=True)
+            if not result.ok:
+                raise PermissionError(result.error)
+            expiry = self.store.consumed_scope_expiry(job_id, name, scope)
+        if expiry <= time.time():
+            raise PermissionError("delegated_scope_expired")
+        return expiry
+
+    @stage_timing.measure_tool
+    def _execute_spec(self, spec: ToolSpec, arguments: dict, *, job_id: str, person_only: bool = False) -> ToolResult:
+        name = spec.name
         arguments = coerce_boolean_arguments(spec.parameters, arguments)
         if not spec.enabled:
             # ★ 「tool_disabled」 한 낱말만 주면 모델은 왜 안 되는지도, 대신 무엇을 할지도 모른다 (2026-10-05 영어 촬영 판 9cae577f:
@@ -526,7 +570,12 @@ class ToolGateway:
                               error=f"tool_disabled — {name} 은(는) 이 PC 에서 꺼져 있다. 다시 부르지 말고 다른 도구로 하라.{hint}")
         # 읽기만 모드는 **승인으로 넘기지 않는다.** 이번 판은 안 바꾸기로 한 것이므로
         # 물어볼 것이 없다 — 대신 무엇을 하면 되는지 말해 준다.
-        if (blocked := self.refusal_for_read_only(spec)) is not None:
+        grant = code_consent.active.get()
+        scoped_call = (grant is not None and job_id == grant.job and name in code_consent.SCOPED_ACTIONS
+                       and self._delegated(spec, arguments, job_id))
+        if grant is not None and not scoped_call and requires_write_permission(name):
+            return ToolResult(False, name, status="refused", error="outside_delegated_scope")
+        if not scoped_call and (blocked := self.refusal_for_read_only(spec)) is not None:
             return ToolResult(
                 False, name, status="read_only",
                 error=blocked["error"], result={"instruction": blocked["instruction"]},
@@ -537,6 +586,9 @@ class ToolGateway:
             execution_arguments["__job_id"] = job_id
 
         risk = spec.effective_risk(execution_arguments)
+        # 맡긴 판은 승인 카드나 앱의 권한 무시 설정으로 범위를 넓힐 수 없다.
+        if grant is not None and not scoped_call and risk >= RiskLevel.L2:
+            return ToolResult(False, name, status="refused", error="outside_delegated_scope", risk_level=risk.label())
         proof_before: dict[str, Any] = {}
         approval_consumed = False
         if risk >= RiskLevel.L2:
@@ -591,7 +643,7 @@ class ToolGateway:
                         return ToolResult(
                             False, name, status="failed", error=str(exc), risk_level=risk.label(),
                         )
-                if (job_check := self.pre_approval_job_checks.get(name)) is not None:
+                if (job_check := self.pre_approval_job_checks.get(name, spec.pre_approval_job_check)) is not None:
                     try:
                         job_check(arguments, job_id)
                     except Exception as exc:  # noqa: BLE001
@@ -614,8 +666,8 @@ class ToolGateway:
                             error=str(exc),
                             risk_level=risk.label(),
                         )
-                delegated = self._delegated(name, arguments, job_id)
-                if delegated or self._auto_approvable(spec, risk, arguments):
+                delegated = scoped_call if grant is not None else self._delegated(spec, arguments, job_id)
+                if not person_only and (delegated or self._auto_approvable(spec, risk, arguments)):
                     # 자동으로 지나가되 **조용히는 안 한다** — 기록에 남기고, 화면·알림에 「자동 승인함」을 띄운다.
                     payload = {"tool": name, "job_id": job_id, "risk_level": risk.label(),
                                "registered_risk": spec.risk_level.label(),
@@ -763,7 +815,7 @@ class ToolGateway:
         """도구 결과에서 **아는** 비밀 값을 가린다(`known_secrets`). 가릴 것이 없으면 받은 것을 그대로 돌려준다.
 
         도구가 건드린 경로 가까이의 `.env` 류 파일은 여기서 먼저 배운다 — 그래서 그 파일을 어느 도구로 읽든(파일 읽기 · 찾기 ·
-        명령) 값은 가려지고 이름만 남는다. 가리다 틀어지면 결과를 그대로 낸다: 가리기가 도구를 실패로 만들면 안 된다.
+        명령) 값은 가려지고 이름만 남는다. 가리지 못하면 실행 성패는 보존하고 원문은 보내지 않는다.
         """
         known = self.known_secrets
         if known is None:
@@ -773,10 +825,13 @@ class ToolGateway:
                 path = source.get("path") if isinstance(source, dict) else None
                 if isinstance(path, str) and path:
                     known.learn_near(path)
-            hidden, count = known.hide_in(result)
-            return hidden if count else result
+            return known.for_storage(result)
         except Exception:  # noqa: BLE001
-            return result
+            from .known_secrets import MASK_FAILED
+            if isinstance(result, dict):
+                status = {"ok": result["ok"]} if isinstance(result.get("ok"), bool) else {}
+                return {**status, "error": MASK_FAILED, "redaction_failed": True}
+            return MASK_FAILED
 
     def _offer_undo(self, spec: ToolSpec, job_id: str, result: Any) -> None:
         """방금 한 일을 되돌릴 수 있으면 그 손잡이를 남긴다.
