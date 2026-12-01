@@ -97,6 +97,11 @@ def test_public_packages_and_marketplace(tmp_path):
     assert mcp["mcpServers"]["sonjari"] == {"type": "stdio", "command": "sonjari-mcp", "args": ["-m", "alture_jarvis.mcp_server"]}
     assert read("hermes/plugin.json")["extensions"]["com.nousresearch.hermes"]["servers"]["sonjari"]["trust"] == "untrusted"
     assert read("antigravity/mcp_config.json")["mcpServers"]["sonjari"]["command"] == "sonjari-mcp"
+    # 헤르메스 목록 규칙 13: 꾸러미 README 에 위험 공개가 있어야 한다(12-02)
+    hermes_readme = (dest / "hermes/README.md").read_text(encoding="utf-8")
+    for line in ("hermes plugins install sonjari/sonjari#hermes", "background process", "JARVIS_MCP_MAX_RISK=L1",
+                 "No usage telemetry", "Tavily, Exa or Brave"):
+        assert line in hermes_readme, line
     assert b"unsupported_numbers" in (dest / "antigravity/rules/AGENTS.md").read_bytes()
     marketplace = read(".claude-plugin/marketplace.json")
     assert marketplace["name"] and marketplace["owner"]["name"]

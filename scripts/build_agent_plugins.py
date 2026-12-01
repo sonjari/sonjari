@@ -68,6 +68,8 @@ def build(output: Path):
     })
     _json(hermes / "mcp.json", {"$schema": schema + "mcp.schema.json",
                                 "mcpServers": {name: {"type": "stdio", **transport}}})
+    # 헤르메스 목록 규칙 13: 위험 공개는 PR 설명과 꾸러미 README 둘 다에(12-02)
+    _text(hermes / "README.md", (ROOT / "packaging/agent_plugins/hermes-README.md").read_text(encoding="utf-8"))
 
     agy = output / "antigravity"
     _json(agy / "plugin.json", {"$schema": "https://antigravity.google/schemas/v1/plugin.json",
