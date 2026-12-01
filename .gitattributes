@@ -2,7 +2,7 @@
 #   깃허브 윈도우 시험기가 서명 시험 자료를 CRLF 로 바꿔 받아 서명 시험 2개가 떨어졌다.
 # 2026-12-01: 앤트로픽 플러그인 디렉터리 스캐너가 eol=crlf 규칙을 거절한다(eol 은 lf 만) —
 #   .bat · .cmd 는 변환 없이(-text) CRLF 바이트 그대로 저장한다.
-* text=auto
+* text=auto eol=lf
 *.bat -text
 *.cmd -text
 *.sh text eol=lf
