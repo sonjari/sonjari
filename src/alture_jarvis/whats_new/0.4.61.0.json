@@ -1,0 +1,48 @@
+{
+  "ko": {
+    "changes": "이번에 고친 것\n- 웹에서 찾을 때 한 판에 탭 하나로 일합니다. 판이 끝나면 그 판이 연 여분 탭을 정리합니다. 내가 보던 탭 · 직접 연 탭은 건드리지 않습니다.\n- 모르는 주소를 지어내 들어가지 않고, 구글 검색에서 찾아 들어갑니다.\n- 「다시 해 줘」가 앞에서 정한 조건(날짜 · 왕복 등)을 잃지 않습니다. 다른 대상의 가격 · 일정을 붙여 답하던 것을 막았습니다.\n- 바깥 검색은 이제 내 열쇠를 넣을 때만 켜집니다(Tavily · Exa · Brave). 기본은 크롬 검색입니다.",
+    "tour": "새로 생긴 것\n- 다른 AI 에 꽂기 — 헤르메스 · 제미나이 CLI · 안티그래비티 · 커서 · 코덱스(설정 › 연결).\n- AI 이사 — ChatGPT · Claude · Gemini 에서 쓰던 대화 · 지침을 다른 AI 에 붙일 문서로 정리합니다(설정 › AI 이사).\n- 걸음별 시간 — 「손자리의 컴퓨터」 숫자 줄에서 「시간 보기」를 누르면 걸음마다 어디서 시간이 갔는지 보입니다.",
+    "slides": [
+      {
+        "title": "쓰던 AI 에서 Sonjari 를 불러요",
+        "body": "클로드 · 코덱스뿐 아니라 헤르메스 · 제미나이 CLI · 안티그래비티 · 커서에도 꽂을 수 있습니다. 그 AI 가 웹 조사 · 내 크롬 · 이 PC 파일 일을 Sonjari 에 맡기고, 결과만 돌려받습니다. 원래 설정은 백업해 두고, 「풀기」로 되돌립니다.",
+        "try": "설정 › 연결에서 쓰는 AI 옆 「미리보기」를 눌러, 무엇이 바뀌는지 먼저 보세요",
+        "visual": {"kind": "image", "src": "whats_new/0.4.61.0/1_connect.png", "alt": "설정 › 연결 화면. Claude Desktop · Claude Code · Hermes · Gemini CLI · Antigravity · VS Code · Cursor · Codex 가 한 줄씩 있고, 줄마다 연결 상태와 「미리보기」 · 「풀기」 단추가 있다."}
+      },
+      {
+        "title": "AI 를 옮겨도 쓰던 것을 가져가요",
+        "body": "ChatGPT · Claude · Gemini 에서 내려받은 ZIP 을 고르면, 대화 · 지침을 다른 AI 에 붙일 문서로 정리합니다. 내보내기는 그 AI 의 공식 화면에서 직접 하고, Sonjari 는 받은 ZIP 만 이 PC 에서 읽습니다.",
+        "try": "설정 › AI 이사에서 쓰던 AI 옆 「이사 시작」을 눌러 보세요",
+        "visual": {"kind": "image", "src": "whats_new/0.4.61.0/2_mover.png", "alt": "설정 › AI 이사 화면. ChatGPT · Claude · Gemini 세 줄에 각각 「이사 시작」 단추가 있고, 줄마다 빠지는 것(첨부 · 원본 파일 등)이 적혀 있다."}
+      },
+      {
+        "title": "탭 하나로 일해요",
+        "body": "웹에서 찾을 때 탭을 여러 개 열지 않고, 끝나면 정리합니다. 내가 보던 탭은 그대로 둡니다. 모르는 주소는 지어내지 않고 구글 검색에서 찾아 들어갑니다.",
+        "try": "따로 켜실 것은 없습니다. 웹 일을 맡겨 보세요"
+      }
+    ]
+  },
+  "en": {
+    "changes": "Fixed in this update\n- Web jobs now work in one tab. When a job ends, Sonjari closes the extra tabs it opened. Tabs you were using or opened yourself are left alone.\n- Instead of guessing an address it has never seen, Sonjari finds the page through a Google search.\n- \"Do it again\" keeps the conditions you set before (dates, round trip and so on). Fixed answers that attached the price or schedule of a different item.\n- External search now turns on only when you add your own key (Tavily, Exa or Brave). By default Sonjari searches with Chrome.",
+    "tour": "New\n- Plug into other AIs — Hermes, Gemini CLI, Antigravity, Cursor and Codex (Settings › Connect).\n- AI move — turns your chats and instructions from ChatGPT, Claude or Gemini into a document you can bring to a different AI (Settings › AI move).\n- Step times — press \"Show times\" on the numbers row of Sonjari's computer to see where each step spent its time.",
+    "slides": [
+      {
+        "title": "Call Sonjari from the AI you already use",
+        "body": "Not just Claude and Codex: plug Sonjari into Hermes, Gemini CLI, Antigravity and Cursor too. That AI hands web research, your Chrome and files on this PC to Sonjari and gets only the result back. Your original settings are backed up, and Disconnect puts them back.",
+        "try": "In Settings › Connect, press Preview next to the AI you use to see what changes first",
+        "visual": {"kind": "image", "src": "whats_new/0.4.61.0/1_connect_en.png", "alt": "Settings › Connect. One row each for Claude Desktop, Claude Code, Hermes, Gemini CLI, Antigravity, VS Code, Cursor and Codex, with the connection state and Preview and Disconnect buttons."}
+      },
+      {
+        "title": "Switching AIs? Take your work with you",
+        "body": "Pick the ZIP you exported from ChatGPT, Claude or Gemini, and Sonjari turns your chats and instructions into a document you can bring to a different AI. You export from that AI's official page yourself; Sonjari only reads the ZIP, on this PC.",
+        "try": "In Settings › AI move, press Start move next to the AI you used",
+        "visual": {"kind": "image", "src": "whats_new/0.4.61.0/2_mover_en.png", "alt": "Settings › AI move. Three rows, ChatGPT, Claude and Gemini, each with a Start move button and a note on what is left out."}
+      },
+      {
+        "title": "One tab per job",
+        "body": "Web jobs no longer open a pile of tabs, and Sonjari tidies up when it's done. Tabs you were using stay as they are. Instead of guessing addresses, it finds pages through a Google search.",
+        "try": "Nothing to turn on. Just hand it a web job"
+      }
+    ]
+  }
+}

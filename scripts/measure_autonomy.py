@@ -77,9 +77,16 @@ WRITE_TOOLS = frozenset(
         "gen_3d_split",  # 3D 조립 나누기(2026-11-14) — 새 칸에 부품 · 핀 · 판 파일
         "gen_3d_fit_test",  # 3D 끼움 시험 조각(2026-11-14) — 새 칸에 파일
         "gen_3d_fit_set",  # 3D 끼움 틈 저장(2026-11-14) — 설정 파일 하나
+        "gen_3d_part",  # 치수 부품(2026-11-24) — 레시피 + 숫자로 새 프린트 파일(모델 없음)
+        "gen_image",  # 그림 모델(2026-11-24 · 기본 기능) — 그래픽카드로 새 그림 파일
         "gen_video_prep",  # 영상 생성 팩(2026-11-16) — prep/ 새 칸에 첫 그림
         "gen_video_batch",  # 영상 생성 팩(2026-11-16) — 그래픽카드로 새 시안 영상 · 판
         "gen_video_finish",  # 영상 생성 팩(2026-11-16) — 고른 컷 본판 영상
+        "mv_cast",  # 뮤비 출연진(2026-11-25) — 그래픽카드로 새 인물 사진 · 단체 사진
+        "mv_frames",  # 뮤비 장면 그림(2026-11-25) — 그래픽카드로 새 그림 파일들
+        "gen_song_batch",  # 노래 팩(2026-11-25) — 그래픽카드로 새 노래 wav
+        "gen_song_repaint",  # 노래 팩(2026-11-25) — 고른 곡의 구간만 다시 · 새 wav
+        "mv_assemble",  # 뮤비 모드(2026-11-25) — 컷 표 + 시안 + 노래로 새 mp4
         "naver_blog_fill_editor",
         "naver_blog_save_draft",
         "naver_blog_publish",
@@ -117,6 +124,7 @@ WRITE_TOOLS = frozenset(
         "mac_execute_preview",
         # 초안을 확정해 **앞으로 실제로 쓰이게** 한다.
         "site_promote_draft",
+        "site_publish",  # 레시피 마지막 발행 단추(2026-11-26) — 사람이 완성 화면 사진을 보고 승인한 뒤에만, 밖에 남는다
         "local_open_path",
         "undo_action",
         # ── 2026-08-14 추가. 또 새고 있었다(이번엔 12개). ──────────────────────
@@ -234,6 +242,7 @@ COMMIT_TOOLS = frozenset(
         "google_gmail_send",
         "google_calendar_create",
         "site_promote_draft",
+        "site_publish",  # 레시피 마지막 발행 단추(2026-11-26) — 사람이 완성 화면 사진을 보고 승인한 뒤에만, 밖에 남는다
         "camera_register_face",
         "windows_execute_preview",
         "windows_open_path",
@@ -319,6 +328,12 @@ NEUTRAL_TOOLS = frozenset(
         # 영상 생성 팩(2026-11-16) — 「되나」 · 상태는 영수증 · 숫자를 돌려줄 뿐 근거를 읽는 걸음이 아니다
         "gen_video_check",
         "gen_video_status",
+        "gen_song_check",  # 노래 팩(2026-11-25) — 되나 · 영수증
+        "gen_song_plan",  # 노래 팩(2026-11-25 밤) — 곡 설계도 계산 · 설계도 json 한 장
+        "gen_song_status",  # 노래 팩(2026-11-25) — 진행 · 영수증
+        "mv_frames_status",  # 뮤비 장면 그림 상태(2026-11-25) — 영수증
+        "mv_cut_plan",  # 뮤비 컷 표(2026-11-25) — 박 재기 + 순서표 계산 · 파일 안 만듦
+        "mv_check",  # 뮤비 점검(2026-11-25) — 붙인 영상의 숫자 영수증 · 근거를 읽는 걸음이 아니다
         # MCP 서버 꽂기(2026-11-04): 찾기는 「무엇을 할 수 있나」일 뿐 근거가 아니다. 부르기는 읽기도 쓰기도 될 수 있어
         #   (대상 도구 표시로 갈림) 한쪽으로 세면 분모가 틀어진다 — 실사용 기록이 쌓이면 읽기/쓰기로 나눠 센다.
         "mcp_find", "local_view_image",
@@ -361,6 +376,7 @@ NEUTRAL_TOOLS = frozenset(
         # Code 저장소 안에서 테스트/빌드의 종료 코드를 확인한다. 외부 상태를
         # 커밋하는 도구가 아니므로 L3 쓰기 실적으로 세지 않는다.
         "local_run_project_command",
+        "local_debug",  # 프로젝트를 실행해 예외 위치를 확인한다.
         # 밖에서 가져온 지식을 읽는다. 파일을 읽을 뿐이라 L2(조사)에 안 넣는다 —
         # 거의 늘 성공하는 호출이 조사 분모를 채우면 성공률이 실제보다 좋아 보인다.
         "skill_list",

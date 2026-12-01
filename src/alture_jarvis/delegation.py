@@ -1256,7 +1256,15 @@ def summarize_job(
     # ★ 가지에서 한 코드 일 (2026-10-09) — 무엇이 바뀌었고 · 확인 명령이 통과했고 · 어떻게 보고 가져가는지.
     #   손자리는 원래 폴더에 합치지 않는다. 합치는 것은 맡긴 쪽이 바뀐 것을 본 뒤에 정한다.
     delegated = result.get("delegated") if isinstance(result.get("delegated"), dict) else None
-    if delegated:
+    if delegated and delegated.get("ok") is False:
+        summary["branch"] = {
+            "ok": False, "error": delegated.get("error"), "name": delegated.get("branch"),
+            "repo": delegated.get("repo"), "worktree": delegated.get("worktree"),
+            "base": delegated.get("base"), "check": delegated.get("check"),
+        }
+        summary["status"] = "needs_review"
+        notes.append("가지의 결과를 확인하지 못했습니다. 작업 폴더와 오류 단계를 확인하세요.")
+    elif delegated:
         check = delegated.get("check") if isinstance(delegated.get("check"), dict) else None
         summary["branch"] = {
             "repo": str(delegated.get("repo") or ""),

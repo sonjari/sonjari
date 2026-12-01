@@ -27,10 +27,10 @@ def test_english_and_technical_go_to_google() -> None:
     assert _pick("playwright cdp attach", "auto")[0] == "google"
 
 
-def test_korean_everyday_questions_go_to_naver() -> None:
-    """국내 이야기(후기·업체·지역·제도)는 네이버가 낫다."""
-    assert _pick("여수 순천 광양 회계 채용 공고", "auto")[0] == "naver"
-    assert _pick("제주도 3박4일 경비 후기", "auto")[0] == "naver"
+def test_korean_everyday_questions_start_at_google() -> None:
+    """한국어 일반 질의도 기본 엔진에서 시작한다."""
+    assert _pick("여수 순천 광양 회계 채용 공고", "auto")[0] == "google"
+    assert _pick("제주도 3박4일 경비 후기", "auto")[0] == "google"
 
 
 def test_bing_is_no_longer_a_default_anywhere() -> None:

@@ -60,9 +60,9 @@ def test_the_unconfirmed_commit_mark_is_tied_to_the_real_sentence() -> None:
 
 def test_the_verdict_reads_the_models_words_not_the_answer_with_our_tail() -> None:
     source = inspect.getsource(agent_module)
-    assert "_ADMITS_NOT_DONE.search(own_words)" in source
+    assert "admits_not_done_by_verb(own_words)" in source
     assert "_answer_reports_shortfall(own_words, final_plan_results)" in source
-    assert "_ADMITS_NOT_DONE.search(answer)" not in source
+    assert "admits_not_done_by_verb(answer)" not in source
 
 
 def _job(harness_shortfall: str) -> dict[str, Any]:

@@ -416,7 +416,54 @@ def slice_3mf(model: Path, out_dir: Path, *, printer: str = "Bambu Lab X2D", noz
         "layers": head.get("layers"), "filament_mm": head.get("length_mm"), "filament_g": grams,
         "max_z_mm": head.get("max_z"), "gcode": str(gcode), "notes": notes,
         "project_3mf": str(project) if project.is_file() else None,
+        "support": support_summary(gcode),
     }
+
+
+#: 「바닥 밑 서포트」로 세는 높이(mm) — 판에서 이 높이까지 깔린 서포트. 11-24 탁이: 바닥 3mm 자른 판도 0~1mm 에 274mm 가 남았다.
+BOTTOM_SUPPORT_Z_MM = 1.0
+
+
+def support_summary(gcode: Path) -> dict[str, Any] | None:
+    """썬 파일에서 서포트에 쓴 필라멘트 길이(mm)를 높이 구간별로 센다(11-24 대표 「바닥 서포트가 지저분」 · 숫자로 다시 시키게).
+    뱀부 G-code 의 「; FEATURE: Support」 · 「Support interface」 구역에서 앞으로 밀어낸 E 만 더한다(상대 E 기준)."""
+    import re
+
+    try:
+        fh = Path(gcode).open(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    feat, z = None, 0.0
+    total = interface = bottom = 0.0
+    top_z = 0.0
+    z_re, e_re = re.compile(r" Z([-\d.]+)"), re.compile(r" E([-\d.]+)")
+    with fh:
+        for line in fh:
+            if line.startswith("; FEATURE:"):
+                feat = line[10:].strip()
+                continue
+            if not line.startswith(("G1", "G0", "G2", "G3")):
+                continue
+            mz = z_re.search(line)
+            if mz:
+                z = float(mz.group(1))
+            if feat not in ("Support", "Support interface"):
+                continue
+            me = e_re.search(line)
+            if not me:
+                continue
+            e = float(me.group(1))
+            if e <= 0:
+                continue
+            total += e
+            if feat == "Support interface":
+                interface += e
+            if z <= BOTTOM_SUPPORT_Z_MM:
+                bottom += e
+            top_z = max(top_z, z)
+    return {"support_mm": round(total), "interface_mm": round(interface), "bottom_support_mm": round(bottom),
+            "bottom_band_mm": BOTTOM_SUPPORT_Z_MM, "support_top_z_mm": round(top_z, 1),
+            "read": "bottom_support_mm 이 크면 바닥 밑에 서포트가 깔린다(떼면 바닥이 거칠다) — floor_cut_mm 를 키우거나 나눠 뽑기"}
 
 
 def mark_changed_settings(project: Path, overrides: dict[str, str]) -> bool:

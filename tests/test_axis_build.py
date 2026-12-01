@@ -33,6 +33,14 @@ _PACKAGE = Path(__file__).resolve().parents[1] / "src" / "alture_jarvis"
 _NOT_AN_AXIS = {
     "__init__.py",
     "__main__.py",
+    "extension_check.py",     # 설치 전 폴더의 정적 미리보기와 잠금 지문만 만든다.
+    "extension_license.py",   # 확장 미리보기에서 라이선스 선언과 증빙을 대조한다.
+    "extension_manifest.py",  # 미리보기용 선언 문서의 형식과 잠긴 상대 경로를 검증한다.
+    "extension_metadata.py",  # 미리보기 스냅샷에서 의존성의 라이선스 선언을 읽는다.
+    "extension_streams.py",   # 미리보기 대상 파일과 폴더의 윈도우 추가 스트림을 검사한다.
+    "hermes_connect.py",      # 외부 호스트의 연결 설정을 미리 보고 적용하거나 복구한다.
+    "hermes_model.py",        # 외부 호스트가 사용할 로컬 모델의 설정값을 읽고 바꾼다.
+    "stage_timing.py",        # 판과 도구의 단계별 경과 시간을 기록한다.
     "config.py",          # 지문을 만드는 쪽. 자기를 세면 순환이다
     # 화면 언어(2026-10-02) — 백엔드 글을 **나가는 순간** 영어로 바꾼다. 판이 하는 일·모델이 받는 말은 그대로다.
     # 영어 화면에서 프롬프트의 「생각 언어」 한 줄을 바꾸는 것은 agent.py(`_voice_and_manner`)에 있어 그쪽 지문이 잡는다.

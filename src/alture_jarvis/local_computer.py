@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from collections import deque
+from dataclasses import dataclass
 from ctypes import wintypes
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -25,7 +26,10 @@ from typing import Any, Callable, Iterator
 from .brand import documents_product_dir
 from .config import JarvisConfig
 from .grounding_scout import find_anchor as scout_find_anchor
-from .code_index import CodeIndex
+from itertools import islice
+
+from . import code_checks, code_search
+from .code_index import CodeIndex, SKIP_DIRS
 from .document_reader import DocumentReader, PLAIN_TEXT_EXTENSIONS, SUPPORTED_EXTENSIONS
 from .documents import _UNVERIFIED_CELL, WRITABLE, edit_document, edit_spreadsheet, write_document
 from .readback import readback_report
@@ -185,7 +189,10 @@ SENSITIVE_PATH_RUNS: tuple[tuple[str, ...], ...] = (
     ("appdata", "roaming", "claude"),
 )
 #: 이름이 **정확히** 이것이면 비밀(브라우저의 쿠키 · 자동 완성 DB). 조각으로 막으면 `cookies_policy.md` 까지 걸린다.
-SENSITIVE_EXACT_NAMES = frozenset({"cookies", "cookies-journal", "web data", "web data-journal", "login data"})
+SENSITIVE_EXACT_NAMES = frozenset({"cookies", "cookies-journal", "web data", "web data-journal", "login data",
+                                   # 인증 토큰을 담는 설정 파일(11-30 검토 #2: rg 검색 결과에 .npmrc 본문이 나왔다)
+                                   ".npmrc", ".pypirc", ".netrc", "_netrc", ".git-credentials", ".pgpass",
+                                   ".htpasswd", ".dockercfg", ".yarnrc.yml"})
 
 
 def _has_run(parts: tuple[str, ...], run: tuple[str, ...]) -> bool:
@@ -516,6 +523,29 @@ def _heal_old_text(text: str, old: str) -> tuple[str, str]:
     return "", ""
 
 
+def _new_in_line_endings_at(text: str, old: str, new: str) -> str:
+    """`new` 의 줄바꿈을 `old` 가 있는 자리의 줄바꿈으로 맞춘다 — 찾기만 맞추고 넣기는 LF 로 끼우면 한 파일에 섞인다.
+
+    ★ 2026-11-30 어려운 코드 top: tox 저장소(`core.autocrlf=true`)의 CRLF 파일에 LF 줄 23·49개가 섞였고,
+    그 뒤 편집마다 찾기가 어긋나 모델이 「CRLF 때문에 계속 실패」하며 파일을 통째 다시 썼다.
+    기준은 **그 자리 줄의 끝**이다(파일 전체가 아니라) — 이미 섞인 파일에서도 고치는 자리 모양을 따른다.
+    """
+    if "\n" not in new and "\r" not in new:
+        return new
+    at = text.find(old)
+    if at < 0:
+        return new
+    cut = text.find("\n", at + len(old))
+    if cut < 0:
+        # 마지막 줄이다 — 앞 줄의 끝을 본다. 앞 줄도 없으면 파일에 있는 쪽.
+        cut = text.rfind("\n", 0, at)
+    if cut < 0:
+        eol = "\r\n" if "\r\n" in text else "\n"
+    else:
+        eol = "\r\n" if cut > 0 and text[cut - 1] == "\r" else "\n"
+    return new.replace("\r\n", "\n").replace("\r", "\n").replace("\n", eol)
+
+
 def _unescape_quotes(value: str) -> str:
     """`\\"` → `"` , `\\'` → `'` (백슬래시 하나짜리만)."""
     return value.replace('\\"', '"').replace("\\'", "'")
@@ -744,6 +774,16 @@ def _line_mode_hint(where: "int | None", last: "int | None", misses: int) -> str
     )
 
 
+@dataclass
+class _MissedEdit:
+    attempts: int
+    file_hash: str
+    call_hash: str
+    repeated: bool
+    read_span: tuple[int, int, str] | None = None
+    require_range_read: bool = False
+
+
 def _old_text_not_found_message(text: str, old: str, *, misses: int = 1) -> str:
     """「없다」로 끝내지 않고 **가장 가까운 자리**를 짚어 준다.
 
@@ -786,7 +826,7 @@ def _old_text_not_found_message(text: str, old: str, *, misses: int = 1) -> str:
         f"{base} — 그 글자는 없지만 **{where}번째 줄쯤이 {int(best_ratio * 100)}% 비슷하다.** "
         f"거기 실제 원문은 이렇다:\n{sample[:600]}\n"
         "이 원문을 **그대로 복사해서** old 에 넣어라(들여쓰기·공백까지). "
-        "다시 읽을 필요 없이 위 글자를 쓰면 된다."
+        "여러 줄을 번호로 바꾸려면 local_read_text_file 로 그 범위를 먼저 다시 읽어라."
         + _line_mode_hint(where, where + span - 1, misses)
     )
 
@@ -1625,7 +1665,8 @@ class LocalComputerTools:
         #: 판이 시작될 때 작업 폴더에 **이미 있던** 폴더(루트 기준 상대 경로). 「이 판이 만든 폴더」를 가리는 근거다.
         self._folders_at_start: dict[str, frozenset[str] | None] = {}
         #: (판, 파일) 마다 **글자 맞추기 편집이 연달아 못 맞춘 횟수**. 둘째부터 줄 범위 모드를 분명히 권한다. 맞으면 지운다.
-        self._edit_misses: dict[tuple[str, str], int] = {}
+        self._edit_misses: dict[tuple[str, str], _MissedEdit] = {}
+        self._file_commit_lock = threading.Lock()
         #: 판이 끝나면 띄울 파일(잡별 하나). `remember_to_open` / `open_pending`.
         self._pending_opens: dict[str, Path] = {}
         #: 사람이 자리와 이름까지 댄 산출물(잡별 하나) — 「바탕화면에 x.png 로 저장」. `expect_delivery`.
@@ -1807,6 +1848,7 @@ class LocalComputerTools:
                 "파일을 열어 눈으로 훑지 마라.",
                 {
                     "pattern": {"type": "string", "description": "정규식(파이썬 문법)"},
+                    "ast": {"type": "string", "description": "구조 패턴으로 찾을 때만 언어 이름. 예: python, typescript"},
                     "path": {"type": "string", "description": "찾을 뿌리 폴더"},
                     "extension": {"type": "string", "description": "예: .py — 좁힐수록 빠르다"},
                     "context": {
@@ -1901,16 +1943,23 @@ class LocalComputerTools:
             ),
             self._function(
                 "local_find_symbol",
-                "함수·클래스·상수 이름 하나로 **정의가 어디고 누가 부르는지** 찾는다(파이썬). "
+                "심볼 이름으로 정의와 이름이 일치하는 참조 후보를 찾는다. "
                 "정의는 문법으로 정확히 찾고 줄 범위를 같이 준다 — 그 줄만 읽으면 된다. "
                 "고치기 전에 이것부터 불러라: 무엇이 깨질지 먼저 보인다. "
                 "이름을 모르고 뭉뚱그려 찾을 때는 local_index_codebase, 글자 그대로 찾을 때는 local_grep.",
                 {
                     "path": {"type": "string", "description": "코드 저장소 절대 폴더"},
                     "symbol": {"type": "string", "description": "이름만. 예: monthly_fee (a.b 는 안 됨)"},
+                    "line": {"type": "integer", "minimum": 1, "description": "별칭·동명 확인에 쓸 파일의 줄"},
+                    "column": {"type": "integer", "minimum": 1, "description": "그 줄에서 이름을 짚는 글자 위치(1부터)"},
                     "max_references": {"type": "integer", "minimum": 5, "maximum": 200},
                 },
                 ["path", "symbol"],
+            ),
+            self._function(
+                "local_debug", "작업 폴더의 파이썬 파일을 실행해 첫 예외의 파일·줄·함수를 확인한다.",
+                {"path": {"type": "string"}, "args": {"type": "array", "items": {"type": "string"}}},
+                ["path"],
             ),
             self._function(
                 "local_write_file",
@@ -1953,6 +2002,7 @@ class LocalComputerTools:
                         "type": "string",
                         "description": "실행할 프로젝트의 절대 폴더 경로. 비우면 이 작업의 폴더에서 돈다.",
                     },
+                    "intermediate": {"type": "boolean", "description": "중간 pytest에만 영향받은 시험 선별. 최종 확인에서는 이 칸을 생략"},
                     # ★ 문자열도 받는다 (2026-09-20). 설명이 `python -m pytest -q` 처럼 보이니
                     #   모델은 그 모양대로 보낸다 — 배열만 받던 때 한 판에서 일곱 번 막혔다.
                     "command": {
@@ -2052,11 +2102,14 @@ class LocalComputerTools:
 
     @property
     def ollama_tools(self) -> list[dict[str, Any]]:
-        return list(self._definitions)
+        from . import code_services
+
+        return [item for item in self._definitions if item["function"]["name"] != "local_debug"
+                or code_services.debug_visible()]
 
     @property
     def names(self) -> set[str]:
-        return {str(item["function"]["name"]) for item in self._definitions}
+        return {str(item["function"]["name"]) for item in self.ollama_tools}
 
     def register(self, gateway: ToolGateway) -> None:
         handlers = {
@@ -2064,6 +2117,7 @@ class LocalComputerTools:
             "local_search_files": self.search_files,
             "local_read_text_file": self.read_text_file,
             "local_index_codebase": self.index_codebase,
+            "local_debug": self.debug,
             "local_find_symbol": self.find_symbol,
             "local_grep": self.grep_files,
             "local_write_document": self.write_document_file,
@@ -2089,6 +2143,7 @@ class LocalComputerTools:
             "local_search_files": RiskLevel.L1,
             "local_read_text_file": RiskLevel.L1,
             "local_index_codebase": RiskLevel.L1,
+            "local_debug": RiskLevel.L2,
             "local_find_symbol": RiskLevel.L1,
             "local_grep": RiskLevel.L1,
             "local_write_document": RiskLevel.L1,
@@ -2133,6 +2188,30 @@ class LocalComputerTools:
         gateway.approval_describers["local_install_app"] = self._install_app_describe
         # 문서 쓰기는 파일 이름만 받으면 `문서\\Sonjari` 에 쓴다 — 카드도 그 실제 자리를 보인다.
         gateway.approval_describers["local_write_document"] = self.describe_document_target
+        from . import code_consent, code_services
+        from .permissions import mode_of
+
+        def manual_risk(original):
+            def risk(arguments):
+                level = original(arguments)
+                job = self._job_id(arguments)
+                if job and (self.code_workspace(job) or code_services.code_job.get() == job) and mode_of(self.config) == "ask":
+                    return max(level, RiskLevel.L2)
+                return level
+            return risk
+
+        def consent_for(name, original):
+            def covered(arguments, job):
+                grant = code_consent.active.get()
+                return (grant is not None and original({**arguments, "__job_id": job}) < RiskLevel.L2
+                        and grant.covers(self, name, arguments, job))
+            return covered
+
+        code_risks = {"local_write_file": self._mutation_risk, "local_apply_edit": self._mutation_risk,
+                      "local_delete_file": self._delete_risk, "local_run_project_command": self._install_risk}
+        delegated_checks = {name: consent_for(name, original) for name, original in code_risks.items()}
+        code_risks.update({"local_write_document": self._document_risk, "local_edit_spreadsheet": self._mutation_risk,
+                           "local_edit_document": self._mutation_risk, "local_make_slide": lambda _: RiskLevel.L1})
         for definition in self._definitions:
             name = str(definition["function"]["name"])
             gateway.register(
@@ -2142,18 +2221,15 @@ class LocalComputerTools:
                     parameters=dict(definition["function"].get("parameters") or {}),
                     risk_level=risks[name],
                     handler=handlers[name],
+                    visible_in_catalog=code_services.debug_visible if name == "local_debug" else None,
+                    pre_approval_job_check=self._require_debug if name == "local_debug" else None,
+                    delegated_approval=delegated_checks.get(name),
                     enabled=self.config.local_computer_enabled,
                     dynamic_risk=(
-                        self._delete_risk
-                        if name == "local_delete_file"
-                        else self._document_risk
-                        if name == "local_write_document"
-                        else self._mutation_risk
-                        if name in {"local_write_file", "local_apply_edit", "local_edit_spreadsheet", "local_edit_document"}
+                        manual_risk(code_risks[name])
+                        if name in code_risks
                         else self._shell_risk
                         if name == "local_run_shell"
-                        else self._install_risk
-                        if name == "local_run_project_command"
                         else None
                     ),
                     inverse=(
@@ -2183,6 +2259,7 @@ class LocalComputerTools:
                         "local_read_document",
                         "local_index_codebase",
                         "local_find_symbol",
+                        "local_debug",
                         "local_write_file",
                         "local_apply_edit",
                         "local_delete_file",
@@ -3156,11 +3233,22 @@ class LocalComputerTools:
             temporary.unlink(missing_ok=True)
 
     def _commit_bytes(
-        self, path: Path, raw: bytes, *, job_id: str, action: str
+        self, path: Path, raw: bytes, *, job_id: str, action: str, expected_before: bytes | None = None
     ) -> dict[str, Any]:
         if len(raw) > self.config.local_file_max_bytes:
             raise ValueError("file_too_large")
-        before = path.read_bytes() if path.is_file() else None
+        with self._file_commit_lock:
+            before = path.read_bytes() if path.is_file() else None
+            result = self._commit_checked(path, raw, job_id, action, expected_before, before)
+        if result.get("changed") and result["verified"]:
+            result.update(code_checks.changes(path, before, raw, self._read_root(job_id)))
+        return result
+
+    def _commit_checked(
+        self, path: Path, raw: bytes, job_id: str, action: str, expected_before: bytes | None, before: bytes | None
+    ) -> dict[str, Any]:
+        if expected_before is not None and before != expected_before:
+            raise ValueError("edit_reread_required — 저장 직전 파일이 바뀌었다. local_read_text_file 로 다시 읽어라.")
         if before == raw:
             state = self._file_state(path)
             return {
@@ -3188,22 +3276,7 @@ class LocalComputerTools:
             },
         }
 
-    @staticmethod
-    def _decode_edit_text(raw: bytes) -> tuple[str, str]:
-        # utf-8-sig 는 BOM이 없는 UTF-8도 읽는다. 그걸 먼저 시도한 뒤 같은
-        # 이름으로 다시 인코딩하면 없던 BOM이 생긴다 — 내용은 같아 보여도 원본
-        # 바이트와 빌드 도구 동작이 달라진다. BOM은 실제로 있을 때만 보존한다.
-        encodings = (
-            ("utf-8-sig", "utf-8", "cp949", "euc-kr")
-            if raw.startswith(b"\xef\xbb\xbf")
-            else ("utf-8", "cp949", "euc-kr")
-        )
-        for encoding in encodings:
-            try:
-                return raw.decode(encoding), encoding
-            except UnicodeDecodeError:
-                continue
-        raise UnicodeError("text_encoding_not_supported")
+    _decode_edit_text = staticmethod(code_search.decode_edit_text)
 
     def write_file(self, arguments: dict[str, Any]) -> dict[str, Any]:
         CodeIndex.note_write()  # 저장소가 바뀌었을 수 있다 — 다음 색인 질의는 다시 훑는다(`CodeIndex.FRESH_REUSE_SEC`)
@@ -3214,6 +3287,9 @@ class LocalComputerTools:
         # ★ 이어 쓰기 (2026-11-09 · `truncated_call`). 긴 글(자막 2.2만 자)을 한 번에 담으면 출력 한도에서 인자가 잘린다 —
         #   앞부분을 쓰고 나머지를 같은 path 에 붙여 나눠 쓴다. 파일이 없으면 새로 쓰는 것과 같다.
         appended = bool(arguments.get("append")) and path.is_file()
+        missed = self._edit_misses.get((self._job_id(arguments), str(path)))
+        if missed and missed.repeated and not appended and path.is_file() and self._sha256_file(path) == missed.file_hash:
+            raise ValueError("edit_reread_required — 편집이 빗나간 파일이다. 고칠 범위를 local_read_text_file 로 다시 읽고 local_apply_edit 로 고쳐라.")
         if appended:
             raw = path.read_bytes() + raw
         result = self._commit_bytes(path, raw, job_id=self._job_id(arguments), action="local_write_file")
@@ -3239,7 +3315,7 @@ class LocalComputerTools:
         first_line = None if first_line is None else str(first_line)
         miss_key = (self._job_id(arguments), str(path))
         if not old and line_start is not None:
-            return self._apply_line_edit(path, text, encoding, arguments, line_start, line_end, first_line, new)
+            return self._apply_line_edit(path, raw, text, encoding, arguments, line_start, line_end, first_line, new)
         if not old:
             # ★ 거절은 **갈 곳을 같이 댄다** (2026-09-21 재측정: 이걸로 두 걸음을 버렸다).
             #   인자 이름만 던지면 모델은 같은 자리에서 다시 튕긴다 — 오늘 세 번째 자리다.
@@ -3252,7 +3328,11 @@ class LocalComputerTools:
             )
         occurrences = text.count(old)
         healed_by = ""
-        if occurrences == 0:
+        previous = self._edit_misses.get(miss_key)
+        file_hash = self._sha256_bytes(raw) if not occurrences else ""
+        call_hash = self._sha256_bytes(json.dumps([old, new]).encode()) if not occurrences else ""
+        repeat = previous and (previous.file_hash, previous.call_hash) == (file_hash, call_hash)
+        if occurrences == 0 and not repeat:
             # ★ 완전일치가 안 되면 **한 칸씩 내려가 본다** (2026-09-05).
             #   내려가도 못 찾으면, 최소한 **어디가 가까운지는 말해 준다.**
             wanted = old
@@ -3272,32 +3352,39 @@ class LocalComputerTools:
                 # 모델 왕복 중앙 2 회(≈20초)를 더 썼다. 정찰기는 1~2 초다.
                 # 틀리면 아래에서 글자로 걸러져 예전 실패로 떨어지므로 **느려질
                 # 수 있는 최악이 1~2 초**다.
-                healed = scout_find_anchor(text, wanted, config=self.config)
+                # 범위까지 지목했다면 추측한 다른 위치로 돌리지 않고 그 범위를 검증한다.
+                healed = scout_find_anchor(text, wanted, config=self.config) if line_start is None else ""
                 if healed and text.count(healed) == 1:
                     old, healed_by = healed, "scout"
                     occurrences = 1
                 else:
                     old = wanted
         if occurrences == 0:
-            misses = self._edit_misses[miss_key] = self._edit_misses.get(miss_key, 0) + 1
+            misses = previous.attempts + 1 if previous else 1
             message = _old_text_not_found_message(text, str(arguments.get("old") or ""), misses=misses)
             if line_start is not None:
                 # 글자는 끝내 안 맞았고 줄 번호를 줬다 — 줄 모드로 넘어간다. 그것도 거절이면 두 까닭을 같이 돌려준다
                 # (앞머리는 `old_text_not_found` 그대로 — 관문 · 되풀이 판정이 그 낱말로 가른다).
                 try:
-                    return self._apply_line_edit(path, text, encoding, arguments, line_start, line_end, first_line, new)
+                    return self._apply_line_edit(path, raw, text, encoding, arguments, line_start, line_end, first_line, new)
                 except ValueError as exc:
-                    raise ValueError(f"{message}\n줄 범위 모드도 안 됐다: {exc}") from exc
+                    message += f"\n줄 범위 모드도 안 됐다: {exc}"
+            # 한 호출 안의 줄 대체까지 실패해야 다음 편집부터 재독을 요구한다.
+            self._edit_misses[miss_key] = _MissedEdit(
+                misses, file_hash, call_hash, bool(repeat), previous.read_span if previous else None,
+                line_start is not None or bool(previous and previous.require_range_read),
+            )
             raise ValueError(message)
         if occurrences > 1:
             raise ValueError(f"old_text_not_unique:{occurrences}")
+        new = _new_in_line_endings_at(text, old, new)
         edited_text = text.replace(old, new, 1)
         broken = _python_syntax_break(path, text, edited_text)
         if broken:
             raise ValueError(broken)
         edited = edited_text.encode(encoding)
         result = self._commit_bytes(
-            path, edited, job_id=self._job_id(arguments), action="local_apply_edit"
+            path, edited, job_id=self._job_id(arguments), action="local_apply_edit", expected_before=raw
         )
         self._edit_misses.pop(miss_key, None)
         result["replacements"] = 1
@@ -3312,6 +3399,7 @@ class LocalComputerTools:
     def _apply_line_edit(
         self,
         path: Path,
+        raw: bytes,
         text: str,
         encoding: str,
         arguments: dict[str, Any],
@@ -3322,11 +3410,33 @@ class LocalComputerTools:
     ) -> dict[str, Any]:
         """줄 범위 모드로 편집한다(`_replace_line_range`). 거절은 ValueError 로 — 아무것도 쓰지 않는다."""
         edited_text, info = _replace_line_range(text, line_start, line_end, first_line, new)
+        missed = self._edit_misses.get((self._job_id(arguments), str(path)))
+        end = info["line_end"]
+        body = "\n".join(info["removed"].splitlines())
+        digest = self._sha256_bytes(body.encode("utf-8"))
+        reread = missed and missed.read_span == (line_start, end, digest)
+        if arguments.get("old") and not reread:
+            # 첫 줄이 같은 블록이 여럿일 수 있다. 따옴표 표기 차이만 풀어 모든 줄을 견준다.
+            quotes = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"'})
+            def comparable(value):
+                return [_unescape_quotes(line.strip().translate(quotes)) for line in value.splitlines()]
+            if comparable(str(arguments["old"])) != comparable(body):
+                raise ValueError(f"edit_reread_required — local_read_text_file 로 {line_start}~{end}줄 전체를 다시 읽어라.")
+        if missed:
+            # 실패 뒤 첫 줄만 같다고 다른 사람이 고친 범위까지 덮으면 안 된다.
+            same_single_line = not missed.require_range_read and end == line_start and self._sha256_bytes(raw) == missed.file_hash
+            if not same_single_line and not reread:
+                raise ValueError(f"edit_reread_required — local_read_text_file 로 line_start={line_start}, line_end={end} 범위를 다시 읽어라.")
+            lines = "\n" + "\n".join(text.splitlines()) + "\n"
+            block = "\n" + body + "\n"
+            if lines.find(block) != lines.rfind(block):
+                raise ValueError("old_text_not_unique — 같은 범위가 둘이다. 다른 앞뒤 줄까지 다시 읽어라.")
         broken = _python_syntax_break(path, text, edited_text)
         if broken:
             raise ValueError(broken)
         result = self._commit_bytes(
-            path, edited_text.encode(encoding), job_id=self._job_id(arguments), action="local_apply_edit"
+            path, edited_text.encode(encoding), job_id=self._job_id(arguments), action="local_apply_edit",
+            expected_before=raw,
         )
         self._edit_misses.pop((self._job_id(arguments), str(path)), None)
         result["replacements"] = 1
@@ -3864,6 +3974,13 @@ class LocalComputerTools:
                 "npm_config_yes": "false",
             }
         )
+        testmon_db = None
+        if arguments.get("intermediate") is True and not arguments.get("__declared_check"):
+            testmon_db = code_checks.testmon_database(executable, root, self._read_root(self._job_id(arguments)),
+                                                      self.config.data_dir, environment)
+        if testmon_db:
+            environment["TESTMON_DATAFILE"] = testmon_db
+            executable = [*executable[:3], "--testmon", *executable[3:]]
         started = time.monotonic()
         # ★ 글자로 바로 받지 않고 **바이트로 받아 우리가 읽는다** (2026-09-20).
         #   `PYTHONIOENCODING` 은 파이썬 자식만 고친다 — git·npm·cargo 는 여전히
@@ -3928,7 +4045,11 @@ class LocalComputerTools:
             "stderr": stderr,
             "timed_out": timed_out,
             "elapsed_sec": round(time.monotonic() - started, 3),
-            "verified": exit_code == 0 and not timed_out and not self_reported_failure,
+            "verified": not testmon_db and exit_code == 0 and not timed_out and not self_reported_failure,
+            **({"intermediate": True, "intermediate_passed": not failure_kind,
+                "test_selection": "testmon", "executed_command": executable,
+                "instruction": "영향받은 시험만 골랐다. 최종 확인은 intermediate 없이 원래 명령으로 실행하세요."}
+               if testmon_db else {}),
             "failure_kind": failure_kind,
             "failure_fingerprint": failure_fingerprint,
             "failed_targets": failed_targets,
@@ -5049,6 +5170,12 @@ class LocalComputerTools:
             },
         }
 
+    def _search_paths(self, root, extensions, excluded=SKIP_DIRECTORIES):
+        private = Path(self.config.data_dir).resolve()
+        def sensitive(path):
+            return path.is_relative_to(private) or self._is_sensitive(path)
+        return code_search.allowed_files(root, excluded, sensitive, extensions, self._GREP_MAX_BYTES)
+
     def grep_files(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """내용에서 **정규식**으로 찾는다. 파일:줄번호 + 앞뒤 맥락.
 
@@ -5071,72 +5198,26 @@ class LocalComputerTools:
         pattern = str(arguments.get("pattern") or "").strip()
         if not pattern:
             raise ValueError('pattern_required — `pattern` 에 찾을 글자를 넣어라. 예: {"pattern": "monthly_fee"} · 정규식도 된다. 이름으로 함수를 찾는 것이면 local_find_symbol 이 정의·참조까지 준다.')
+        language = str(arguments.get("ast") or "").strip().lower()
         flags = re.IGNORECASE if arguments.get("ignore_case") else 0
-        try:
-            needle = re.compile(pattern, flags)
-        except re.error as exc:
-            # 정규식이 틀렸다는 것과 못 찾았다는 것은 다른 사실이다.
-            raise ValueError(f"bad_pattern:{exc}") from exc
-        extension = str(arguments.get("extension") or "").strip().lower()
-        if extension and not extension.startswith("."):
-            extension = "." + extension
-        context = max(0, min(int(arguments.get("context") or 0), 5))
+        if not language:
+            try:
+                needle = re.compile(pattern, flags)
+            except re.error as exc:
+                raise ValueError(f"bad_pattern:{exc}") from exc
+        extension = str(arguments.get("extension") or "").strip().lower().lstrip(".")
+        extensions = {"." + extension} if extension and root.is_dir() else set()
         maximum = max(1, min(int(arguments.get("max_results") or 40), 200))
-
-        hits: list[dict[str, Any]] = []
-        scanned = files = 0
-        truncated = False
-        # ★ `path` 가 **파일 하나**면 그 파일만 본다 (2026-10-04 사다리 L2 — 「grep 이 0건으로 나왔네요」).
-        #   폴더처럼 훑으면 아무것도 안 나와 0건·「훑은 파일 안에는 없다」가 됐다 — 있는 것을 없다고 한 셈이다.
-        #   모델은 방금 쓴 `index.html` 안에서 찾으려던 것이었고, 두 걸음을 버린 뒤 파일을 통째로 읽었다.
-        single_file = Path(root).is_file()
-        walker: Any = [(str(Path(root).parent), [], [Path(root).name])] if single_file else os.walk(root)
-        if single_file:
-            extension = ""
-        for current, directories, names in walker:
-            current_path = Path(current)
-            directories[:] = [
-                name for name in directories
-                if name.lower() not in SKIP_DIRECTORIES
-                and not name.startswith(".")
-                and not self._is_sensitive(current_path / name)
-            ]
-            for name in names:
-                item = current_path / name
-                if extension and item.suffix.lower() != extension:
-                    continue
-                if self._is_sensitive(item):
-                    continue
-                files += 1
-                if files > self._GREP_MAX_FILES:
-                    truncated = True
-                    break
-                try:
-                    if item.stat().st_size > self._GREP_MAX_BYTES:
-                        continue
-                    lines = item.read_text(encoding="utf-8", errors="replace").splitlines()
-                except (OSError, ValueError):
-                    continue
-                scanned += 1
-                for index, line in enumerate(lines):
-                    if not needle.search(line):
-                        continue
-                    low, high = max(0, index - context), min(len(lines), index + context + 1)
-                    hits.append(
-                        {
-                            "path": str(item),
-                            "line": index + 1,
-                            "text": line[:400],
-                            "context": [l[:400] for l in lines[low:high]] if context else [],
-                        }
-                    )
-                    if len(hits) >= maximum:
-                        truncated = True
-                        break
-                if len(hits) >= maximum:
-                    break
-            if truncated or len(hits) >= maximum:
-                break
+        context = max(0, min(int(arguments.get("context") or 0), 5))
+        allowed = self._search_paths(root, extensions)
+        if language:
+            paths = list(islice(allowed, self._GREP_MAX_FILES + 1))
+            hits, scanned, limited = code_search.structural_hits(paths[:self._GREP_MAX_FILES], language,
+                                                                  pattern, maximum, context, root)
+            truncated = limited or len(paths) > self._GREP_MAX_FILES
+        else:
+            hits, scanned, truncated = code_search.text_hits(allowed, needle, pattern, flags, root, maximum,
+                                                              context, self._GREP_MAX_FILES)
         payload: dict[str, Any] = {
             "action": "local_grep",
             "pattern": pattern,
@@ -5301,7 +5382,7 @@ class LocalComputerTools:
 
     def find_symbol(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """이름 하나로 정의·참조·줄 범위. 「고치면 어디가 깨지나」에 답하는 자리다."""
-        from .symbol_index import find_symbol as _find
+        from .symbol_index import SYMBOL_EXTENSIONS, find_symbol as _find
 
         root = self._resolve_workspace_path(arguments)
         # ★ 파일을 줬으면 **그 파일이 든 작업 폴더**에서 찾는다 (2026-10-09 새벽 · 판 hw3 — `directory_required` 로 두 번 튕겼다).
@@ -5310,16 +5391,46 @@ class LocalComputerTools:
         if given_file is not None:
             code_root = self._code_workspaces.get(self._job_id(arguments))
             root = Path(code_root) if code_root is not None and Path(code_root) in given_file.parents else given_file.parent
+        search_root = root
+        if given_file is not None and not any(root.is_relative_to(parent) for parent in self._read_scope()):
+            search_root = given_file  # 파일 하나만 허용한 경우에는 형제 파일로 넓히지 않는다.
         if not root.is_dir():
             raise NotADirectoryError("directory_required")
         found = _find(
             root,
             str(arguments.get("symbol") or ""),
             max_references=max(5, min(int(arguments.get("max_references") or 60), 200)),
+            files=self._search_paths(search_root, SYMBOL_EXTENSIONS, SKIP_DIRECTORIES | SKIP_DIRS),
         )
-        if given_file is not None and isinstance(found, dict):
+        if given_file is not None and search_root != given_file and isinstance(found, dict):
             found = {**found, "note": f"path 가 파일({given_file.name})이라 그 파일이 든 폴더({root})에서 찾았다. 다음부터는 폴더를 줘라."}
+        if found.get("ok") and ("line" in arguments or "column" in arguments):
+            from . import code_services
+
+            paths = self._search_paths(search_root, SYMBOL_EXTENSIONS, SKIP_DIRECTORIES | SKIP_DIRS)
+            found["semantic"] = code_services.semantic(root, given_file, arguments, paths, configs_allowed=search_root.is_dir())
+            if found["semantic"]["status"] == "resolved":
+                found.pop("note", None)
         return found
+
+    def _require_debug(self, arguments, job_id):
+        from . import code_services
+
+        if not job_id or code_services.debug_job.get() != job_id or job_id not in self._code_workspaces:
+            raise PermissionError("debug_request_required")
+        if not code_services.adapter():
+            raise ValueError("debugpy_unavailable")
+
+    def debug(self, arguments):
+        from . import code_services
+
+        job = self._job_id(arguments)
+        self._require_debug(arguments, job)
+        root = Path(self._code_workspaces[job]).resolve()
+        file = self._resolve_workspace_path(arguments)
+        if file.suffix.lower() != ".py" or not file.is_file() or not file.is_relative_to(root):
+            raise PermissionError("debug_file_not_in_scope")
+        return code_services.debug(root, file, arguments, self._search_paths(root, {".py"}))
 
     def index_codebase(self, arguments: dict[str, Any]) -> dict[str, Any]:
         # ★ `path` 를 안 줘도 **잡에 묶인 코드 작업 폴더**를 색인한다 (2026-09-21, 노트북 4B).
@@ -5527,6 +5638,12 @@ class LocalComputerTools:
         사용자가 "이 PDF 읽어줘"라고 지목한 경우라 잘라 내면 안 된다.
         """
         arguments = dict(arguments)
+        ref = str(arguments.get("path") or "")
+        if ref.startswith("result://"):
+            from .result_budget import ResultFiles
+
+            return ResultFiles(self.config.data_dir).page(self._job_id(arguments), ref,
+                                                          int(arguments.get("max_chars") or 2000))
         if isinstance(arguments.get("paths"), list) and arguments.get("paths"):
             return self._read_many_text_files(arguments)
         arguments.setdefault("max_chars", SURVEY_READ_CHARS)
@@ -5539,12 +5656,21 @@ class LocalComputerTools:
         result = self._keep_source_layout(result, arguments)
         content = str(result.get("content") or "")
         if wanted_start or wanted_end:
-            return self._slice_lines(result, wanted_start, wanted_end)
+            result = self._slice_lines(result, wanted_start, wanted_end)
+            if not arguments.get("__batched_read"):
+                self._remember_edit_range(arguments, result)
+            return result
         if find_terms:
             return self._find_in_text_file(result, find_terms)
         result["line_start"] = 1
         result["line_end"] = content.count("\n") + (1 if content else 0)
         return self._attach_outline(result)
+
+    def _remember_edit_range(self, arguments: dict[str, Any], result: dict[str, Any]) -> None:
+        missed = self._edit_misses.get((self._job_id(arguments), str(result.get("path") or "")))
+        if missed and not result.get("truncated") and not result.get("error"):
+            digest = self._sha256_bytes(result["content"].encode("utf-8"))
+            missed.read_span = (result["line_start"], result["line_end"], digest)
 
     #: 한 번에 묶어 읽는 파일 수와 합친 본문의 끝.
     _READ_MANY_MAX_FILES = 12
@@ -5577,7 +5703,8 @@ class LocalComputerTools:
         budget = self._READ_MANY_MAX_CHARS
         for item in items:
             # 하네스가 붙인 칸(`__job_id` 등)은 파일마다 그대로 넘긴다 — 작업 자리 · 허용 범위가 그걸로 갈린다.
-            one = {**{key: value for key, value in arguments.items() if key.startswith("__")}, **item, "max_chars": per_file}
+            one = {**{key: value for key, value in arguments.items() if key.startswith("__")},
+                   **item, "max_chars": per_file, "__batched_read": True}
             try:
                 got = self.read_text_file(one)
             except Exception as exc:  # noqa: BLE001 — 한 파일이 안 되어도 나머지는 읽는다
@@ -5585,6 +5712,9 @@ class LocalComputerTools:
                 blocks.append(f"=== {item['path']} — 못 읽음: {str(exc)[:200]}")
                 continue
             content = str(got.get("content") or "")[: max(0, budget)]
+            # 묶음의 글자 상한에서 잘렸으면 실제로 읽은 전체 범위가 아니다.
+            if (item.get("line_start") or item.get("line_end")) and content == got.get("content"):
+                self._remember_edit_range(one, got)
             budget -= len(content)
             files.append({
                 "path": str(got.get("path") or item["path"]), "ok": True,
@@ -5664,7 +5794,12 @@ class LocalComputerTools:
     ) -> dict[str, Any]:
         path = str(result.get("path") or "")
         try:
-            lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+            raw = Path(path).read_bytes()
+            try:
+                text, _ = self._decode_edit_text(raw)
+            except UnicodeError:
+                text = raw.decode("utf-8", errors="replace")
+            lines = text.splitlines()
         except OSError as exc:
             result["error"] = str(exc)[:200]
             return result

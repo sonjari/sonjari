@@ -6,8 +6,9 @@ import pytest
 
 from alture_jarvis.config import JarvisConfig
 from alture_jarvis.events import EventBus
-from alture_jarvis.jobs import JobStore
+from alture_jarvis.jobs import ApprovalRequired, JobStore
 from alture_jarvis.local_computer import LocalComputerTools
+from alture_jarvis.permissions import MODES, mode_of
 from alture_jarvis.tool_gateway import ToolGateway
 
 
@@ -171,18 +172,35 @@ def test_zero_exit_with_an_explicit_fail_marker_is_not_verified(tmp_path: Path) 
     assert len(result["failure_fingerprint"]) == 16
 
 
-def test_code_workspace_can_delete_its_temporary_probe_without_approval(tmp_path: Path) -> None:
+def _use_mode(local, gateway, mode):
+    for key, value in MODES[mode]["settings"].items():
+        setattr(local.config, key, value)
+    gateway.auto_approve_reversible = local.config.approval_auto_reversible
+    gateway.auto_approve_all = local.config.approval_bypass_enabled
+    gateway.auto_approve_shell = local.config.shell_autorun_enabled
+    gateway.write_enabled = local.config.local_write_enabled
+    assert mode_of(local.config) == mode
+
+
+@pytest.mark.parametrize("mode", ["ask", "workspace", "reversible"])
+def test_code_workspace_deletes_its_temporary_probe_according_to_mode(tmp_path: Path, mode: str) -> None:
     project, local, gateway = _stack(tmp_path)
+    _use_mode(local, gateway, mode)
     probe = project / "_jarvis_probe.py"
     probe.write_text("print('probe')\n", encoding="utf-8")
     local.authorize_code_workspace("code-cleanup", str(project))
 
-    result = gateway.execute(
-        "local_delete_file", {"path": "_jarvis_probe.py"}, job_id="code-cleanup",
-    )
+    args = {"path": "_jarvis_probe.py"}
+    if mode == "ask":
+        with pytest.raises(ApprovalRequired) as pending:
+            gateway.execute("local_delete_file", args, job_id="code-cleanup")
+        assert probe.read_text(encoding="utf-8") == "print('probe')\n"
+        gateway.store.decide_approval(pending.value.nonce, True)
+    result = gateway.execute("local_delete_file", args, job_id="code-cleanup")
 
     assert result.ok is True
-    assert result.risk_level == "L1"
+    assert result.risk_level == ("L2" if mode == "ask" else "L1")
+    assert len(gateway.store.list_approvals()) == (1 if mode == "ask" else 0)
     assert result.result["verified"] is True
     assert not probe.exists()
 

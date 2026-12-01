@@ -2,10 +2,10 @@ import { lang, t } from "./i18n";
 import { setSlideFontBase } from "./workspace/slideFonts";
 import { isFailureNotice, jobFailureText } from "./workspace/jobFailure";
 import { foldNarration } from "./workspace/foldNarration";
-import { NO_PAINT, SETTLE_MAX_MS, isSettling, onAnswerPainted, onAnswerReset, onHeadJobDone, type PaintState } from "./workspace/settling";
+import { NO_PAINT, SETTLE_MAX_MS, isSettling, onAnswerPainted, onAnswerReset, onHeadJobDone, reloadOnAppend, type PaintState } from "./workspace/settling";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  Brain, ChevronsDownUp, Code2, FileText, FolderOpen, HandHelping, Image, Loader2, Mic, Monitor, Paperclip, Send, ShieldCheck, Square, X,
+  Brain, ChevronsDownUp, Code2, FileText, FolderOpen, HandHelping, Image, Loader2, Mic, Monitor, Send, ShieldCheck, Square, X,
 } from "lucide-react";
 import { ChangeEvent, ClipboardEvent, DragEvent, FormEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -35,8 +35,10 @@ import { friendlyModelName } from "./setup/modelNames";
 import { ComputerPane, ThinkingTrace } from "./workspace/ComputerPane";
 import { applyDeckEvent, type DeckState } from "./workspace/DeckStage";
 import { applyGen3dEvent, type Gen3dState } from "./workspace/gen3dState";
+import { useGenImageStage } from "./workspace/useGenImageStage";
 import type { Gen3dLoad } from "./workspace/Gen3dStage";
-import { ApprovalCard, ContinuationCard, PackEnableCard, PackResultLine, QuestionCard, type PackFetchProgress } from "./workspace/DecisionCards";
+import { ApprovalCard, ContinuationCard, GenImageModelsAskCard, isGenImageModelsAsk, PackEnableCard, PackResultLine, QuestionCard, type PackFetchProgress } from "./workspace/DecisionCards";
+import { GenImageModelsCard } from "./workspace/GenImageModelsCard";
 import { packFetchProgress } from "./workspace/PackModels";
 import { OVERLAY_MAX_WIDTH, useNarrow } from "./workspace/useNarrow";
 import { MessageView } from "./workspace/MessageView";
@@ -46,6 +48,7 @@ import { PrefillLine, type Prefill } from "./workspace/PrefillLine";
 import { VoiceMeter } from "./workspace/VoiceMeter";
 import { Sidebar } from "./workspace/Sidebar";
 import { TakeoverRelay, type HandoffOrigin, type TakeoverDirection, type TakeoverRelayStage } from "./workspace/TakeoverRelay";
+import { Mover } from "./workspace/Mover";
 import { Welcome } from "./workspace/Welcome";
 import { ReceiptCard } from "./workspace/ReceiptCard";
 import { UpdateBar } from "./workspace/UpdateBar";
@@ -64,6 +67,7 @@ import { createClaudeLane } from "./claudeAgent/setup";
 import { withClaudeLane } from "./claudeAgent/withClaudeLane";
 import { brainFor, claudeButtonLabel, isClaudeBrain, setBrain as saveBrain, type Brain as BrainChoice } from "./claudeAgent/brain";
 import { PermissionModePicker } from "./workspace/PermissionModePicker";
+import { PlusMenu } from "./workspace/PlusMenu";
 import { RecipeLearnPanel, SlashMenu } from "./workspace/RecipeLearnPanel";
 import { applyLearnEvent, idleLearn, slashKey, slashMenu, type LearnState } from "./recipeLearn";
 import { ReasoningPicker, loadReasoningChoice, saveReasoningChoice, type ReasoningChoice } from "./workspace/ReasoningPicker";
@@ -321,6 +325,8 @@ export function WorkspaceApp() {
   // 팩 켜기 결과 한 줄(2026-11-16 · ADR-PACK-1) — 카드가 접힌 자리. 맡김으로 켠 것도 여기 뜬다(끄기 = 되돌리기).
   const [packResult, setPackResult] = useState<{ pack: string; name: string; state: "on" | "declined" | "failed"; toolCount?: number; delegated?: boolean; fetching?: boolean } | null>(null);
   const [packUndoBusy, setPackUndoBusy] = useState(false);
+  // 그림 모델 받기(11-26 밤) — 채팅 안 카드에서 「받기」를 누른 뒤 같은 자리에 받는 진행(받기 카드 그대로 · 백엔드 상태 읽기로만 채움).
+  const [genImageFetchLine, setGenImageFetchLine] = useState(false);
   // 「켜고 받기」 뒤 받는 진행(11-16 저녁) — 결과 한 줄 자리에 「받는 중 n/m · GB」 → 「켜짐 · 준비됨」. 백엔드 상태 읽기로만 채운다.
   const [packFetch, setPackFetch] = useState<PackFetchProgress | null>(null);
   useEffect(() => {
@@ -415,6 +421,8 @@ export function WorkspaceApp() {
   // 「쓰는 법」 쇼(2026-10-27) — 처음 쓰는 사람에게 저절로 한 번, 사이드바 「쓰는 법」으로 언제든. 저절로 떠 있는 동안은 「바뀐 것」 줄을 접어 둔다.
   const [usageShowOpen, setUsageShowOpen] = useState(false);
   const [usageShowActive, setUsageShowActive] = useState(false);
+  // 12-01: 업데이트 뒤 바깥 검색 카드 — 「바뀐 것」 창의 판 번호 · 떠 있음을 받아 겹치지 않게 뒤에 띄운다.
+  const [, setWhatsNewState] = useState({ version: "", modal: false });
   useEffect(() => {
     if (!isTauri()) return;
     let stop: (() => void) | undefined;
@@ -477,6 +485,11 @@ export function WorkspaceApp() {
   const [outputs, setOutputs] = useState<Record<string, JobOutput[]>>({});
   const [undoOffers, setUndoOffers] = useState<UndoOffer[]>([]);
   const clientRef = useRef<JarvisClient | null>(null);
+  // 승인 카드의 완성 화면 사진(레시피 발행 · 2026-11-26) — 받아서 blob 주소로(CSP 가 blob: 만 연다).
+  const loadApprovalShot = useCallback(async (nonce: string): Promise<string | null> => {
+    const blob = await clientRef.current?.fetchApprovalShot(nonce).catch(() => null);
+    return blob ? URL.createObjectURL(blob) : null;
+  }, []);
   // 부탁 전 준비 상태 — 모델 칩의 자리 그림이 말한다(11-08 · 입력창 위 노란 카드 대신).
   const readiness = useReadiness(clientRef.current, connected);
   // 창이 본체보다 먼저 떠서 첫 읽기가 연결 실패로 끝났는가 — 연결되면 다시 읽고 그 오류 줄을 지운다(2026-10-26 「Failed to fetch」가 남음).
@@ -943,6 +956,13 @@ export function WorkspaceApp() {
           setLearn((current) => applyLearnEvent(current, event.event, payload));
           return;
         }
+        // 뒤에서 끝난 팩 결과 글이 대화에 붙었다(11-27) — 지금 그 대화를 보고 답을 쓰는 중이 아니면 다시 읽는다(`reloadOnAppend`).
+        if (event.event === "conversation_appended") {
+          if (reloadOnAppend(paintRef.current, String(payload.session_id ?? ""), sessionRef.current, activeJobRef.current, pendingRef.current.length)) {
+            void loadConversation(sessionRef.current, client);
+          }
+          return;
+        }
         // 클로드가 손자리에게 맡긴 판의 상태 — 지금 보는 판이 아니어도 적어 둔다(돌아와 열면 카드가 그대로 있게).
         if (event.event === "claude_handoff") {
           if (jobId) setHandoffs((rows) => ({ ...rows, [jobId]: (payload.handoffs ?? []) as ClaudeHandoff[] }));
@@ -953,11 +973,20 @@ export function WorkspaceApp() {
         //   브라우저 일을 맡기면 크롬이 무대에 뜨는 것처럼(대표). 사람 일이 돌고 있으면 화면을 뺏지 않는다.
         if (event.event === "gen3d_stage") {
           if (!jobId) return;
+          genImage.noteGen3d(jobId);
           setGen3ds((rows) => {
             const next = applyGen3dEvent(rows[jobId], payload);
             return next ? { ...rows, [jobId]: next } : rows;
           });
           if (jobId.startsWith("gen3d:") && !activeJobRef.current) setLastJobId(jobId);
+          return;
+        }
+        // 그림 무대(11-26 「현상」) — 3D 무대와 같은 길. 클로드가 MCP 로 바로 부른 그림(`genimage:<그림 판>`)도 사람 일이 없으면 띄운다.
+        //   화면에서 + 로 연 판(`genimage:new-…`)은 이미 그 판을 보고 있다.
+        if (event.event === "genimage_stage") {
+          if (!jobId) return;
+          genImage.apply(jobId, payload);
+          if (jobId.startsWith("genimage:") && !jobId.startsWith("genimage:new-") && !activeJobRef.current) setLastJobId(jobId);
           return;
         }
         // 받기·자동 적용은 설정 창이 닫혀 있어도 서버에서 끝난다.
@@ -1110,6 +1139,10 @@ export function WorkspaceApp() {
           if ((payload as { reason?: string }).reason === "delegated_by_person") return;
           const notice = payload as unknown as AutoApprovedNotice;
           setAutoApproved({ ...notice, at: Date.now() });
+          return;
+        }
+        if (event.event === "genimage_models_fetching") {
+          setGenImageFetchLine(true);
           return;
         }
         if (event.event === "pack_enabled_by_request") {
@@ -1636,6 +1669,9 @@ export function WorkspaceApp() {
   //   그대로 남아 있었다. 그 칸은 지금 보는 대화의 것이어야 한다 — 대화가 바뀌면 비운다(돌고 있는 판은 그대로 따라온다).
   useEffect(() => { setLastJobId(activeJobRef.current || ""); }, [sessionId]);
   const computerJobId = activeJobId || lastJobId;
+  // 그림 무대(11-26) — 알림 · 대기 무대 · 단추 길. 무대 자리는 3D · 장표와 같은 컴퓨터 칸이다.
+  const openComputerForImage = useCallback(() => setComputerDismissed(false), []);
+  const genImage = useGenImageStage({ clientRef, setLastJobId, openComputer: openComputerForImage });
   // 작업 창이 보일 모드·폴더 — 바깥 AI 가 맡긴 판이면 그 판의 것(`paneContext`).
   const pane = paneContext(jobs.find((item) => item.id === computerJobId), { mode: workspaceMode, codeWorkspace });
   // ★ 좁은 창(인수인계 H2-C): 컴퓨터 칸은 옆에 설 자리가 없어 대화를 덮는다. 그래서 일이 시작돼도 **저절로 안 열고**,
@@ -1713,6 +1749,8 @@ export function WorkspaceApp() {
   }, [browserInJob, activeJobId, stageHold, browserControl]);
   // 3D 를 만드는 판은 처음부터 무대로 편다 — 자라나는 모습이 이 일의 얼굴이다(11-14).
   const gen3dInJob = Boolean(computerJobId && gen3ds[computerJobId]);
+  // 그림도 처음부터 무대로 편다 — 떠오르는 모습이 이 일의 얼굴이다(11-26 「현상」). 3D 와 한 판이면 나중에 알림이 온 쪽이 주인.
+  const genImageView = genImage.showFor(computerJobId, gen3dInJob);
   // 좁은 창(화면 반으로 나눠 쓸 때)에서도 3D 일은 컴퓨터 칸을 저절로 연다 — 대화를 덮고 무대만 창 비율에 맞춰 보인다
   //   (11-14 대표 「3D 특화는 손자리의 컴퓨터만 그 비율에 맞게」). 사람이 닫으면 그 판 동안은 닫힌 채 둔다.
   // 3D(· 나중엔 영상)를 굽는 동안 입력창은 흐리게 잠근다 — 그래픽카드가 그 일 하나에 붙잡혀 있어 다른 일을 받으면
@@ -1727,11 +1765,11 @@ export function WorkspaceApp() {
     if (gen3dInJob) gen3dUserClosed.current = computerJobId;
     setComputerDismissed(true);
   };
-  const stageAllowed = (workspaceMode === "cowork" || unityInJob || gen3dInJob) && computerOpen && !overlayComputer;
+  const stageAllowed = (workspaceMode === "cowork" || unityInJob || gen3dInJob || Boolean(genImageView)) && computerOpen && !overlayComputer;
   // ★ 2026-09-26: 사람만 열 수 있는 문(로그인·사람 확인·결제) 앞에서 잡은 워커를 놓고 기다린다 — 그 순간 「일 끝」으로 보고
   //   무대를 접으면, 사람이 할 곳이 사라진다. 문이 열려 있는 동안은 무대를 편다.
   const gateOpen = Boolean(attention && HUMAN_GATE_CODES.has(attention.code));
-  const stage = stageAllowed && (stageOverride ?? (stageHold || browserControl || gateOpen || gen3dInJob));
+  const stage = stageAllowed && (stageOverride ?? (stageHold || browserControl || gateOpen || gen3dInJob || Boolean(genImageView)));
   const takeOverHere = useCallback(() => {
     setStageOverride(null);
     setBrowserControl(true);
@@ -2140,7 +2178,7 @@ export function WorkspaceApp() {
 
       const job = await client.sendChat(
         prepared.prompt, nextSession, [], "screen", "workspace", "cowork", "", visiblePrompt,
-        prepared.direction ?? direction,
+        prepared.direction ?? direction, "", false, prepared.reference ?? "",
       );
       if (!pendingRef.current.some((item) => item.jobId === job.id)) {
         syncPending([...pendingRef.current, {
@@ -2230,6 +2268,7 @@ export function WorkspaceApp() {
       await client.decideApproval(nonce, approve, answer);
       if (packCard && !approve) setPackResult({ pack: packCard.pack || "", name: packCard.name || packCard.pack || "", state: "declined" });
       // 손자리 안 일이 청한 카드는 다시 돌며 켜고 받는다(바깥 카드는 「팩 켜짐」 알림이 온다) — 누른 그 자리에서 받는 진행을 보인다.
+      if (approve && isGenImageModelsAsk(approval)) setGenImageFetchLine(true);
       if (packCard && approve && packCard.fetch_on_enable && approval?.job_id) {
         setPackResult({ pack: packCard.pack || "", name: packCard.name || packCard.pack || "", state: "on", fetching: true });
       }
@@ -2414,7 +2453,7 @@ export function WorkspaceApp() {
       <section className={`workspace-main${takeoverStage === "transfer" && takeoverOffer ? " relay-transition" : ""}`}>
         <HealthBar client={clientRef.current} />
         <UpdateBar client={clientRef.current} />
-        <WhatsNewBar client={clientRef.current} hold={usageShowActive} />
+        <WhatsNewBar client={clientRef.current} hold={usageShowActive} onState={setWhatsNewState} />
         <PilotAuthBar enabled={pilotMode} />
         <header className="workspace-header">
           <div className="workspace-heading">
@@ -2623,6 +2662,20 @@ export function WorkspaceApp() {
                   onDecide={(ok, delegate) => void decideApproval(ok, undefined, delegate)}
                 />
               )}
+              {/* 그림 모델 받기 — 그리기 전에 채팅 안 카드(11-26 밤 대표). 떠 있는 창(+ 메뉴 카드)이 아니라 대화 줄기 안. */}
+              {approval && isGenImageModelsAsk(approval) && (
+                <GenImageModelsAskCard
+                  approval={approval}
+                  busy={decisionBusy}
+                  cardRef={decisionRef}
+                  onDecide={(ok) => void decideApproval(ok)}
+                />
+              )}
+              {!approval && genImageFetchLine && clientRef.current && (
+                <div className="spine-node genimage-fetch-line" data-testid="genimage-fetch-line">
+                  <GenImageModelsCard client={clientRef.current} onClose={() => setGenImageFetchLine(false)} />
+                </div>
+              )}
               {!approval && packResult && (
                 <PackResultLine
                   name={packResult.name}
@@ -2643,7 +2696,7 @@ export function WorkspaceApp() {
                   onClose={() => setPackResult(null)}
                 />
               )}
-              {approval && approval.tool_name !== ASK_USER_TOOL && approval.target?.kind !== "pack_enable" && (
+              {approval && approval.tool_name !== ASK_USER_TOOL && approval.target?.kind !== "pack_enable" && !isGenImageModelsAsk(approval) && (
                 <ApprovalCard
                   approval={approval}
                   preview={approvalPreview}
@@ -2655,6 +2708,7 @@ export function WorkspaceApp() {
                   onApproveAndRelax={permissionModes && permissionModes.mode === "ask"
                     ? () => void approveAndRelax()
                     : undefined}
+                  loadShot={loadApprovalShot}
                 />
               )}
               {!approval && continuation && (
@@ -2667,6 +2721,9 @@ export function WorkspaceApp() {
                 />
               )}
             </div>
+          )}
+          {workspaceMode === "cowork" && !pilotMode && connected && clientRef.current && (
+            <Mover client={clientRef.current} />
           )}
         </div>
 
@@ -2749,16 +2806,18 @@ export function WorkspaceApp() {
               {/* 작성칸 밑에 늘 떠 있던 「PDF · Office · 문서 · 이미지, 최대 6개/각 32MB」를
                   지우면서 그 사실을 여기로 옮겼다. 정보를 없앨 때는 갈 곳을 먼저
                   만든다 — 안 그러면 지운 게 아니라 잃은 것이다. */}
-              <button
-                type="button"
-                className="attach-button"
-                onClick={() => fileRef.current?.click()}
-                disabled={attachments.length >= 6}
-                title={attachments.length >= 6
-                  ? t("첨부는 6개까지입니다")
-                  : t("파일 첨부 — PDF · Office · 문서 · 이미지, 6개까지 각 32MB")}
-                aria-label={t("파일 첨부")}
-              ><Paperclip size={17} /></button>
+              {/* 2026-11-24: 클립 단추 → + 단추(파일 첨부 · 그림 만들기 · 켜진 팩). 첨부 규격은 차림표 항목 설명으로 옮겼다. */}
+              <PlusMenu
+                onAttach={() => fileRef.current?.click()}
+                attachDisabled={attachments.length >= 6}
+                onPrefill={(text) => {
+                  setDraft((prev) => (prev.trim() ? `${text}${prev}` : text));
+                  requestAnimationFrame(() => { const el = draftRef.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } });
+                }}
+                listPacks={clientRef.current ? () => clientRef.current!.listPacks() : undefined}
+                client={clientRef.current}
+                onImageStage={genImage.openIdle}
+              />
               {/* 여기까지 마이크가 없어서, 말로 시키려면 F9를 누르거나 우측 하단
                   오브를 찾아 눌러야 했다. 켜짐 여부는 서버 상태(listening)를 그대로
                   비춘다 — 화면이 따로 기억하지 않는다. */}
@@ -2871,6 +2930,13 @@ export function WorkspaceApp() {
           onStageToggle={stageAllowed ? () => setStageOverride(!stage) : undefined}
           onControlChange={setBrowserControl}
           deck={computerJobId ? decks[computerJobId] : undefined}
+          genImage={genImageView}
+          genImageLoad={genImage.load}
+          genImageActions={genImageView ? genImage.actionsFor(computerJobId, genImageView) : undefined}
+          genImageNotice={genImage.notices[computerJobId] || undefined}
+          genImageRehearsal={genImage.rehearsal(computerJobId)}
+          onGenImageDraw={(request) => void genImage.draw(computerJobId, request)}
+          onGenImageShape={(shape) => genImage.setShape(computerJobId, shape)}
           gen3d={computerJobId ? gen3ds[computerJobId] : undefined}
           gen3dLoad={gen3dLoad}
           onGen3dPick={computerJobId

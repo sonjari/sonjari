@@ -248,7 +248,7 @@ def test_card_carries_pack_json_and_size(tmp_path: Path) -> None:
     registry = tools.registry
     win = model_bytes(registry.packs["gen3d"], ("win", "x64"))
     mac = model_bytes(registry.packs["gen3d"], ("macos", "arm64"))
-    assert win - mac == 715040905 - 1788647, "이 기계용 실행기만 센다"
+    assert win - mac == 715040905 - 1788647 + 11009738144, "이 기계용 실행기만 센다(+ 윈도우 전용 Pixal3D 무게 11-24)"
     assert model_bytes(registry.packs["animator"]) == 0
 
 

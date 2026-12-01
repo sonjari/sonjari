@@ -370,8 +370,21 @@ class VisionService:
             self._status.update({"running": False, "ready": False, "capture_ready": False})
             self._condition.notify_all()
 
+    #: YOLO 를 읽기 전에 본체가 켜진 뒤 기다리는 초(11-24). 켜자마자 읽다가 네이티브 접근 위반으로 본체가 통째로 죽었다
+    #: — 01:32 · 02:03 · 03:40 · 18:35 네 번 모두 `torch.load`(vision.py `_inference_loop`) · 모두 WSL 을 막 내린 직후(짐작 · 확정 전).
+    MODEL_LOAD_DELAY_SEC = 30.0
+
     def _inference_loop(self) -> None:
         try:
+            # 첫 화면이 들어온 뒤에만, 그리고 켜진 지 MODEL_LOAD_DELAY_SEC 이 지난 뒤에만 모델을 읽는다.
+            # 카메라가 없으면 끝내 읽지 않는다(메모리도 아낀다). 원래도 첫 화면 전에는 inference_ready 가 False 였다 — 동작은 같다.
+            started = time.monotonic()
+            with self._condition:
+                while (self._latest_frame is None or time.monotonic() - started < self.MODEL_LOAD_DELAY_SEC) \
+                        and not self._stop.is_set():
+                    self._condition.wait(timeout=0.25)
+            if self._stop.is_set():
+                return
             from ultralytics import YOLO
 
             model = YOLO(self.config.vision_model)

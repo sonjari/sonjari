@@ -150,3 +150,88 @@ def check_image(path: Path) -> dict[str, Any]:
     if out["cut_edge"] > 0.05 and background == "plain":
         out["notes"].append("cut_off: 물체가 그림 가장자리에서 잘렸다 — 잘린 쪽은 3D 에서 비거나 짐작으로 채워진다")
     return out
+
+
+# ── 명암 폭 — 「이미 입체로 그린 그림인가」 (2026-11-27) ─────────────────────────
+#
+# ★ 까닭. 11-27 PC 실물: 대표가 「굽자」고 한 그림(무광 비닐 피규어 렌더 · 명암 · 하이라이트)이 gen_3d(intent=figure)에서
+#   `redraw_for_3d` 로 거절됐다 — 영수증 purpose=plain 이라는 **출처만** 봤다(28a4754c). 모델은 그림을 다른 폴더로 복사해
+#   (기록 없이) 우회했다. 평면 스티커(11-26 맥 고양이 · 판 44187c1a)는 여전히 걸려야 한다.
+#
+# 재는 것: 경계(밝기 기울기 ≥ SHADE_EDGE)로 나뉜 **고른 덩어리** 안에서 밝기가 얼마나 넓게 변하나(5~95 백분위 폭)를
+#   덩어리 넓이로 평균한다. 평면 그림은 덩어리마다 거의 한 밝기다(색면). 입체 렌더 · 사진은 한 덩어리 안에서 밝은 쪽 → 어두운 쪽이
+#   경계 없이 이어진다(명암).
+#
+# 표본표(2026-11-27 · 눈 판정 라벨 · n=43 — PC 3D 판 입력 그림 32장(같은 그림 빼고) · PC 그림 팩 결과 10장 · 맥 고양이 1장):
+#   평면 5장: 0.0 · 0.0(파란 로봇 둘) · 3.0 · 3.5(2D 마스코트 둘) · 11.2(11-26 맥 고양이 스티커)
+#   입체 38장: 최저 26.3(사진 고양이) · 36.0(사람 그림) · 그다음 44.4 … · 11-27 대표가 굽자 한 그림 88.4 · 무광 3D 마스코트 49.3~52.9
+#   (잘못 가른 것 0/43 · 표본을 다시 재는 법은 시험 `test_pack_outputs_1127.py` 주석)
+#   문턱 24 는 그 사이. 경계 문턱 SHADE_EDGE 는 6~8 에서 고양이가 10.9~11.9 로 안정하고 9 부터 34 로 뛴다 — 7 을 쓴다.
+#   ⚠ 평면 표본이 5장뿐이다. 그래서 이 값은 **사람이 입체를 말한(intent=figure) 판의 막음을 푸는 데만** 쓴다(모를 때는 예전대로 막음).
+#   그림을 못 읽거나 덩어리가 안 잡히면 None/0 — 막는 쪽으로 떨어진다.
+#: 이보다 큰 기울기(줄인 그림 · 1px 흐림 뒤 밝기)는 경계 — 고른 덩어리를 가른다.
+SHADE_EDGE = 7.0
+#: 고른 덩어리 안 밝기 폭이 이만큼 넘으면 명암이 있는 그림(입체로 그린 그림)이다.
+SHADE_SOLID = 24.0
+#: 이보다 작은 덩어리(물체 넓이 대비)는 세지 않는다 — 눈 · 무늬 조각.
+SHADE_REGION_MIN_SHARE = 0.03
+
+
+def _regions(mask: Any) -> list[list[tuple[int, int]]]:
+    """4방향 연결 덩어리마다 픽셀 좌표(`_components` 와 같은 길 · 크기 대신 좌표)."""
+    height, width = mask.shape
+    seen = [[False] * width for _ in range(height)]
+    rows = mask.tolist()
+    out: list[list[tuple[int, int]]] = []
+    for y in range(height):
+        for x in range(width):
+            if not rows[y][x] or seen[y][x]:
+                continue
+            seen[y][x] = True
+            queue, cells = deque([(y, x)]), []
+            while queue:
+                cy, cx = queue.popleft()
+                cells.append((cy, cx))
+                for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+                    if 0 <= ny < height and 0 <= nx < width and rows[ny][nx] and not seen[ny][nx]:
+                        seen[ny][nx] = True
+                        queue.append((ny, nx))
+            out.append(cells)
+    return out
+
+
+def shade_range(path: Path) -> float | None:
+    """고른 덩어리 안 밝기 폭(0~255) — 평면 그림은 작고 명암 있는 그림은 크다. 못 재면 None."""
+    try:
+        import numpy as np
+        from PIL import Image, ImageFilter
+
+        rgb, alpha, size = _load(Path(path))
+    except Exception:  # noqa: BLE001 — 못 읽는 그림은 판정하지 않는다(부르는 쪽이 예전대로 막는다)
+        return None
+    if max(size) < MIN_SIDE:
+        return None
+    if float((_border(alpha) < 16).mean()) > 0.5:
+        mask = alpha >= 128
+    else:
+        border = _border(rgb)
+        bg = np.median(border, axis=0)
+        mask = np.linalg.norm(rgb - bg, axis=2) > BG_DISTANCE
+    area = int(mask.sum())
+    if area == 0:
+        return None
+    lum = rgb @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+    blurred = np.asarray(
+        Image.fromarray(np.clip(lum, 0, 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(1.0)), dtype=np.float32
+    )
+    grad_y, grad_x = np.gradient(blurred)
+    calm = mask & (np.hypot(grad_x, grad_y) < SHADE_EDGE)
+    total = weight = 0.0
+    for cells in _regions(calm):
+        if len(cells) < SHADE_REGION_MIN_SHARE * area:
+            continue
+        ys, xs = zip(*cells)
+        values = lum[list(ys), list(xs)]
+        total += float(np.percentile(values, 95) - np.percentile(values, 5)) * len(cells)
+        weight += len(cells)
+    return round(total / weight, 1) if weight else 0.0

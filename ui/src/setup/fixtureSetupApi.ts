@@ -635,6 +635,29 @@ export function createFixtureSetupApi(name: string): SetupApi | null {
       hookOn = enabled;
       return { ok: true };
     },
+    // 12-01 연습 화면용 — 위임 훅 · 헤르메스 카드(본체 없이 꼴만).
+    async connectDelegationHook() {
+      await wait(200);
+      return { ok: true };
+    },
+    async hermesPreview() {
+      return { ok: false, status: "not_installed", can_connect: false };
+    },
+    async connectionTargets() {
+      return { targets: ["Hermes", "Gemini CLI", "Antigravity", "VS Code", "Cursor", "Codex"].map(name => ({
+        client: name, name, profile_id: name, path: "", detected: false, registered: false, reason: "not_installed",
+      })) };
+    },
+    async connectionReceipts() { return { receipts: [] }; },
+    async connectionPreview() {
+      return { ok: false, status: "preview_only", can_connect: false, redacted_diff: "", error: "not_installed" };
+    },
+    async connectionApply() { return { ok: false, error: "fixture" }; },
+    async connectionCheck() { return { ok: false, error: "fixture" }; },
+    async connectionUndo() { return { ok: false, error: "fixture" }; },
+    async hermesConnect() {
+      return { ok: false, error: "fixture" };
+    },
     async importScan(project) {
       await wait(350);
       if (!project) return withImported(imp.global);

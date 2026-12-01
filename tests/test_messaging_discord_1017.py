@@ -282,10 +282,14 @@ def test_english_sender_gets_english_wait_text_and_the_question(tmp_path: Path) 
     assert fake.posts() == ["/v1/chat"]
 
 
-def test_unwired_button_policy_still_runs_app_only(tmp_path: Path) -> None:
+def test_unknown_button_policy_still_runs_app_only(tmp_path: Path) -> None:
+    # ★ 2026-11-26 대표 결정으로 `buttons` 를 연결했다(레시피 실행 · 발행 카드에만 — test_discord_publish_buttons_1126).
+    #   옛 시험은 「buttons 를 골라도 app_only」였다. 지금 지키는 것: 모르는 값은 app_only · buttons 는 고른 그대로.
     fake = FakeBackend(["completed"])
-    runner = TaskRunner(FakeAdapter(), fake.backend(), SessionMap(None), approvals="buttons", poll_sec=0, sleep=_no_sleep)
+    runner = TaskRunner(FakeAdapter(), fake.backend(), SessionMap(None), approvals="everything", poll_sec=0, sleep=_no_sleep)
     assert runner.approvals == "app_only"
+    chosen = TaskRunner(FakeAdapter(), fake.backend(), SessionMap(None), approvals="buttons", poll_sec=0, sleep=_no_sleep)
+    assert chosen.approvals == "buttons"
 
 
 def test_each_approval_button_is_bound_to_its_own_approval() -> None:

@@ -124,3 +124,25 @@ it("마지막 장에서 전체 목록을 펼쳐 볼 수 있고, 「다 봤어요
   expect(dialog()).toBeNull();
   expect(container.textContent).toBe("");
 });
+
+// ── 저절로 열기 (2026-11-25 대표 「업데이트 뒤 켜면 바로 팝업 · 무조건 보이게」) ─────────────────
+
+it("슬라이드가 있는 판은 누르지 않아도 첫 장이 가운데 창으로 뜬다", async () => {
+  const client = slideClient();
+  await act(async () => root.render(<WhatsNewBar client={client} />));
+  expect(dialog()?.textContent).toContain("한 번 보여 주면 배웁니다");
+  expect(client.markWhatsNewSeen).not.toHaveBeenCalled();
+});
+
+it("「쓰는 법」 쇼가 떠 있는 동안은 기다렸다가, 끝나면 연다 · 「나중에 보기」 뒤에는 다시 저절로 안 뜬다", async () => {
+  const client = slideClient();
+  await act(async () => root.render(<WhatsNewBar client={client} hold />));
+  expect(dialog()).toBeNull();
+  await act(async () => root.render(<WhatsNewBar client={client} hold={false} />));
+  expect(dialog()?.textContent).toContain("한 번 보여 주면 배웁니다");
+  await act(async () => { button("나중에 보기").click(); });
+  expect(dialog()).toBeNull();
+  await act(async () => root.render(<WhatsNewBar client={client} hold={false} />));
+  expect(dialog()).toBeNull();
+  expect(container.textContent).toContain("0.4.30.0");
+});

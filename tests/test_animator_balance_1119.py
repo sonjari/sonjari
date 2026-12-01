@@ -117,3 +117,36 @@ def test_apply_saves_a_copy_before_hold_when_given_a_path(tmp_path: Path) -> Non
     assert 'local bkPath = "C:/work/before_apply.max"' in t and "bkNote" in t
     assert _balanced(t)
     assert "saveMaxFile" not in library.apply_script(tmp_path / "m.bip", label="x", frames=(0, 30))
+
+
+# ── 11-26 구간 밖 키(창고 80번 · 키 정렬이 −30 프레임 COM 키를 「빠진 키」로 짚음) ──────────────
+# 원본 장면의 구간 밖 키가 .bip 에 같이 담겨 입힌 뒤에도 남는다. 점검 · 키 정렬은 구간(fS~fE) 안만 세고,
+# 밖 키는 「참고」로 따로 알린다(적용 때 구간 밖에 키를 찍지 않는다). 입히기는 세어 알리기만 한다(지우지 않음).
+
+def test_key_align_counts_com_keys_only_inside_the_range() -> None:
+    for apply in (False, True):
+        t = balance.align_script(apply=apply, backup=Path(r"C:\work\b.max") if apply else None)
+        line = next(ln for ln in t.splitlines() if "local comKeys" in ln)
+        assert "fS" in line and "fE" in line            # 빠진 키 · 적용할 프레임은 이 목록에서만 나온다
+        assert "구간 밖 COM 키" in t
+        assert _balanced(t)
+
+
+def test_check_v6_key_section_uses_the_given_range() -> None:
+    t = balance.check_script(start=0, end=45)
+    sec = t[t.index("== ⑤"):]
+    assert "fS" in sec.split("local comKeys", 1)[1].splitlines()[0]
+    assert "local fS = 0; local fE = 45" in t           # 넘긴 구간이 거르기에도 먹는다
+    assert "구간 밖 COM 키" in sec
+    assert "for f in ks do if f >= fS and f <= fE and (findItem comKeys f) == 0" in sec   # 참고 줄도 구간 안만
+    assert _balanced(t)
+
+
+def test_apply_reports_keys_outside_the_range_raw_and_plain(tmp_path: Path) -> None:
+    for raw in (True, False):
+        t = library.apply_script(tmp_path / "m.bip", label="x", frames=(0, 45), raw=raw)
+        assert t.index("animationRange = interval 0 45") < t.index("local outNote = sjOutKeys com")
+        assert "outNote" in t.rsplit("sonjari: applied", 1)[1]   # 결과 문장에 붙는다
+        fn = t[t.index("fn sjOutKeys"):t.index("local outNote")]
+        assert "deleteKey" not in fn and "setTransform" not in fn  # 세어 알리기만
+        assert _balanced(t)

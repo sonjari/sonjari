@@ -69,7 +69,10 @@ def test_card_shape() -> None:
 
 
 def test_card_tools_are_real() -> None:
+    from alture_jarvis.delegation import GUIDE_TOOL
+
     known = set().union(*_pack_tools().values())
+    known.add(GUIDE_TOOL["name"])
     for path in _cards():
         for tool in _head(path)["도구"]:
             # 팩 밖(런타임 · 맡기기 문) 도구는 그 분류 카드가 생길 때 여기에 더한다.

@@ -72,6 +72,7 @@ _IMPORT_LINE = re.compile(
     re.MULTILINE,
 )
 _MAX_CHUNKS = 400
+_MAX_FACTS = 5000
 _MAX_DEPTH = 40
 
 
@@ -165,8 +166,12 @@ def _doc_before(node: Any, lines: list[str]) -> str:
     return "\n".join(reversed(picked))[:2000]
 
 
-def chunks(text: str, language: str) -> list[dict[str, Any]] | None:
-    """정의 단위 덩어리. 부품이 없으면 None(부르는 쪽이 예전 길로), 정의가 하나도 없으면 []."""
+def chunks(text: str, language: str, limit: int | None = None) -> list[dict[str, Any]] | None:
+    """정의 단위 덩어리. 부품이 없으면 None(부르는 쪽이 예전 길로), 정의가 하나도 없으면 [].
+
+    `limit` — 색인용은 400(본문을 같이 들고 다닌다). 심볼 찾기(`facts`)는 이름만 쓰니 더 본다(11-30 검토 #8: 401번째 정의를 놓쳤다).
+    """
+    cap = limit or _MAX_CHUNKS
     if not available(language):
         return None
     tree = _parse(text, language)
@@ -191,10 +196,10 @@ def chunks(text: str, language: str) -> list[dict[str, Any]] | None:
         )
 
     def walk(node: Any, prefix: str, depth: int) -> None:
-        if depth > _MAX_DEPTH or len(out) >= _MAX_CHUNKS:
+        if depth > _MAX_DEPTH or len(out) >= cap:
             return
         for child in node.named_children:
-            if len(out) >= _MAX_CHUNKS:
+            if len(out) >= cap:
                 return
             kind = child.type
             if kind == "variable_declarator":
@@ -247,19 +252,20 @@ def chunks(text: str, language: str) -> list[dict[str, Any]] | None:
                  "signature": next((line.strip() for line in lines if line.strip()), "")[:300],
                  "doc": "", "text": head[:8000]},
             )
-    return out[:_MAX_CHUNKS]
+    return out[:cap]
 
 
 def facts(text: str, language: str) -> tuple[list[dict[str, Any]], list[str]] | None:
     """(심볼 목록, 가져오기 목록) — `code_index._python_facts` 와 같은 모양. 부품이 없으면 None."""
-    found = chunks(text, language)
+    found = chunks(text, language, limit=_MAX_FACTS)
     if found is None:
         return None
     symbols = [
-        {"name": row["symbol"].rsplit(".", 1)[-1], "qualified": row["symbol"], "kind": row["kind"], "line": row["start_line"]}
+        {"name": row["symbol"].rsplit(".", 1)[-1], "qualified": row["symbol"], "kind": row["kind"],
+         "line": row["start_line"], "end_line": row["end_line"]}
         for row in found
         if row["symbol"]
-    ][:500]
+    ][:_MAX_FACTS]
     found = {value for match in _IMPORT_LINE.finditer(text) for value in match.groups() if value}
     if language == "go":  # import "fmt" · import ( "a" \n "b" )
         for block in re.findall(r'^\s*import\s*(?:\(([^)]*)\)|("[^"]+"))', text, re.MULTILINE):

@@ -15,6 +15,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -24,9 +25,11 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
-from .memory import gpu_used_mib, memory_what, pick_gpu, proc_peak_mib, unified_free_mib, unified_total_mib, unified_used_mib
+from . import gpu_lease
+from .gpu_lease import RUN_TIMEOUT_SEC
+from .memory import gpu_used_mib, host_free_mib, memory_what, pick_gpu, proc_peak_mib, unified_free_mib, unified_total_mib, unified_used_mib
 from .progress import StageTracker, split_lines
 
 MODELS = {"trellis": "trellis2", "pixal3d": "pixal3d"}
@@ -49,24 +52,87 @@ def check_print_options(printer: str | None, detail: str | None, orientation: st
     if orientation and orientation not in ORIENTATIONS:
         raise ValueError(f"orientation 은 {list(ORIENTATIONS)} 가운데 하나")
 SIZE_MM_RANGE = (5.0, 400.0)
-#: 한 판의 상한(초). 실측 최장은 1024 · 3060 762초(실험 기록 w2) — 넉넉히 두 배 반.
-RUN_TIMEOUT_SEC = 1800
 #: 색 대조 검사로 다시 굽는 최대 횟수(11-16 밤) — 판 하나 약 2분이라 두 번까지.
 COLOR_RETRIES = 2
+_DLL_NOT_FOUND = 0xC0000135
+_STARTUP_RETRY_SECONDS = 5
+_STARTUP_MESSAGES = {
+    _DLL_NOT_FOUND: "3D 실행기에 필요한 파일(DLL)을 찾지 못했습니다. 3D 팩을 다시 받고, 문제가 계속되면 문의해 주세요.",
+    0xC0000139: "3D 실행기에 필요한 DLL 진입점이 없습니다. 3D 팩을 다시 받고, 문제가 계속되면 문의해 주세요.",
+    0xC000007B: "3D 실행기나 DLL의 파일 형식이 올바르지 않습니다. 32비트와 64비트가 맞는지 확인해 주세요.",
+    0xC0000005: "3D 실행기가 메모리에 접근하다가 중단됐습니다. 문의할 때 run.log를 첨부해 주세요.",
+}
+_LAUNCH_PREFIX = b"[launch] "
+
+
+def seed_arg(seed: int) -> str:
+    """실행기에 넘길 씨앗 글자 — 실행기는 `(uint32_t)atoi(v)` 로 읽는다(trellis.cpp `src/trellis_args.cpp`).
+    `atoi` 는 2,147,483,647 을 넘으면 그 값에서 멈춰서, 실행기가 스스로 고른 씨앗(0~4,294,967,295)의 절반을
+    다시 쓸 수 없었다(11-27 마스코트 새벽 판 3060531862 → 2147483647 로 구워져 모양 · 눈이 달라짐).
+    같은 32비트 값의 음수 표기(씨앗 − 2³²)로 넘기면 `uint32_t` 로 바꿀 때 원래 값이 된다."""
+    value = int(seed) % (1 << 32)
+    return str(value - (1 << 32) if value > 0x7FFFFFFF else value)
 
 
 def _logged_seed(log_path: Path) -> int | None:
     """실행기 기록 첫 줄의 씨앗(「seed 539808391 (auto)」) — 못 읽으면 None."""
-    import re
-
     try:
-        head = log_path.read_text(encoding="utf-8", errors="replace")[:400]
+        with log_path.open("rb") as log:
+            prefix = log.read(len(_LAUNCH_PREFIX))
+            while prefix == _LAUNCH_PREFIX:
+                log.readline()
+                prefix = log.read(len(_LAUNCH_PREFIX))
+            head = (prefix + log.read(400 - len(prefix))).decode("utf-8", "replace")
     except OSError:
         return None
     found = re.search(r"seed (\d+)", head)
     return int(found.group(1)) if found else None
 _JOB_ID = re.compile(r"^g3_[0-9]{8}_[0-9]{6}_[0-9a-f]{6}$")
 _NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+
+
+def _retry_exe(exe: Path) -> tuple[str, Path] | None:
+    from ..msix import external_path
+
+    try:
+        physical = external_path(exe)
+        if physical != exe and physical.samefile(exe):
+            return "local_cache", physical
+        # 이미 LocalCache이면 같은 로컬 파일의 Windows 긴 경로 표기를 한 번 시도한다.
+        absolute = exe.absolute()
+        if os.name == "nt" and re.fullmatch(r"[A-Za-z]:", absolute.drive):
+            extended = Path("\\\\?\\" + str(absolute))
+            if extended != exe and extended.samefile(exe):
+                return "extended_path", extended
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
+def _launch_header(log: BinaryIO, route: str, cmd: list[str], env: dict[str, str],
+                   overrides: dict[str, str], windows: bool) -> None:
+    exe = Path(cmd[0])
+    command = subprocess.list2cmdline(cmd) if windows else shlex.join(cmd)
+    lines = [f"route={route}", f"exe={exe}", f"exists={exe.is_file()}", f"cwd={exe.parent}",
+             f"command={command}"]
+    lines.extend(f"{key}={value}" for key, value in overrides.items())
+    for index, entry in enumerate(env.get("PATH", "").split(os.pathsep)[:4]):
+        # PATH에 잘못 들어간 URL이나 환경 설정 문자열을 로그로 복사하지 않는다.
+        display = entry if Path(entry.strip('"')).is_absolute() and "://" not in entry else "<non-path>"
+        lines.append(f"PATH[{index}]={display}")
+    if windows:
+        from ..msix import is_packaged
+
+        lines.append(f"msix={is_packaged()}")
+        try:
+            dlls = sorted(p.name for p in exe.parent.iterdir() if p.suffix.lower() == ".dll" and p.is_file())
+            lines.append(f"dlls={json.dumps(dlls, ensure_ascii=False)}")
+        except OSError:
+            lines.append("dlls=<unavailable>")
+    for line in lines:
+        line = line.replace("\r", r"\r").replace("\n", r"\n")
+        log.write(_LAUNCH_PREFIX + line.encode("utf-8", "backslashreplace") + b"\n")
+    log.flush()
 
 #: 맥(통합 메모리)에서 한 판이 쓰는 메모리 어림(MiB) — 굽기 전에 이만큼 남아 있어야 시작한다.
 #: 512: 11-14 맥 미니 M4 16GB 실측 두 판의 실행기 최대 실메모리(ri_lifetime_max_phys_footprint) 중 큰 값 — 배 3,980 ·
@@ -182,6 +248,22 @@ def models_ready(models_dir: Path) -> list[str]:
     return [name for name in need if not (models_dir / name).is_file()]
 
 
+#: Pixal3D 전용 흐름 무게(trellis.cpp 가 TRELLIS.2 와 **같은 모델 폴더**에서 `pixal3d_` 붙은 이름으로 찾는다 · 해독기 · DINOv3 · BiRefNet 은 같이 씀).
+#: 512 판에도 색 단계는 1024 무게뿐이다(trellis.cpp docs/pixal3d · 「no res-512 variant」).
+PIXAL3D_FILES = ("pixal3d_ss_flow.gguf", "pixal3d_shape_flow_512.gguf", "pixal3d_shape_flow_1024.gguf", "pixal3d_tex_flow_1024.gguf")
+#: NAF(valeoai/NAF · Apache-2.0) 고해상 투영 — 없으면 `--no-naf` 로 돈다(모양 · 색의 잔결 투영이 빠짐 · 영수증에 남김).
+#: 11-24 이 PC 변환본과 공개본(vegax87/Pixal3D) sha256 이 같았다(f316aad4…).
+PIXAL3D_NAF = "pixal3d_naf.gguf"
+#: trellis.cpp(v0.8.1) Pixal3D 판을 세우는 회전 — 행렬 [[-1,0,0],[0,0,-1],[0,-1,0]](x→−x · y→−z · z→−y) = (0, 1, −1) 축 180°.
+#: 11-24 공식 파이썬 Pixal3D 판과 24가지 축 회전을 칸 겹침으로 견줘 두 판 모두 이것이 1등(0.65 · 0.57 · 2등 0.26).
+PIXAL3D_UPRIGHT = (0.0, 0.7071067811865476, -0.7071067811865476, 0.0)
+
+
+def pixal3d_missing(models_dir: Path) -> list[str]:
+    """Pixal3D 로 굽는 데 빠진 흐름 무게(빈 목록이면 됐다 · NAF 는 빠져도 돈다)."""
+    return [name for name in PIXAL3D_FILES if not (models_dir / name).is_file()]
+
+
 def _precision(models_dir: Path) -> str:
     name = models_dir.name.lower()
     for tag in ("q8", "q4", "f16", "bf16"):
@@ -226,6 +308,7 @@ class Job:
     swap: dict[str, Any] | None = None
     #: 맥: 굽기 직전 남은 메모리 · 실행기 자신의 최대 실메모리 · 내린 글 모델.
     free_before: int | None = None
+    free_min: int | None = None
     proc_peak: int | None = None
     unloaded: list[str] = field(default_factory=list)
     not_unloaded: list[str] = field(default_factory=list)
@@ -239,10 +322,15 @@ class Job:
     #: 색 대조 검사로 다시 구운 횟수 · 앞 판들(11-16 밤 · `color_check`) — [{try, seed, glb, color}].
     color_try: int = 0
     color_tries: list[dict[str, Any]] = field(default_factory=list)
+    launch_override: tuple[str, Path] | None = None
     #: 한 줄 잠금(`pack_ram.heavy_slot`)을 기다린 초 — 굽는 시간과 따로 센다(사고 S).
     slot_wait_sec: float = 0.0
     #: 굽기 직전 램 판정(11-17 · 윈도우 · `pack_ram`) — {free_mib, commit_share, need_mib, unload, why}.
     ram: dict[str, Any] | None = None
+    #: 모양용 그림 무늬 빼기(11-24 · `shape_clean`) — 잰 것 · 오류. None 이면 안 씀.
+    shape_clean: dict[str, Any] | None = None
+    #: Pixal3D 판 세우기(11-24 · `wrap_root_rotation`) — None 이면 안 함.
+    upright: dict[str, Any] | None = None
     #: 실행기를 「보통」 순위로 올린 뒤 순위(11-17 · `pack_ram.lift_to_normal`) — {cpu_class, memory, io}.
     priority: dict[str, Any] | None = None
 
@@ -267,29 +355,39 @@ class Gen3DRunner:
         vram_probe: Callable[[int | None], int | None] = vram_used_mib,
         poll_sec: float = 1.0,
         platform: str | None = None,
-        free_probe: Callable[[], int | None] = unified_free_mib,
+        free_probe: Callable[[], int | None] | None = None,
         total_probe: Callable[[], int | None] = unified_total_mib,
         proc_probe: Callable[[int | None], int | None] = proc_peak_mib,
         text_models: Any = None,
-        gpu_picker: Callable[[], dict | None] | None = None,
+        gpu_picker: Callable[..., dict | None] | None = None,
         memory_probe: Callable[[], dict[str, Any]] | None = None,
+        card_count: Callable[[], int] | None = None,
+        pixal3d_dir: Path | None = None,
+        lease_dir: Path | None = None,
+        view_cost_data_dir: Path | None = None,
     ) -> None:
         self._memory_probe = memory_probe
+        #: 팩이 Pixal3D 무게를 따로 받아 두는 자리(11-24) — `model=pixal3d` 일 때 모델 폴더에 하드링크로 이어 붙인다(실행기는 한 폴더만 읽는다).
+        self.pixal3d_dir = Path(pixal3d_dir) if pixal3d_dir else None
+        #: 엔비디아 카드 수 — 한 장이면 글 모델과 같은 카드를 나눠 쓴다(11-23 · 손님 대부분이 카드 한 장). 시험은 가짜를 꽂는다.
+        self._card_count = card_count
         #: `sys.platform` 꼴. 시험은 "darwin" · "win32" 를 넣어 두 갈래를 다 본다.
         self.platform = platform or sys.platform
-        self._free = free_probe
+        self._free = free_probe or (unified_free_mib if self.mac else host_free_mib)
         self._total = total_probe
         self._proc = proc_probe
         #: 이 기기의 글 모델(`swap.LocalTextModels`) — 맥에서만 꽂는다. 없으면 내릴 것이 없다(윈도우 · 위성).
         self.text_models = text_models
         self._poll_sec = float(poll_sec)
         self.out_root = Path(out_root)
+        self.lease_dir = Path(lease_dir) if lease_dir is not None else self.out_root / "_gpu_lease"
+        self._view_cost_data_dir = view_cost_data_dir
         self.bin_dir = Path(bin_dir)
         self.models_dir = Path(models_dir)
         self._popen = popen
         self._vram = vram_probe
         #: 카드 고르기 — 시험은 가짜를 꽂는다. 기본은 nvidia-smi(남은 메모리가 가장 많은 카드).
-        self._pick_gpu = gpu_picker or pick_gpu
+        self._gpu_picker = gpu_picker or pick_gpu
         self._lock = threading.Lock()
         self._jobs: dict[str, Job] = {}
         self._print_lock = threading.Lock()
@@ -326,9 +424,28 @@ class Gen3DRunner:
             problems.append(f"모델 파일이 없다({', '.join(missing)}) — {self.models_dir}")
         return problems
 
+    def link_pixal3d(self) -> dict[str, Any]:
+        """팩이 따로 받아 둔 Pixal3D 무게(`pixal3d_dir`)를 모델 폴더에 하드링크로 잇는다 — 이미 있는 것은 건드리지 않는다.
+        링크가 안 되면(다른 드라이브 등) 복사하지 않고 그대로 둔다(무게 없음으로 거절된다 · 수 GB 를 몰래 복사하지 않게)."""
+        done: dict[str, Any] = {"linked": [], "failed": []}
+        src = self.pixal3d_dir
+        if src is None or not src.is_dir() or src.resolve() == self.models_dir.resolve():
+            return done
+        for name in (*PIXAL3D_FILES, PIXAL3D_NAF):
+            have, found = self.models_dir / name, src / name
+            if have.exists() or not found.is_file():
+                continue
+            try:
+                os.link(found, have)
+                done["linked"].append(name)
+            except OSError as exc:
+                done["failed"].append(f"{name}: {exc.__class__.__name__}")
+        return done
+
     def submit(self, image: Path, *, res: int = 512, model: str = "trellis", seed: int | None = None,
                gpu: int | None = None, export: list[str] | None = None, size_mm: float | None = None,
-               printer: str | None = None, detail: str = "auto", orientation: str | None = None, floor_cut_mm: float | None = None) -> str:
+               printer: str | None = None, detail: str = "auto", orientation: str | None = None, floor_cut_mm: float | None = None,
+               shape_clean: bool = False) -> str:
         if res not in RESOLUTIONS:
             raise ValueError(f"res 는 {RESOLUTIONS} 가운데 하나")
         if model not in MODELS:
@@ -344,6 +461,12 @@ class Gen3DRunner:
             raise ValueError("gpu 는 0~15")
         check_print_options(printer, detail, orientation)
         problems = self.ready() + self.memory_problems(int(res))
+        if model == "pixal3d" and not problems:
+            self.link_pixal3d()
+            # 11-24: 운영 모델 폴더에 Pixal3D 무게가 없는데도 받아 실행기 안에서 죽었다 — 넣기 전에 막고 무엇이 빠졌는지 말한다.
+            missing = pixal3d_missing(self.models_dir)
+            if missing:
+                problems.append(f"Pixal3D 무게가 없다({', '.join(missing)}) — {self.models_dir} 에 넣거나 model=trellis 로")
         if problems:
             raise Gen3DError("not_ready: " + " · ".join(problems))
         with self._lock:
@@ -364,6 +487,20 @@ class Gen3DRunner:
                 job.input_name = copy.name
             except OSError:
                 job.input_name = ""
+            # 모양용 그림 무늬 빼기(11-24 · 실험기록 §12 · 기본 꺼짐): 털 줄무늬 같은 밝기 무늬가 모양으로 새는 것을 막는다.
+            # ★ 11-24 trellis.cpp(TRELLIS.2) 실측: 무늬 뺀 탁이가 옆으로 돌아앉아 나왔다(자세를 그림에서 「참고」만 해 앞을 잘못 읽음 · n=1).
+            #   화소 자리에 맞춰 세우는 Pixal3D 에서만 쓴다(그때는 빗살만 줄고 자세 그대로 · 실험기록 §12 · §15).
+            if shape_clean and model != "pixal3d":
+                job.shape_clean = {"skipped": True, "why": "무늬 빼기는 Pixal3D(model=pixal3d)에서만 — TRELLIS.2 는 무늬를 빼면 자세가 돌아갔다(11-24 n=1)"}
+            elif shape_clean:
+                from .shape_clean import clean_file
+
+                cleaned = folder / "shape_input.png"
+                try:
+                    job.shape_clean = clean_file(Path(image), cleaned)
+                    job.image = cleaned
+                except Exception as exc:  # noqa: BLE001 — 못 하면 원래 그림으로(영수증에 남김)
+                    job.shape_clean = {"error": f"shape_clean_failed: {exc}"}
             self._jobs[job_id] = job
             self._queue.append(job_id)
             self._save(job)
@@ -418,6 +555,36 @@ class Gen3DRunner:
             except (OSError, ValueError):
                 return None
         return None
+
+    def note_view_cost(self, job_id: str, cost: dict[str, Any]) -> None:
+        """돌려준 그림의 비용을 저장한 뒤, 갱신된 영수증을 무대로 보낸다."""
+        if not valid_job_id(job_id):
+            raise ValueError(f"job_not_found: {job_id}")
+        folder = self.out_root / job_id
+        with self._lock, gpu_lease.file_lock(folder / ".view_cost.lock"):
+            job = self._jobs.get(job_id)
+            try:
+                record = json.loads((folder / "job.json").read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                if job is None:
+                    raise
+                record = job.public()
+            receipt = record.get("receipt")
+            if receipt is None or record.get("state") not in {"done", "failed"}:
+                raise Gen3DError("그림 비용을 기록할 완료 영수증이 없다")
+            previous = receipt.get("host_view_cost")
+            if previous is None and self._view_cost_data_dir is not None:
+                # 1차에서 이미 반환한 그림은 첫 갱신 때 기존 합계에서 이어 센다.
+                from .eyes import host_view_cost
+
+                previous = host_view_cost(self._view_cost_data_dir, job_id)
+            previous = previous or {}
+            total = {key: previous.get(key, 0) + cost[key] for key in ("images", "px", "tokens_est")}
+            record["receipt"] = {**receipt, "host_view_cost": total}
+            self._write_record(folder, record)
+            if job is not None:
+                job.receipt = record["receipt"]
+        self._notify(job_id)
 
     def cancel(self, job_id: str) -> bool:
         with self._lock:
@@ -995,8 +1162,19 @@ class Gen3DRunner:
             except Exception:  # noqa: BLE001 — 못 재면 모른다
                 status = {}
             ram_unload, why = should_unload(GEN3D_NEED_MIB, status, disabled=unload_disabled())
-            job.ram = {**status, "need_mib": GEN3D_NEED_MIB, "unload": ram_unload, "why": why}
-        loaded = self.text_models.loaded() if ((self.mac or ram_unload) and self.text_models is not None) else []
+            # 카드가 한 장이면 글 모델과 3D 가 같은 그래픽 메모리를 나눠 쓴다 — 영상 팩(`_unload_if_single_card`)과 같은 규칙(11-23).
+            # 집 PC(3090 · 3060)처럼 둘 이상이면 3D 는 다른 카드로 가니 그대로 둔다. 못 재면(0) 내리지 않는다.
+            try:
+                from ..pack_ram import gpu_count
+
+                cards = int((self._card_count or gpu_count)())
+            except Exception:  # noqa: BLE001
+                cards = 0
+            single_card = cards == 1  # 영상 팩처럼 램 끄기 설정(JARVIS_PACK_RAM_UNLOAD)과 상관없이 — 같은 카드는 나눌 수 없다
+            job.ram = {**status, "need_mib": GEN3D_NEED_MIB, "unload": ram_unload, "why": why,
+                       "cards": cards, "single_card": single_card}
+        single_card = bool(job.ram and job.ram.get("single_card"))
+        loaded = self.text_models.loaded() if ((self.mac or ram_unload or single_card) and self.text_models is not None) else []
         names = [row["name"] for row in loaded]
         base: dict[str, Any] = {"from": " · ".join(names) or None, "to": f"{SWAP_TO} · {_precision(self.models_dir)}"}
         if need:
@@ -1025,8 +1203,45 @@ class Gen3DRunner:
         cmd = [str(exe), "-i", str(job.image), "-o", str(out_glb), "-m", str(self.models_dir),
                "--res", str(job.res), "--model", job.model]
         if job.seed is not None:
-            cmd += ["--seed", str(job.seed)]
+            cmd += ["--seed", seed_arg(job.seed)]
+        if job.model == "pixal3d" and not (self.models_dir / PIXAL3D_NAF).is_file():
+            cmd.append("--no-naf")
         return cmd
+
+    def _pick_gpu(self) -> dict | None:
+        occupied = gpu_lease.leased(self.lease_dir)
+        card = self._gpu_picker(leased=occupied)
+        if card is None and occupied:
+            raise Gen3DError("busy: 임대할 수 있는 GPU가 없다")
+        return card
+
+    def _acquire_gpu(self, job: Job) -> gpu_lease.Lease | None:
+        if self.mac:
+            return None
+        what = f"gen3d {job.job_id}"
+        if job.gpu is not None:
+            return gpu_lease.acquire(self.lease_dir, job.gpu, what)
+        contested: set[int] = set()
+        while (card := self._pick_gpu()) is not None:
+            index = int(card["index"])
+            try:
+                lease = gpu_lease.acquire(self.lease_dir, index, what)
+            except FileExistsError:
+                # 선택 직후 다른 프로세스가 먼저 잡았으면 남은 카드 중에서 다시 고른다.
+                if index in contested:
+                    raise
+                contested.add(index)
+                continue
+            job.gpu = index
+            job.gpu_pick = {**card, "auto": True}
+            return lease
+        return None
+
+    def _host_free(self) -> int | None:
+        try:
+            return self._free()
+        except Exception:  # 측정 실패는 영수증에 빈 값으로 남긴다.
+            return None
 
     def _run(self, job: Job) -> None:
         # 블렌더 마무리가 돌고 있으면 끝날 때까지 기다린다(그동안 판은 queued 로 보인다).
@@ -1036,24 +1251,79 @@ class Gen3DRunner:
         # 한 줄 잠금(11-18 §14-2): 맥에서는 영상 굽기 · 애니 블렌더와도 한 줄. 잡는 순서는 늘 `_heavy` → 공통 잠금(교착 막기).
         with self._heavy, heavy_slot("3D 굽기", wait=True) as slot, heavy_work():
             job.slot_wait_sec = float(slot.get("busy_wait_sec") or 0.0)
-            self._run_locked(job)
+            try:
+                retry = True
+                while retry:
+                    with ExitStack() as stack:
+                        lease = self._acquire_gpu(job)
+                        if lease is not None:
+                            stack.callback(gpu_lease.release, lease)
+                        retry = self._run_locked(job)
+            except Exception as exc:
+                job.error = "cancelled" if job.cancel_requested else str(exc)
+                job.receipt = self._failure_receipt(job, "3D 굽기를 마치지 못했다")
+            with self._lock:
+                job.state = "done" if job.error is None else "failed"
+                self._save(job)
+                self._start_next_locked()
+        self._notify(job.job_id)
 
-    def _run_locked(self, job: Job) -> None:
+    def _read_process(self, job: Job, process: Any, log: BinaryIO) -> tuple[int, bool]:
+        from ..pack_ram import lift_to_normal
+
+        job.process = process
+        job.priority = lift_to_normal(process)
+        if job.cancel_requested:
+            process.kill()
+        timed_out = threading.Event()
+
+        def on_timeout() -> None:
+            timed_out.set()
+            try:
+                process.kill()
+            except OSError:
+                pass
+
+        watchdog = threading.Timer(RUN_TIMEOUT_SEC, on_timeout)
+        watchdog.daemon = True
+        watchdog.start()
+        rest = ""
+        output = False
+        try:
+            read = process.stdout.read1 if hasattr(process.stdout, "read1") else process.stdout.read
+            while chunk := read(4096):
+                output = True
+                log.write(chunk)
+                lines, rest = split_lines(rest + chunk.decode("utf-8", "replace"))
+                for line in lines:
+                    job.tracker.feed(line)
+                if job.swap and job.swap.get("phase") == "load" and job.tracker.stage_index:
+                    job.swap = {**job.swap, "phase": "ready"}
+                    self._notify(job.job_id)
+            if rest:
+                job.tracker.feed(rest)
+            rc = process.wait(timeout=30)
+        finally:
+            watchdog.cancel()
+            watchdog.join()
+            process.stdout.close()
+        if timed_out.is_set():
+            job.error = f"timeout: {RUN_TIMEOUT_SEC}초를 넘겨 멈췄다"
+        job.process = None
+        return rc, output
+
+    def _run_locked(self, job: Job) -> bool:
+        """한 번 굽는다. 색 검사로 새 임대를 받아 다시 구울 때만 True."""
         exe = find_exe(self.bin_dir, self.platform)
         # 색이 이상해 다시 굽는 판은 새 이름(앞 판 파일을 지우지 않는다 · 11-16 밤 색 대조 검사).
         suffix = f"_try{job.color_try + 1}" if job.color_try else ""
         out_glb = job.folder / f"{job.image.stem[:40] or 'model'}{suffix}.glb"
-        env = dict(os.environ)
-        if job.gpu is None and not self.mac:
-            # 카드 고르기(설계 `설계_3D두번굽기_분업` §4-5): 남은 메모리가 가장 많은 카드. 영수증에 무엇을 왜 골랐는지.
-            card = self._pick_gpu()
-            if card is not None:
-                job.gpu = int(card["index"])
-                job.gpu_pick = {**card, "auto": True}
+        windows = self.platform == "win32"
+        overrides: dict[str, str] = {}
         if job.gpu is not None and not self.mac:  # 맥은 카드가 하나 — gpu 인자를 무시한다
             # nvidia-smi 번호와 CUDA 번호를 맞춘다 — 기본(빠른 카드 먼저)이면 3090 · 3060 순서가 뒤바뀔 수 있다.
-            env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
-            env["CUDA_VISIBLE_DEVICES"] = str(job.gpu)
+            overrides["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+            overrides["CUDA_VISIBLE_DEVICES"] = str(job.gpu)
         job.tracker = StageTracker()
         job.started_at = time.time()
         with self._lock:
@@ -1064,17 +1334,25 @@ class Gen3DRunner:
             job.not_unloaded = job.not_unloaded or [f"갈아타기 오류: {exc}"]
         job.vram_base = self._vram(job.gpu)
         job.vram_peak = job.vram_base
+        if not self.mac:
+            job.free_before = self._host_free()
+            job.free_min = None
         stop = threading.Event()
 
         def poll() -> None:
             seen: tuple[Any, ...] = ()
             while not stop.wait(self._poll_sec):
                 used = self._vram(job.gpu)
+                free = self._host_free() if not self.mac else None
+                peak = self._proc(getattr(job.process, "pid", None)) if self.mac and job.process is not None else None
+                if stop.is_set():
+                    return
                 job.vram_now = used
-                if self.mac and job.process is not None:
-                    peak = self._proc(getattr(job.process, "pid", None))
-                    if peak is not None and (job.proc_peak is None or peak > job.proc_peak):
-                        job.proc_peak = peak
+                if free is not None:
+                    minimum = job.free_min if job.free_min is not None else job.free_before
+                    job.free_min = free if minimum is None else min(minimum, free)
+                if peak is not None and (job.proc_peak is None or peak > job.proc_peak):
+                    job.proc_peak = peak
                 if used is not None and (job.vram_peak is None or used > job.vram_peak):
                     job.vram_peak = used
                 current = job.tracker.current() or {}
@@ -1086,61 +1364,60 @@ class Gen3DRunner:
         poller = threading.Thread(target=poll, daemon=True)
         poller.start()
         rc: int | None = None
+        launched = False
+        startup_message = None
+        attempts: list[dict[str, Any]] = []
         log_path = job.folder / (f"run_try{job.color_try + 1}.log" if job.color_try else "run.log")
         try:
             if job.error is not None:  # 굽기 전 확인(메모리)에서 멈췄다 — 실행기를 띄우지 않는다
                 raise Gen3DError(job.error)
             with open(log_path, "wb") as log:
-                process = self._popen(
-                    self._command(job, exe, out_glb), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    stdin=subprocess.DEVNULL, cwd=str(exe.parent), env=env, creationflags=_NO_WINDOW,
-                )
-                job.process = process
-                # 본체의 낮은 순위(메모리 2 · 디스크 1)를 물려받지 않게 — 영상 실행기에서 확인한 뿌리(11-17 · `pack_ram.lift_to_normal`).
-                from ..pack_ram import lift_to_normal
-
-                job.priority = lift_to_normal(process)
-                if job.cancel_requested:
-                    process.kill()
-                timed_out = threading.Event()
-
-                def on_timeout() -> None:
-                    # 로그가 멎은 채 걸려도 읽기가 영영 안 끝나지 않게 — 시계가 따로 죽인다.
-                    timed_out.set()
+                exe = exe or self.bin_dir / ("trellis-cli.exe" if windows else "trellis-cli")
+                route, exe = job.launch_override or ("configured", exe)
+                for _ in range(2):
+                    if job.cancel_requested:
+                        break
+                    env = {**os.environ, **overrides}
+                    if windows:
+                        inherited = env.get("PATH", "")
+                        env["PATH"] = str(exe.parent.absolute()) + (os.pathsep + inherited if inherited else "")
+                    cmd = self._command(job, exe, out_glb)
+                    _launch_header(log, route, cmd, env, overrides, windows)
+                    attempts.append({"route": route, "exit_code": None})
+                    started = time.monotonic()
                     try:
-                        process.kill()
-                    except Exception:  # noqa: BLE001, S110 — 이미 끝난 프로세스면 죽일 것이 없다
-                        pass
-
-                watchdog = threading.Timer(RUN_TIMEOUT_SEC, on_timeout)
-                watchdog.daemon = True
-                watchdog.start()
-                rest = ""
-                try:
-                    while True:
-                        chunk = process.stdout.read1(4096) if hasattr(process.stdout, "read1") else process.stdout.read(4096)
-                        if not chunk:
+                        process = self._popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                              stdin=subprocess.DEVNULL, cwd=str(exe.parent), env=env, creationflags=_NO_WINDOW)
+                    except OSError as exc:
+                        detail = f"spawn_error={type(exc).__name__} winerror={getattr(exc, 'winerror', None)} errno={exc.errno}"
+                        log.write(_LAUNCH_PREFIX + detail.encode("ascii", "backslashreplace") + b"\n")
+                        if startup_message:
                             break
-                        log.write(chunk)
-                        lines, rest = split_lines(rest + chunk.decode("utf-8", "replace"))
-                        for line in lines:
-                            job.tracker.feed(line)
-                        if job.swap and job.swap.get("phase") == "load" and job.tracker.stage_index:
-                            # 첫 단계가 돌기 시작했다 = 3D 모델이 올라와 일한다.
-                            job.swap = {**job.swap, "phase": "ready"}
-                            self._notify(job.job_id)
-                    if rest:
-                        job.tracker.feed(rest)
-                    rc = process.wait(timeout=30)
-                finally:
-                    watchdog.cancel()
-                if timed_out.is_set():
-                    job.error = f"timeout: {RUN_TIMEOUT_SEC}초를 넘겨 멈췄다"
+                        raise
+                    launched = True
+                    rc, output = self._read_process(job, process, log)
+                    if windows:
+                        rc &= 0xFFFFFFFF
+                    attempts[-1]["exit_code"] = rc
+                    startup_message = None
+                    if windows and not output and not out_glb.exists() and not job.error:
+                        startup_message = _STARTUP_MESSAGES.get(rc)
+                    if (rc != _DLL_NOT_FOUND or not startup_message or job.launch_override or job.cancel_requested
+                            or time.monotonic() - started > _STARTUP_RETRY_SECONDS):
+                        break
+                    log.write(_LAUNCH_PREFIX + f"exit_code=0x{rc:08X}\n".encode("ascii"))
+                    job.launch_override = _retry_exe(exe)
+                    if job.launch_override is None:
+                        break
+                    route, exe = job.launch_override
         except Exception as exc:  # noqa: BLE001 — 실패도 영수증으로
             job.error = job.error or f"run_failed: {exc}"
+            if job.process is not None:
+                job.process.kill()
+                job.process.wait()
         finally:
             stop.set()
-            poller.join(timeout=3)
+            poller.join(timeout=10)
             job.tracker.finish()
             job.ended_at = time.time()
             job.process = None
@@ -1151,22 +1428,42 @@ class Gen3DRunner:
             elif job.error and job.error.startswith("not_enough_memory"):
                 job.receipt = self._failure_receipt(job, "메모리가 모자라 시작하지 않았다")
             elif job.error is None and rc == 0 and out_glb.is_file():
+                if job.model == "pixal3d":
+                    # trellis.cpp 의 Pixal3D 판은 누운 좌표로 나온다(11-24 탁이 두 판 · 공식판과 칸 겹침 0.11 → 이 회전 0.57~0.65 · 다음 후보 0.26).
+                    from .glb import wrap_root_rotation
+
+                    job.upright = wrap_root_rotation(out_glb, PIXAL3D_UPRIGHT, "sonjari_pixal3d_upright")
                 job.receipt = self._receipt(job, out_glb)
+            elif startup_message and job.error is None:
+                job.error = f"exit_{rc}"
+                job.receipt = self._failure_receipt(job, startup_message)
+                job.receipt["error"] = job.error
             else:
                 job.error = job.error or f"exit_{rc}: 실행기가 실패했다 — 로그 끝: {' | '.join(job.tracker.tail[-3:])[:400]}"
                 job.receipt = self._failure_receipt(job, "실행기가 끝까지 못 갔다")
         except Exception as exc:  # noqa: BLE001
             job.error = f"measure_failed: {exc}"
             job.receipt = self._failure_receipt(job, "GLB 는 만들었지만 재기에 실패했다")
+        if attempts:
+            job.receipt["launch_attempts"] = attempts
+        if launched:
+            self._log_need(job)
         if self._color_retry(job, out_glb, log_path):
-            self._run_locked(job)  # 같은 판 번호로 새 씨앗 한 번 더(색 대조 검사 · 최대 COLOR_RETRIES)
-            return
+            return True
         self._pick_best_color(job, log_path)
-        with self._lock:
-            job.state = "done" if job.error is None else "failed"
-            self._save(job)
-            self._start_next_locked()
-        self._notify(job.job_id)
+        return False
+
+    def _log_need(self, job: Job) -> None:
+        measured = job.receipt["measured"]
+        record = {"model": job.model, "res": job.res, "gpu": None if self.mac else job.gpu, "at": job.ended_at,
+                  "ram_used_mib": measured.get("ram_used_mib"), "vram_peak_mib": job.vram_peak,
+                  "vram_base_mib": job.vram_base}
+        try:
+            with gpu_lease.file_lock(self.out_root / ".need_log.lock"):
+                with (self.out_root / "need_log.jsonl").open("a", encoding="utf-8") as log:
+                    log.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError as exc:
+            job.receipt["not_done"].append(f"메모리 실측 기록을 저장하지 못했다({exc})")
 
     # ── 색 대조 검사로 다시 굽기(11-16 밤) ───────────────────────────────────
     def _color_retry(self, job: Job, out_glb: Path, log_path: Path) -> bool:
@@ -1216,8 +1513,15 @@ class Gen3DRunner:
 
     # ── 영수증 ──────────────────────────────────────────────────────────
     def _model_block(self, job: Job) -> dict[str, Any]:
-        return {"name": MODELS[job.model], "precision": _precision(self.models_dir), "res": job.res,
-                "license": "MIT(원본 TRELLIS.2 · DINOv3 · BiRefNet 각자 라이선스)", "runner": "trellis.cpp"}
+        block = {"name": MODELS[job.model], "precision": _precision(self.models_dir), "res": job.res,
+                 "license": "MIT(원본 TRELLIS.2 · DINOv3 · BiRefNet 각자 라이선스)", "runner": "trellis.cpp"}
+        if job.model == "pixal3d":
+            naf = (self.models_dir / PIXAL3D_NAF).is_file()
+            block["naf"] = naf
+            block["license"] = "MIT(Pixal3D · TRELLIS.2 · DINOv3 · BiRefNet 각자)" + (" · NAF Apache-2.0" if naf else "")
+            if not naf:
+                block["naf_note"] = "NAF 무게가 없어 --no-naf 로 구웠다(모양 · 색의 잔결 투영이 빠짐) — pixal3d_naf.gguf 를 모델 폴더에"
+        return block
 
     def _receipt(self, job: Job, glb: Path) -> dict[str, Any]:
         from .glb import read_glb
@@ -1297,12 +1601,17 @@ class Gen3DRunner:
             measured["backing"] = {"error": str(exc)[:200]}
         if color is not None:
             measured["color"] = color
+        from .progress import texture_res_report
+
+        measured["texture"], tex_line = texture_res_report(job.res, tracker.mesh_res, tracker.texture_res, tracker.texture_drop_note)
         not_done = ["UV 펼침 · 면 정리(리토폴로지)는 실행기가 한 그대로 — 게임용 다듬기는 블렌더 쪽 일",
                     "색 나누기(여러 색 프린트)는 아직 없다 — 3MF 는 한 색"]
         if job.vram_peak is None:
             not_done.append("통합 메모리를 못 쟀다(sysctl 실패)" if self.mac else "그래픽카드 메모리를 못 쟀다(nvidia-smi 없음)")
         if backing_flag:
             not_done.append(backing_flag)
+        if tex_line:
+            not_done.append(tex_line)
         not_done.extend(self._swap_notes(job))
         not_done.extend(beauty.get("not_done") or [])
         printable = {**check["printable"], "size_mm": job.size_mm}
@@ -1340,11 +1649,17 @@ class Gen3DRunner:
                          *([job.error] if job.error and job.error.startswith("not_enough_memory") else []),
                          *self._swap_notes(job)],
             "model": self._model_block(job),
+            # 모양용 그림 무늬 빼기(11-24) — 썼으면 잰 것(바뀐 몫 · 지킨 몫) · 안 썼으면 None.
+            "shape_clean": job.shape_clean,
+            "upright": job.upright,
         }
 
     def _memory_block(self, job: Job) -> dict[str, Any]:
         """무엇을 쟀는지를 칸에 적는다(계약 칸 이름 `vram_*_mib` 는 그대로 · 맥은 통합 메모리)."""
         block: dict[str, Any] = {"memory_what": memory_what(self.platform, job.gpu)}
+        if not self.mac:
+            used = None if job.free_before is None or job.free_min is None else job.free_before - job.free_min
+            block.update(ram_free_before_mib=job.free_before, ram_free_min_mib=job.free_min, ram_used_mib=used)
         if job.gpu_pick:
             block["gpu_pick"] = job.gpu_pick  # 손자리가 고른 카드와 그때 남은 메모리
         if self.mac:
@@ -1364,6 +1679,8 @@ class Gen3DRunner:
             from ..pack_ram import unload_note
 
             notes.append(unload_note(job.unloaded, job.ram.get("why") or "램 부족"))
+        elif job.unloaded and job.ram and job.ram.get("single_card"):
+            notes.append(f"카드가 하나라 굽기 전에 글 모델을 내렸다({', '.join(job.unloaded)}) — 다음 질문 때 다시 올라온다")
         elif job.unloaded:
             notes.append(f"굽기 전에 이 기기 글 모델을 내렸다({', '.join(job.unloaded)}) — 다음 질문 때 Ollama 가 저절로 다시 올린다(첫 답이 그만큼 늦다)")
         elif job.ram and job.ram.get("why") and not job.ram.get("unload"):
@@ -1372,10 +1689,19 @@ class Gen3DRunner:
             notes.append(f"글 모델을 다 내리지 못했다({', '.join(job.not_unloaded)}) — 메모리를 나눠 써서 느렸을 수 있다")
         return notes
 
+    @staticmethod
+    def _write_record(folder: Path, payload: dict[str, Any]) -> None:
+        temp = folder / f".job_{secrets.token_hex(8)}.tmp"
+        try:
+            temp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+            temp.replace(folder / "job.json")
+        finally:
+            temp.unlink(missing_ok=True)
+
     def _save(self, job: Job) -> None:
         try:
             payload = job.public()
             payload["stage"] = None
-            (job.folder / "job.json").write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+            self._write_record(job.folder, payload)
         except OSError:
             pass

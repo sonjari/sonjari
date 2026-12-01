@@ -76,7 +76,7 @@ def test_editor_requirements_are_dropped_when_the_pack_is_off() -> None:
 
 def test_the_unity_stage_takes_the_browser_stage_layout() -> None:
     app = (REPO / "ui" / "src" / "WorkspaceApp.tsx").read_text(encoding="utf-8")
-    assert "browser_|site_|unity_editor_" in app and '(workspaceMode === "cowork" || unityInJob || gen3dInJob)' in app
+    assert "browser_|site_|unity_editor_" in app and '(workspaceMode === "cowork" || unityInJob || gen3dInJob || Boolean(genImageView))' in app  # 11-26 그림 무대도 같은 자리
     css = (REPO / "ui" / "src" / "workspace.css").read_text(encoding="utf-8")
     assert ".stage-browser .computer-body .unity-stage-frame" in css, "무대 모드에서 유니티 화면이 칸을 채운다"
     assert ".unity-stage-frame > img { width: 100%; height: 100%; object-fit: contain;" in css, "비율은 그대로"

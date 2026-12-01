@@ -5,7 +5,10 @@
     맡기기   POST /v1/chat               (토큰)  → {"id": …}
     물어보기 GET  /v1/jobs/{id}          (토큰 없이 — 바깥으로 나가는 판으로 정제된 사본이 온다, `outbound.outbound_job_view`)
     진행     GET  /v1/jobs/{id}/live     (토큰)  → 「지금 하는 일」
-    승인 내용 GET /v1/approvals?status=pending (토큰) — **읽기만.** 승인 문(POST /v1/approvals/…)은 이 다리에서 부르지 않는다.
+    승인 내용 GET /v1/approvals?status=pending (토큰) — 읽기.
+    승인 사진 GET /v1/approvals/{nonce}/shot (토큰) — 발행 카드의 완성 화면 사진.
+    승인 결정 POST /v1/approvals/{nonce}  (토큰) — **`discord_approvals="buttons"` 이고, 레시피 실행 · 발행 카드이고,
+             맡긴 사람이 그 카드의 단추(`ApprovalButtonBinder` 표)를 눌렀을 때만** 부른다(2026-11-26 대표 「디스코드 단추 둘 다」).
     멈추기   POST /v1/jobs/{id}/cancel   (토큰)
 
 ## ★ origin 을 `mcp` 로 보내는 까닭 (2026-10-17)
@@ -21,7 +24,8 @@
 ## 이 모듈이 하지 않는 것
 
 - 토큰 단위 흘려 보내기(스트리밍) — 진행 메시지 하나를 「지금 하는 일」로 고쳐 쓴다.
-- 승인 · 질문 카드에 답하기 — `discord_approvals="app_only"`. PC 앱에서 기다린다고만 알린다.
+- 승인 · 질문 카드에 답하기 — 기본(`app_only`)은 PC 앱에서 기다린다고만 알린다. `buttons` 여도 단추는 레시피 실행(site_run) ·
+  발행(site_publish) 카드에만 단다 — 메일 · 결제 · 지우기 · 질문 카드는 여전히 PC 앱에서만.
 """
 
 from __future__ import annotations
@@ -29,6 +33,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
+import shutil
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -56,8 +62,22 @@ MAX_OFFLINE_POLLS = 45
 MAX_FILES = 10
 
 
+#: ★ 디스코드 단추로 승인을 받을 수 있는 도구 — 이 둘뿐이다(2026-11-26). 메일 보내기 · 결제 · 지우기는 여기 넣지 않는다.
+BUTTON_TOOLS = frozenset({"site_run", "site_publish"})
+#: 「넣을 값」 줄에서 보여 줄 길이.
+_VALUES_MAX = 300
+
 #: 대표사진을 디스코드로 보낼 때 잘라 내는 위 띠 — 로그인한 사이트가 이름 · 프로필을 그리는 자리(2026-10-18 대표 결정).
 SHOWCASE_TOP_BAND_PX = 120
+
+
+def _shown_value(value: Any) -> str:
+    """카드에 보일 값. 이 PC 의 경로(`C:\\Users\\…\\사진.png` · `/Users/…`)는 파일 이름만 — 사용자 폴더 이름이 디스코드로 나가지 않게."""
+    text = str(value)
+    parts = [part.strip() for part in text.split("|")]
+    if parts and all(("\\" in part or part.startswith("/")) and Path(part).name for part in parts):
+        return "|".join(Path(part.replace("\\", "/")).name for part in parts)
+    return text
 
 
 def _without_top_band(source: Path, band: int = SHOWCASE_TOP_BAND_PX) -> Path:
@@ -220,6 +240,25 @@ class SonjariBackend:
             return None
         return next((row for row in response.json() or [] if str(row.get("job_id") or "") == job_id), None)
 
+    async def approval_shot(self, nonce: str) -> bytes | None:
+        """그 승인 카드의 완성 화면 사진(png). 없으면 None — 카드는 글만으로 간다."""
+        try:
+            response = await self._call("GET", f"/v1/approvals/{nonce}/shot")
+        except BackendError:
+            return None
+        return response.content if response.status_code == 200 and response.content else None
+
+    async def decide(self, nonce: str, approve: bool) -> bool:
+        """승인 · 거절을 본체에 전한다. **단추 표(`ApprovalButtonBinder.resolve`)를 통과한 것만** 여기 온다."""
+        try:
+            response = await self._call("POST", f"/v1/approvals/{nonce}", json={"approve": bool(approve)})
+        except BackendError:
+            return False
+        if response.status_code != 200:
+            return False
+        status = str((response.json() or {}).get("status") or "")
+        return status == ("approved" if approve else "denied")
+
     async def cancel(self, job_id: str) -> bool:
         try:
             response = await self._call("POST", f"/v1/jobs/{job_id}/cancel")
@@ -246,8 +285,9 @@ class ApprovalButtonBinder:
         self._clock = clock
         self._tickets: dict[str, dict[str, Any]] = {}
 
-    def bind(self, approval_nonce: str, job_id: str, user_id: str) -> tuple[str, str]:
-        expires = self._clock() + self._ttl
+    def bind(self, approval_nonce: str, job_id: str, user_id: str, ttl_sec: float | None = None) -> tuple[str, str]:
+        """`ttl_sec` 를 주면 그 카드만 그만큼(승인이 만료되는 때에 맞춘다). 없으면 기본 `ttl_sec`."""
+        expires = self._clock() + (self._ttl if ttl_sec is None else max(1.0, float(ttl_sec)))
         approve, deny = secrets.token_urlsafe(12), secrets.token_urlsafe(12)
         for ticket, decision, sibling in ((approve, True, deny), (deny, False, approve)):
             self._tickets[ticket] = {"nonce": approval_nonce, "job_id": job_id, "user_id": str(user_id),
@@ -270,7 +310,8 @@ class ApprovalButtonBinder:
 
 @dataclass
 class _Waits:
-    approval: bool = False
+    #: 알린 승인 카드의 nonce — 같은 카드는 한 번만, 다음 카드(실행 뒤 발행)는 다시 알린다.
+    approval: str = ""
     person: bool = False
 
 
@@ -286,9 +327,13 @@ class TaskRunner:
         self._default_model = default_model or (lambda: "")
         self.backend = backend
         self.sessions = sessions
-        if approvals != "app_only":
-            log.warning("discord_approvals=%s 는 아직 연결하지 않았습니다 — app_only 로 돕니다(승인은 PC 앱에서만).", approvals)
-        self.approvals = "app_only"
+        # ★ `buttons` 를 연결했다(2026-11-26). 모르는 값이면 app_only 로 — 승인 문은 정확히 고른 사람에게만 연다.
+        self.approvals = approvals if approvals in ("app_only", "buttons") else "app_only"
+        if approvals != self.approvals:
+            log.warning("discord_approvals=%s 는 모르는 값이라 app_only 로 돕니다(승인은 PC 앱에서만).", approvals)
+        self.binder = ApprovalButtonBinder(clock=clock)
+        #: 단추 표 → (그 카드의 도구, 말, 짝 표). 멈춤 답 글을 「작성 창 그대로」로 고르고 · 맡긴 사람의 말로 답하려고.
+        self._cards: dict[str, tuple[str, str, str]] = {}
         self.poll_sec = poll_sec
         self.typing_every = typing_every
         self._clock = clock
@@ -491,9 +536,12 @@ class TaskRunner:
             if status in TERMINAL:
                 return job
             if status == "waiting_approval":
-                if not waits.approval:
-                    waits.approval = True
-                    await self.adapter.send(event.chat_id, await self._approval_text(job_id, lang))
+                pending = await self.backend.pending_approval(job_id)
+                nonce = str((pending or {}).get("nonce") or "") or "?"
+                if waits.approval != nonce:
+                    waits.approval = nonce
+                    if not await self._approval_card(event, job_id, pending):
+                        await self.adapter.send(event.chat_id, await self._approval_text(job_id, lang, pending))
             elif status == "waiting_continuation":
                 if not waits.person:
                     waits.person = True
@@ -511,10 +559,86 @@ class TaskRunner:
                 last_label = label
             await self._sleep(self.poll_sec)
 
-    async def _approval_text(self, job_id: str, lang: str) -> str:
+    async def _approval_card(self, event: MessageEvent, job_id: str, pending: dict[str, Any] | None) -> bool:
+        """디스코드에 사진 + 「승인 · 멈춤」 단추 카드를 보낸다. 보냈으면 True — 아니면 다리는 글 안내(PC 앱에서)로 간다.
+
+        단추를 다는 조건(하나라도 빠지면 False): 설정이 buttons · 그 카드가 레시피 실행 · 발행(`BUTTON_TOOLS`) · nonce 가 있음.
+        단추 표는 **맡긴 사람**(`event.user_id`)에게만 묶고, 승인이 만료되는 때 같이 만료된다.
+        """
+        if self.approvals != "buttons" or not pending:
+            return False
+        tool = str(pending.get("tool_name") or "")
+        nonce = str(pending.get("nonce") or "")
+        if tool not in BUTTON_TOOLS or not nonce:
+            return False
+        lang = event.lang
+        arguments = dict(pending.get("arguments") or {})
+        proof = dict(pending.get("proof") or {}) if isinstance(pending.get("proof"), dict) else {}
+        site = REDACTOR.redact(str(arguments.get("site") or "?"))[:80]
+        if tool == "site_publish":
+            text = say("approval_publish", lang, site=site,
+                       button=REDACTOR.redact(str(proof.get("button") or proof.get("button_target") or "?"))[:80])
+        else:
+            values = arguments.get("params") if isinstance(arguments.get("params"), dict) else {}
+            shown = ", ".join(f"{k}={_shown_value(v)}" for k, v in values.items())
+            text = say("approval_run", lang, site=site, action=REDACTOR.redact(str(arguments.get("action") or "?"))[:80],
+                       values=say("approval_values", lang, values=REDACTOR.redact(shown)[:_VALUES_MAX]) if shown else "")
+        ttl = float(pending.get("expires_at") or 0) - time.time() if pending.get("expires_at") else None
+        approve_id, deny_id = self.binder.bind(nonce, job_id, event.user_id, ttl_sec=ttl)
+        yes, no = approve_id.partition(":")[2], deny_id.partition(":")[2]
+        self._cards[yes] = (tool, lang, no)
+        self._cards[no] = (tool, lang, yes)
+        image = await self._approval_image(nonce) if tool == "site_publish" else None
+        try:
+            sent = await self.adapter.send_approval_card(
+                event.chat_id, text, str(image) if image else None, approve_id, deny_id,
+                say("approval_approve", lang), say("approval_deny", lang))
+        finally:
+            if image is not None:
+                shutil.rmtree(image.parent, ignore_errors=True)   # 임시 폴더째 — PC 밖으로 나간 사본을 남기지 않는다
+        if not sent.success:
+            # 카드를 못 보냈으면 표를 무르고 글 안내로 — 누를 수 없는 표를 남기지 않는다.
+            self.binder.resolve(approve_id, event.user_id)
+            return False
+        return True
+
+    async def _approval_image(self, nonce: str) -> Path | None:
+        """승인 사진을 받아 위 띠를 잘라 낸 사본(jpg)을 임시 폴더에 둔다 — 대표사진과 같은 규칙(로그인한 이름 띠)."""
+        raw = await self.backend.approval_shot(nonce)
+        if not raw:
+            return None
+        try:
+            folder = Path(tempfile.mkdtemp(prefix="sonjari_approval_"))
+            source = folder / "publish.jpg"          # 잘라 낸 사본은 JPEG 로 저장된다 — 이름도 jpg 로 맞춘다
+            source.write_bytes(raw)
+            cropped = _without_top_band(source)
+            source.unlink(missing_ok=True)
+            return cropped
+        except Exception as exc:  # noqa: BLE001 — 사진은 덤이다. 없으면 글 · 단추만 간다
+            log.warning("승인 사진을 준비하지 못했습니다: %s", REDACTOR.redact(type(exc).__name__))
+            return None
+
+    async def approval_click(self, custom_id: str, user_id: str) -> tuple[str, bool]:
+        """단추가 눌렸다 → (누른 사람에게 보일 글, 결정이 났나). 표가 안 맞으면(남 · 두 번 · 만료) 아무것도 전하지 않는다."""
+        ticket = custom_id.partition(":")[2]
+        kind, lang, sibling = self._cards.get(ticket, ("", "ko", ""))
+        resolved = self.binder.resolve(custom_id, user_id)
+        if resolved is None:
+            return say("approval_stale", lang), False
+        self._cards.pop(ticket, None)
+        self._cards.pop(sibling, None)
+        nonce, approve = resolved
+        if not await self.backend.decide(nonce, approve):
+            return say("approval_failed", lang), False
+        if approve:
+            return say("approval_ok", lang), True
+        return say("approval_denied_publish" if kind == "site_publish" else "approval_denied", lang), True
+
+    async def _approval_text(self, job_id: str, lang: str, pending: dict[str, Any] | None = None) -> str:
         """「PC 앱에서 승인을 기다린다」. 질문 카드면 질문만 옮긴다 — 선택은 PC 앱에서."""
         text = say("waiting_approval", lang)
-        pending = await self.backend.pending_approval(job_id)
+        if pending is None:
+            pending = await self.backend.pending_approval(job_id)
         target = (pending or {}).get("target") if (pending or {}).get("tool_name") == "ask_user" else None
         if isinstance(target, dict) and target.get("question"):
             text += "\n" + say("waiting_question", lang, question=REDACTOR.redact(str(target["question"]))[:500])

@@ -33,6 +33,7 @@ import re
 
 from . import desktop_tools as _desktop
 from .hostname import on_domain
+from .pack_attach import PACK_MADE_TOOLS, pending_handoff_for
 from . import english as _en
 from .quantities import ROLE_CONSTRAINT, ROLE_INPUT, ROLE_OUTPUT, counted_object, lives_inside_a_page, quantity_role
 from dataclasses import dataclass, replace as dataclass_replace
@@ -213,6 +214,58 @@ def _negated(compact: str, end: int) -> bool:
         if cut >= 0:
             tail = tail[:cut]
     return bool(_NEGATION.search(tail))
+
+
+#: **금지 목록의 머리** — 「절대 안 되는 것:」 · 「하면 안 되는 일:」 · 「하지 말 것:」 · 「금지 사항:」 · 「하지 마세요:」.
+#: 머리 뒤에는 쌍점이 있어야 한다(「금지어:」 · 「안 되는 것 같아요」는 머리가 아니다).
+_BAN_LIST_HEAD = re.compile(
+    r"(?:(?:절대(?:로)?|이건|이것은|다음은|아래는)\s*)?"
+    r"(?:"
+    r"(?:(?:하면|해서는|하시면|하면은|해도)\s*)?안\s*(?:되는|될)\s*(?:것|일|행동|동작|일들|것들)"
+    r"|하지\s*(?:말\s*(?:것|일)|말아야\s*할\s*(?:것|일)|않을\s*것|마(?:세요|라|십시오)?)"
+    r"|(?:손대지|건드리지|누르지)\s*말\s*것"
+    r"|금지(?:\s*(?:사항|행동|동작|목록|된\s*것|할\s*것))?"
+    r")\s*(?:은|는)?\s*[:：]"
+)
+#: 금지 목록이 끝나는 자리 — 문장 끝(마침표 · 물음표 · 느낌표 + 빈칸/끝). 「1. 게시」 같은 번호 점은 끝이 아니다.
+_BAN_LIST_END = re.compile(r"(?<!\d)[.!?。](?=\s|$)")
+_BAN_LIST_CAP = 240
+
+
+def _prohibited_spans(compact: str) -> list[tuple[int, int]]:
+    """하지 말라고 **늘어놓은** 자리들(머리부터 그 문장 끝까지).
+
+    ★ 2026-11-27 맥 판 8be9149b: 과제 글 「… 절대 안 되는 것: 하위 메뉴 항목 누르기 · 사진 올리기 · 게시 · 글 쓰기 · 로그인 정보 입력.」의
+      「게시」가 발행 요구로 섰다. 부정 판정(`_negated`)은 낱말 **뒤** 20자만 본다 — 「발행은 하지 마」 꼴. 금지를 **앞에 머리로 세우고**
+      늘어놓는 꼴은 낱말 뒤에 부정이 없다. 그래서 하위 메뉴 이름만 읽고 끝낸 판 끝에 「❌ 발행 — 실행 안 됨 · 일부만 끝냄」이 붙었다.
+      낱말을 막지 않고 **금지 목록이라는 꼴**을 본다 — 발행 · 메일 · 일정 · 사이트 이름 어느 낱말이 목록에 들어도 같은 뿌리다.
+    """
+    spans: list[tuple[int, int]] = []
+    for head in _BAN_LIST_HEAD.finditer(compact):
+        start = head.start()
+        if spans and start < spans[-1][1]:
+            continue
+        end_match = _BAN_LIST_END.search(compact, head.end())
+        end = end_match.start() if end_match else len(compact)
+        spans.append((start, min(end, head.end() + _BAN_LIST_CAP)))
+    return spans
+
+
+def _in_prohibited_list(spans: "list[tuple[int, int]]", start: int) -> bool:
+    return any(lo <= start < hi for lo, hi in spans)
+
+
+def _without_prohibition_lists(text: str) -> str:
+    """금지 목록 자리를 같은 길이의 빈칸으로 바꾼 글(자리 셈이 안 바뀌게)."""
+    spans = _prohibited_spans(text)
+    if not spans:
+        return text
+    out = list(text)
+    for lo, hi in spans:
+        for i in range(lo, hi):
+            if out[i] not in "()":
+                out[i] = " "
+    return "".join(out)
 
 
 def _counts_something_to_produce(compact: str, match: "re.Match[str]") -> bool:
@@ -1312,6 +1365,32 @@ def count_listed_items(answer: str) -> int:
     return table if table else listed
 
 
+def count_table_rows(answer: str) -> int:
+    """답의 **표** 데이터 줄 수(머리줄 · 구분선 빼고). 표가 없으면 0."""
+    lines = [line for line in (answer or "").splitlines() if line.strip().startswith("|")]
+    body = [row for row in lines if not set(row.replace("|", "").strip()) <= set("-: ")]
+    return max(0, len(body) - 1) if len(body) > 1 else 0
+
+
+#: 사람이 **표로** 달라고 한 말 — 「표로 정리」 · 「표에 담아」 · 「표 형식」 · 「테이블」. 앞에 한글이 붙은 「발표로 · 지표를 · 목표에」는 아니다.
+_TABLE_ASKED = re.compile(r"(?<![가-힣])표\s*(?:로|에|를|형식|하나)|테이블|\btable\b", re.IGNORECASE)
+
+
+def table_asked(compact: str) -> bool:
+    return bool(_TABLE_ASKED.search(compact or ""))
+
+
+def _without_our_tail(answer: str) -> str:
+    """답 끝에 **우리가 붙인** 대조표 · 경고를 뗀 글(`memory.without_our_tail`). 우리 꼬리의 불릿은 답의 항목이 아니다.
+
+    ★ 2026-11-27 PC 판 decd9658: 앞 대조에서 붙은 「- ❌ 5개 이상 … · - ❌ 위시켓에서 하기」 두 줄까지 항목으로 세어
+      「0개 읽음 · 답에 6개 ✅」가 됐다(뗀 뒤 4개 · 목표 5).
+    """
+    from .memory import without_our_tail
+
+    return without_our_tail(answer)
+
+
 #: 이것이 잡히면 저것은 안 잡는다. **더 구체적인 쪽이 이긴다.**
 #
 # 낱말표는 넓게 잡을수록 헛맞는다. 좁히면 못 잡는 것이 생기니, 넓게 두고
@@ -1523,6 +1602,9 @@ class Requirement:
     # ★ 2026-11-15 「적어 준 주소마다 열어 읽기」 개수 요구의 그 주소들(`listed_urls_to_read`). 비면 보통 개수 요구다.
     #   `target` 은 주소 수(상한 `_PER_ITEM_READ_CAP`)이고, 채움은 보통 개수 요구와 같다(서로 다른 웹 페이지 N개를 직접 읽었나).
     listed_urls: tuple[str, ...] = ()
+    # ★ 2026-11-27 「표로 정리해 줘」라고 한 목록 요구(`table_asked`). 답에 N개를 담았나를 **표의 줄**로만 센다 —
+    #   표를 못 만든 판이 「진행한 것 · 못 한 것」 불릿 아홉 줄로 「답에 9개 ✅」가 된 맥 판 a4b7e33f 의 구멍.
+    table_asked: bool = False
 
 
 #: 앞 판 근거를 **이어받지 않을** 말 — 새것·더·다른 것을 달라는 요청 (2026-09-24).
@@ -1558,7 +1640,7 @@ def unity_work_asked(prompt: str) -> str:
     for pattern, tool, _label in _ACTIONS:
         if tool not in _UNITY_ACTION_TOOLS:
             continue
-        match = pattern.search(compact)
+        match = pattern.search(_without_prohibition_lists(compact))
         if match and not _negated(compact, match.end()):
             return tool
     return ""
@@ -1586,6 +1668,59 @@ def _without_quoted_sentences(compact: str) -> str:
             return text
         return text[0] + " " * len(inner) + text[-1]
     return _QUOTED_SPAN.sub(blank, compact)
+
+
+#: 파일 이름으로 보는 확장자 — 문서 · 표 · 데이터 · 그림 · 소리 · 영상 · 압축 · 코드. 주소의 끝(.com · .kr · .net)은 넣지 않는다.
+_FILE_EXTENSION = re.compile(
+    r"[^\s./\\]\.(?:xlsx|xlsm|xls|csv|tsv|docx|doc|hwpx|hwp|pptx|ppt|pdf|txt|md|json|jsonl|yaml|yml|xml|html|htm"
+    r"|png|jpe?g|gif|webp|bmp|svg|mp4|mov|avi|mkv|mp3|wav|m4a|zip|7z|rar|py|js|ts|ps1|bat|log|db|sqlite|glb|obj|fbx|stl|blend)"
+    r"(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+#: 주소(웹)로 시작하는 덩어리 — 「https://…」 · 「www.…」 · 「jobkorea.co.kr/…」. 이것은 경로가 아니라 **장소를 댄 것**이다.
+_WEB_ADDRESS_HEAD = re.compile(
+    r"(?:[a-z][a-z0-9+.-]*://|www\.|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:/|$))", re.IGNORECASE
+)
+#: 덩어리 앞에 붙는 여는 문장부호(따옴표 · 괄호) — 경로인지 볼 때만 떼고 본다.
+_OPENING_MARKS = "「『\"'“‘([<{"
+
+
+def _looks_like_file_path(token: str) -> bool:
+    """빈칸 없는 덩어리 하나가 **파일 · 폴더 경로나 파일 이름**인가(웹 주소는 아니다).
+
+    경로로 보는 꼴 — 역슬래시가 있다(`문서\\손자리_발행\\…`) · 드라이브 문자(`C:\\` · `D:/`) · `~/` `./` `../` 로 시작 ·
+    `/` 로 시작해 마디가 둘 이상(`/Users/me`) · 끝에 파일 확장자(`잡코리아_결과.xlsx로` · `out/잡코리아.json`).
+    빗금 하나로 이은 이름(「사람인/잡코리아」)은 「또는」이라는 뜻으로 흔히 쓰므로 경로가 아니다 — 확장자도 앞머리도 없으면 그대로 둔다.
+    """
+    core = token.lstrip(_OPENING_MARKS)
+    if not core:
+        return False
+    if "\\" in core:
+        return True
+    if _WEB_ADDRESS_HEAD.match(core):
+        return False
+    if re.match(r"[A-Za-z]:[\\/]", core) or re.match(r"(?:~|\.{1,2})/", core):
+        return True
+    if re.match(r"/[^/\s]+/", core):
+        return True
+    return bool(_FILE_EXTENSION.search(core))
+
+
+def _without_file_paths(text: str) -> str:
+    """파일 · 폴더 경로 덩어리를 같은 길이의 빈칸으로 바꾼 글. 괄호 문자와 글 길이는 그대로 둔다(자리 셈 · 괄호 짝이 안 바뀌게).
+
+    ★ 2026-11-26 실물: 과제 글 「문서\\손자리_발행\\2026-11-26_잡코리아\\발행목록.json 의 「인스타 1」을 …」에서 **폴더 이름**
+      `2026-11-26_잡코리아` 의 「잡코리아」가 사이트 이름에 걸려 「잡코리아에서 하기」가 섰다. 시킨 건 인스타였는데 끝에
+      「❌ 잡코리아에서 하기 — 거기서 아무것도 안 함」이 붙고 판이 「일부」가 됐다. 경로 속 낱말은 **이 PC 의 자리 이름**이지 갈 곳이
+      아니다. 낱말(잡코리아)을 막지 않고 **경로라는 꼴**을 본다 — 다른 사이트 이름 · 다른 폴더에서도 같은 뿌리다.
+      「사람인 폴더에 저장」처럼 경로 꼴이 없는 말은 건드리지 않는다(시험 `test_site_name_in_file_path_1126.py` 에 까닭).
+    """
+    def blank(match: "re.Match[str]") -> str:
+        token = match.group(0)
+        if not _looks_like_file_path(token):
+            return token
+        return "".join(ch if ch in "()" else " " for ch in token)
+    return re.sub(r"\S+", blank, text)
 
 
 #: 읽을 곳이 **내 PC 의 프로그램 창**인 요청 — 「작업 관리자를 열어서」·「메모장 창에서」·「한글 프로그램 화면에서 읽어」.
@@ -2124,6 +2259,7 @@ def _extract_all(
                     grounding_required=not wants_a_count(compact) and not says_list_only(compact),
                     source_scope=scope,
                     list_only=says_list_only(compact),
+                    table_asked=table_asked(outside_quotes),
                 )
             )
     elif target and read_count_context:
@@ -2139,6 +2275,7 @@ def _extract_all(
                 # 사람이 **직접** 「열지 마라 · 열 필요 없다」고 한 요구는 읽기 근거를 따로 따지지 않는다 — 추측보다 지시가 먼저다.
                 grounding_required=not wants_a_count(compact) and not says_list_only(compact),
                 list_only=says_list_only(compact),
+                table_asked=table_asked(outside_quotes),
             )
         )
 
@@ -2154,7 +2291,8 @@ def _extract_all(
     matched: list[str] = []
     # ★ 영문 이름은 대소문자를 가리지 않는다 (2026-09-14). 사람은 「YES24」·「Yes24」·
     #   「yes24」를 다 쓴다. 한글에는 대소문자가 없으니 casefold 가 아무것도 안 바꾼다.
-    folded = outside_quotes.casefold()
+    # ★ 파일 · 폴더 경로 속 낱말은 갈 곳이 아니다(2026-11-26 「…\2026-11-26_잡코리아\발행목록.json」 · `_without_file_paths`).
+    folded = _without_prohibition_lists(_without_file_paths(outside_quotes)).casefold()
     supplied_head = None if english else supplied_content_head(compact)
     for name in sorted(aliases, key=len, reverse=True):
         if name.casefold() not in folded:
@@ -2255,6 +2393,8 @@ def _extract_all(
     if page:
         found.append(Requirement("reach", f"「{page}」 화면까지 가기", page))
     picked: set[str] = set()
+    # 금지 목록(「절대 안 되는 것: … 게시 …」) 속 낱말은 시킨 일이 아니다 — `_prohibited_spans`(11-27 맥 8be9149b).
+    banned = [] if english else _prohibited_spans(compact)
     for pattern, tool, label in (_en.ACTIONS if english else _ACTIONS):
         # 영어는 부정이 동사 **앞**에 온다(「Don't publish」) — 매치 앞을 본다. 부정된 매치 말고 긍정 매치가
         # 따로 있을 수 있으니(「Don't publish yet — publish it tomorrow」) 영어는 매치를 전부 훑는다.
@@ -2264,7 +2404,9 @@ def _extract_all(
             # ★ **파일 이름 속 낱말은 이름이지 시킨 일이 아니다** (2026-10-04 밤 판 98ae0a6b). 「…엑셀 파일 「커뮤니티_게시규칙.xlsx」로
             #   만들어 줘」의 「게시」가 발행 요구로 잡혀, 규칙을 다 읽고 파일까지 만든 판이 「발행 — 실행 안 됨 · 일부만 끝냄」으로 나갔다.
             #   이름의 **몸통 안**에서만 걸린 것을 건너뛴다 — 확장자까지 걸친 것(「index.html 을 만들어 띄워」)은 그대로 요구다.
-            match = next((m for m in pattern.finditer(compact) if not _inside_a_file_name(compact, m.start(), m.end())), None)
+            match = next((m for m in pattern.finditer(compact)
+                          if not _inside_a_file_name(compact, m.start(), m.end())
+                          and not _in_prohibited_list(banned, m.start())), None)
         # "발행은 하지 마" 의 '발행' 은 요구가 아니다. 뽑으면 시키지도 않은 것을
         # 못 했다고 답에 적게 된다(2026-08-20 쓰기 벤치 실측).
         if not match or (not english and _negated(compact, match.end())):
@@ -2734,6 +2876,9 @@ _ARTIFACT_TOOLS = frozenset(
         "hwp_apply_fill",
         "hwp_export_pdf",
         "browser_screenshot",
+        # ★ 팩이 만든 파일 — 그림 · 3D · 영상 · 노래 (2026-11-27 PC 판 bd51df44: gen_image 로 PNG 2장을 만들고도 「열 수 있는 산출물
+        #   없음 · partial」). 경로는 장부가 `output_paths` 로 싣는다(`pack_attach.made_files` — 도구가 돌려준 값만).
+        *PACK_MADE_TOOLS,
     }
 )
 _VERIFY_TOOLS = frozenset(
@@ -2869,15 +3014,28 @@ def _gui_made_paths(steps: list[dict[str, Any]]) -> list[Path]:
     return list(dict.fromkeys(made))
 
 
+#: 그림 형식 — 그림 팩이 만든 그림은 이 안에서 서로 같은 것으로 센다(`_open_artifacts`).
+_PICTURE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp"})
+
+
 def _open_artifacts(
     steps: list[dict[str, Any]], extensions: tuple[str, ...]
 ) -> list[Path]:
     opened: list[Path] = []
     wanted = {suffix.lower() for suffix in extensions}
     candidates = [path for step in steps for path in _step_output_paths(step)] + _gui_made_paths(steps)
+    # ★ 그림 팩이 그린 그림은 요구가 **그림 형식**이면 형식이 달라도 센다 (2026-11-27 PC 판 bd51df44 · 5b2a36e2).
+    #   참고 그림 이름(「참고 그림(refs)으로 … logo.png」)이 만들 형식으로 잡힌다 — 그 판은 png 끼리라 맞았지만 참고 그림이 jpg 면
+    #   png 만 그리는 그림 팩으로는 **어떻게 해도 못 채우는** 요구가 된다. 이름을 형식에서 빼는 고침은 거뒀다: 운영 요청 6,057개 중 바뀐
+    #   2개가 전부 요구 등급이 「시킴」→「언급」으로 내려갔다(등급도 같은 이름을 본다) — 세는 대신 요구를 약하게 만드는 길이었다.
+    pack_pictures = {
+        path for step in steps if str(step.get("tool") or "") in PACK_MADE_TOOLS for path in _step_output_paths(step)
+    }
     for path in candidates:
         try:
-            if wanted and path.suffix.lower() not in wanted:
+            if wanted and path.suffix.lower() not in wanted and not (
+                path in pack_pictures and wanted <= _PICTURE_SUFFIXES and path.suffix.lower() in _PICTURE_SUFFIXES
+            ):
                 continue
             if not path.is_file():
                 continue
@@ -2945,6 +3103,7 @@ def _execution_verified(steps: list[dict[str, Any]]) -> tuple[bool, str]:
 _ACTION_TOOLS = frozenset({
     "browser_submit_form",
     "site_promote_draft",
+    "site_publish",
     "naver_blog_save_draft",
     "naver_blog_publish",
     "google_gmail_send",
@@ -3355,6 +3514,39 @@ def _item_pages_read(sources: list[str], hosts: "tuple[str, ...]", listings: set
 _SEARCH_PORTAL_DOMAINS = frozenset({"naver.com", "google.com", "daum.net", "bing.com", "duckduckgo.com"})
 
 
+#: 범용 저장 동작이 초안을 다뤘는지 판별하는 레시피 이름 표식.
+_RECIPE_DOES = {
+    "naver_blog_save_draft": re.compile(r"draft|임시"),
+}
+
+
+def _recipe_that_did(target: str, steps: list[dict[str, Any]]) -> str:
+    """`target` 요구를 이룬 **성공한 사이트 레시피** 걸음의 이름(없으면 빈 글).
+
+    성공은 도구가 돌려준 `evidence.status == "done"` 하나뿐이다. 사이트 · 절차 이름은 호출 인자가 아니라 **도구가 적은** 기록에서 읽고,
+    읽기형 절차(list · read · search …)는 저장으로 세지 않는다(11-28 교차 검토).
+    """
+    pattern = _RECIPE_DOES.get(str(target))
+    if pattern is None:
+        return ""
+    for step in steps:
+        if step.get("tool") != "site_run" or not _successful_step(step):
+            continue
+        evidence = step.get("evidence")
+        evidence = evidence if isinstance(evidence, dict) else {}
+        if evidence.get("status") != "done" or evidence.get("verified") is False:
+            continue
+        site = str(evidence.get("site") or "")
+        action = str(evidence.get("action") or "").casefold()
+        # ★ 11-28 교차 검토: 「목록만 읽은」 절차가 저장으로 세지면 안 된다. 다만 실제 레시피(threads_draft)의 절차 이름은
+        #   `run` 하나뿐이라 「save 이름일 때만」으로 좁히면 아침에 고친 두 번 저장이 되살아난다 — 읽기형 절차만 뺀다.
+        if re.match(r"(?:list|read|get|search|view|find|check|status)(?:_|$)", action):
+            continue
+        if site and pattern.search(site.casefold()):
+            return site
+    return ""
+
+
 def check(
     requirements: list[Requirement],
     *,
@@ -3488,7 +3680,11 @@ def check(
                 skipped_listings = len(scoped_sources) - len(detail_sources)
                 scoped_sources = detail_sources
             read = len(scoped_sources)
-            listed = count_listed_items(answer)
+            body = _without_our_tail(answer)
+            listed = (
+                count_table_rows(body) if getattr(req, "table_asked", False) and not req.grounding_required
+                else count_listed_items(body)
+            )
             # ★ 2026-10-03: 목록이 답인 요청은 **파일에 쓴 표**도 답이다. 영어 GitHub 트렌딩 판이 세 줄을 파일 표에만
             #   쓰고 답에는 「파일을 저장했다」만 적어 「답에 0개」→ 미달(partial)로 찍혔다(원문 대조 3/3 맞음).
             #   읽기 근거가 필요한 요구(grounding_required)에는 쓰지 않는다 — 그쪽은 읽은 수가 조건이다.
@@ -3736,6 +3932,15 @@ def check(
         elif req.kind == "artifact":
             extensions = tuple(req.target) if isinstance(req.target, (list, tuple)) else ()
             opened = _open_artifacts(steps, extensions)
+            # ★ **맡겨서 뒤에서 만드는 중은 실패가 아니다** (2026-11-28 · 11-27 28a4754c). 3D · 영상 · 노래는 팩 일로 맡기고 판을 접으면
+            #   결과 파일이 끝난 뒤 그 대화에 코드가 붙인다 — 그 순간 파일이 없는 것이 맞는 상태다. 「굽기 시작」까지 한 판이 「❌ 실제 산출물
+            #   파일 만들기 · partial」이었다. 맡김이 성공이고(`result_attaches`) 아직 끝남을 안 돌려준 판만 센다: 맡기기 자체가 실패했거나
+            #   끝내 실패한 판 · 요구한 형식을 그 팩이 못 돌려주는 요구(.docx)는 그대로 미달이다(`pack_attach.pending_handoff_for`).
+            if not opened:
+                handed = pending_handoff_for(steps, extensions)
+                if handed:
+                    out.append((req, True, f"{_PENDING_ARTIFACT}({handed[0]} · 판 {handed[1]}) — 끝나면 결과가 이 대화에 붙음"))
+                    continue
             # ★ **몇 개를 찾아 채우라고 한 판**에서 머리줄만 있는 표는 산출물이 아니다 (2026-10-06 국내 조사 첫 판).
             #   8쪽을 읽고 머리줄만 든 엑셀을 써 둔 순간 이 칸이 ✅ 가 됐다. 세 칸이 다 차 「시킨 것을 다 채웠다, 그만 찾고
             #   답해라」가 나갔고, 판은 글로만 쓰는 마무리로 접혀 「다시 읽겠습니다」로 끝났다 — 빈 표를 남긴 채.
@@ -3775,6 +3980,13 @@ def check(
             out.append((req, ran >= len(req.items), f"{ran}/{len(req.items)}개 명령 실행"))
         else:
             ok = req.target in done_tools
+            # ★ **레시피가 성공으로 돌려준 동작은 그 동작을 시킨 요구의 이행이다** (2026-11-28 맥 판 ed90b7f0). `site_run threads_draft`
+            #   가 `done`(임시저장까지 마침)이었는데 「임시저장」 요구는 네이버 블로그 도구(`naver_blog_save_draft`)로만 채워져 「❌ 실행 안 됨 ·
+            #   partial」 — 호스트가 다시 시켜 같은 글이 두 번 저장됐다. 레시피가 끝낸 동작은 도구 영수증에서 확인한다.
+            saved_by = "" if ok else _recipe_that_did(req.target, steps)
+            if saved_by:
+                out.append((req, True, f"레시피 {saved_by} 로 완료"))
+                continue
             out.append((req, ok, "완료" if ok else "실행 안 됨"))
     return out
 
@@ -3793,6 +4005,9 @@ def remaining_note(results: list[tuple[Requirement, bool, str]]) -> str:
     return "★ 아직 남은 것이 있다. 검색을 되풀이하지 말고 이것부터 채워라:\n" + lines
 
 
+_PENDING_ARTIFACT = "맡겨서 뒤에서 만드는 중"
+
+
 def all_met(results: list[tuple[Requirement, bool, str]]) -> bool:
     """뽑아낸 요구가 있고, 그게 전부 이뤄졌는가.
 
@@ -3800,7 +4015,10 @@ def all_met(results: list[tuple[Requirement, bool, str]]) -> bool:
     "모른다"이기 때문이다 — 그걸 다 됐다고 읽으면 문체·구성처럼 애초에 안 뽑는 요구가
     걸린 요청이 첫 걸음에 끝나 버린다.
     """
-    return bool(results) and all(ok for _, ok, _ in results)
+    return bool(results) and all(
+        ok and not (getattr(req, "kind", "") == "artifact" and saw.startswith(_PENDING_ARTIFACT))
+        for req, ok, saw in results
+    )
 
 
 #: 화면에 값을 넣어 채운 「대상 읽기」의 봄 글 머리 — `check` 가 쓰고 `enough_to_stop` 이 알아본다.
@@ -5666,11 +5884,36 @@ _ASSENT_TAIL_MAX_CHARS = 12
 _CONTINUATION_MAX_CHARS = 60
 
 
+# Match the whole utterance so "다시 설명해줘" keeps its own action.
+_RETRY = re.compile(
+    r"(?:(?:다시\s*)+(?:한\s*번(?:\s*더)?\s*)?|한\s*번\s*더\s*|그거\s*계속\s*)"
+    r"(?:(?:해|들어가|열어|시도해|진행해)(?:\s*(?:줘요?|주세요))?)?[.!?~]*"
+    r"|(?:try again|retry|one more time|continue that)[.!?]*", re.I)
+
+
+def is_retry(prompt: str) -> bool:
+    return bool(_RETRY.fullmatch((prompt or "").strip()))
+
+
+def repeats_job(prompt: str) -> bool:
+    """A self-contained direction or a bare assent does not authorize replaying a job."""
+    return is_retry(prompt) or bool(re.fullmatch(
+        r"(?:(?:그거|그대로)\s*)?(?:이어서|계속|마저|나머지도)\s*(?:진행\s*)?"
+        r"(?:해\s*(?:줘요?|주세요)?)?[.!?~]*|(?:continue|resume)(?:\s+that)?[.!?]*",
+        (prompt or "").strip(), re.I))
+
+
+def changes_direction(prompt: str) -> bool:
+    return bool(re.search(r"다른\s*(?:걸|것|거)|대신|말고|\binstead\b", prompt or "", re.I))
+
+
 def is_continuation(prompt: str) -> bool:
     """이 말이 **앞 말에 기대는 지시**인가."""
     compact = " ".join((prompt or "").split())
-    if not compact or len(compact) > _CONTINUATION_MAX_CHARS:
+    if not compact or len(compact) > _CONTINUATION_MAX_CHARS or changes_direction(compact):
         return False
+    if is_retry(compact):
+        return True
     if _en.english_dominant(compact):
         return _en.is_continuation(compact)
     if _CONTINUATION.search(compact + " ") or _BARE_DO_IT.search(compact):
@@ -5690,6 +5933,9 @@ def planning_prompt(prompt: str, history: list[dict[str, Any]] | None = None) ->
     지어내지 않는다.
     """
     compact = " ".join((prompt or "").split())
+    if is_retry(compact):
+        # Runtime resolves the previous job and its permissions. Model history has neither.
+        return compact
     if not is_continuation(compact) or extract(compact):
         return compact
     for item in reversed(history or []):

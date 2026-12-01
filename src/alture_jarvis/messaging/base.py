@@ -170,6 +170,17 @@ _TEXTS: dict[str, dict[str, str]] = {
         "model_prefix_empty": "「@{alias} 할 일」처럼 별명 뒤에 할 일을 적어 주세요.",
         "access_pending": "이 봇의 주인이 PC 에서 허용하면 답합니다.",
         "access_allowed": "허용됐습니다. 이제 말씀하시면 됩니다.",
+        # 디스코드 승인 단추(2026-11-26 · discord_approvals="buttons" 일 때만 · 레시피 실행 · 발행만).
+        "approval_publish": "📮 **{site}** 에 발행할까요? 누를 단추: 「{button}」\n위 사진이 지금 작성 창입니다. **발행은 되돌릴 수 없습니다.** 맡기신 분만 누를 수 있습니다.",
+        "approval_run": "🧩 **{site}** 레시피 「{action}」 을 돌릴까요? 글 · 그림을 넣습니다(발행 단추는 따로, 완성 화면 사진과 함께 다시 묻습니다).{values}",
+        "approval_values": "\n넣을 값: {values}",
+        "approval_approve": "승인",
+        "approval_deny": "멈춤",
+        "approval_ok": "✅ 승인했습니다 — 이어서 진행합니다.",
+        "approval_denied_publish": "⏹ 발행하지 않았습니다 — 작성 창은 그대로 둡니다.",
+        "approval_denied": "⏹ 멈췄습니다 — 하지 않았습니다.",
+        "approval_stale": "이 단추는 이제 쓸 수 없습니다(이미 눌렀거나 · 시간이 지났거나 · 맡기신 분이 아닙니다).",
+        "approval_failed": f"PC 의 {NAME_KO}에 결정을 전하지 못했습니다 — PC 앱의 승인 카드를 눌러 주세요.",
     },
     "en": {
         "accepted": f"Got it — {NAME} on your PC is starting.",
@@ -214,6 +225,16 @@ _TEXTS: dict[str, dict[str, str]] = {
         "model_prefix_empty": "Please put the task after the alias, like “@{alias} your task”.",
         "access_pending": "This bot will answer once its owner allows you on their PC.",
         "access_allowed": "You've been allowed. Go ahead and tell me what you need.",
+        "approval_publish": "📮 Publish to **{site}**? Button to press: \"{button}\"\nThe picture above is the composer right now. **Publishing can't be undone.** Only the person who asked can press these.",
+        "approval_run": "🧩 Run the **{site}** recipe \"{action}\"? It fills in the text and picture (the publish button is asked separately, with a picture of the finished screen).{values}",
+        "approval_values": "\nValues: {values}",
+        "approval_approve": "Approve",
+        "approval_deny": "Stop",
+        "approval_ok": "✅ Approved — carrying on.",
+        "approval_denied_publish": "⏹ Didn't publish — the composer is left as it is.",
+        "approval_denied": "⏹ Stopped — nothing was done.",
+        "approval_stale": "This button can't be used any more (already pressed, timed out, or you aren't the person who asked).",
+        "approval_failed": f"Couldn't pass the decision to {NAME} on your PC — please use the approval card in the PC app.",
     },
 }
 
@@ -286,6 +307,7 @@ class BasePlatformAdapter(ABC):
     def __init__(self) -> None:
         self._handler: MessageHandler | None = None
         self._tasks: set[asyncio.Task] = set()
+        self._approval_click: Callable[[str, str], Awaitable[tuple[str, bool]]] | None = None
 
     def set_message_handler(self, handler: MessageHandler) -> None:
         self._handler = handler
@@ -329,6 +351,15 @@ class BasePlatformAdapter(ABC):
     async def send_document(self, chat_id: str, file_path: str, caption: Optional[str] = None,
                             file_name: Optional[str] = None, reply_to: Optional[str] = None) -> SendResult:
         return SendResult(success=False, error="not_supported")
+
+    async def send_approval_card(self, chat_id: str, text: str, image_path: Optional[str], approve_id: str,
+                                 deny_id: str, approve_label: str, deny_label: str) -> SendResult:
+        """사진 + 「승인 · 멈춤」 단추 메시지(2026-11-26). 못 하는 플랫폼은 not_supported — 다리는 글 안내로 돌아간다."""
+        return SendResult(success=False, error="not_supported")
+
+    def set_approval_click_handler(self, handler: Callable[[str, str], Awaitable[tuple[str, bool]]]) -> None:
+        """단추가 눌렸을 때 (custom_id, 누른 사람) → (그 사람에게만 보일 답 글, 결정이 났나 — 났으면 단추를 걷는다). `bridge.TaskRunner.approval_click`."""
+        self._approval_click = handler
 
     async def add_reaction(self, chat_id: str, message_id: str, emoji: str) -> bool:
         return False

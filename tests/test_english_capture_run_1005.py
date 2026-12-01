@@ -15,18 +15,22 @@ import re
 
 from alture_jarvis import narration, ui_i18n
 from alture_jarvis.browser import BrowserWorker
+from alture_jarvis.events import EventBus
+from alture_jarvis.jobs import JobStore
+from alture_jarvis.models import RiskLevel
 from alture_jarvis.tool_gateway import _DISABLED_ALTERNATIVE, ToolGateway, ToolSpec
 
 _HANGUL = re.compile("[가-힣]")
 
 
-def test_a_disabled_tool_says_it_is_off_and_what_does_the_job_instead():
-    source = inspect.getsource(ToolGateway.execute)
-    assert "tool_disabled — " in source and "_DISABLED_ALTERNATIVE" in source
-    assert "local_write_document" in _DISABLED_ALTERNATIVE["sandbox_run"]
+def test_a_disabled_tool_says_it_is_off_and_what_does_the_job_instead(tmp_path):
+    gateway = ToolGateway(JobStore(tmp_path / "test.db"), EventBus())
+    gateway.register(ToolSpec("sandbox_run", "", RiskLevel.L1, lambda _: {}, enabled=False))
+    result = gateway.execute("sandbox_run")
+    assert result.status == "disabled" and result.error.startswith("tool_disabled — ")
+    assert _DISABLED_ALTERNATIVE["sandbox_run"] in result.error and "local_write_document" in result.error
     # 대신할 도구를 모르는 것에는 지어내지 않는다.
     assert "camera_look" not in _DISABLED_ALTERNATIVE
-    assert ToolSpec is not None
 
 
 def test_the_leaked_thinking_channel_is_not_narration():

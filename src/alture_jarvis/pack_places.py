@@ -43,6 +43,17 @@ def _gen3d(config: Any, model: dict[str, Any], platform: str) -> Path | None:
     if model.get("kind") == "binary":
         bin_dir = _dir(config, "gen3d_bin_dir")
         return bin_dir if bin_dir is not None and find_exe(bin_dir, platform) is not None else None
+    if str(model.get("id") or "").startswith("pixal3d"):
+        # Pixal3D 무게 칸(11-24) — TRELLIS 파일만 보고 「있음」이라 하면 받지 않고 넘어간다. 그 칸의 파일로 가린다.
+        from .gen3d.runner import pixal3d_missing
+
+        for candidate in (_dir(config, "gen3d_pixal3d_dir"), _dir(config, "gen3d_models_dir")):
+            if candidate is None:
+                continue
+            for folder in (candidate, candidate / "q8"):
+                if folder.is_dir() and not pixal3d_missing(folder):
+                    return folder
+        return None
     models = _dir(config, "gen3d_models_dir")
     if models is None:
         return None

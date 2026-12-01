@@ -61,7 +61,8 @@ def test_agent_attaches_only_when_model_reads_pictures(tmp_path) -> None:
     agent.browser = Browser()
     agent.ollama = SimpleNamespace(reads_pictures=lambda role: sees["value"])
     agent.store = SimpleNamespace(add_audit=lambda *a, **k: None)
-    after_browser = [{"role": "tool", "tool_name": "browser_open", "content": "{}"}]
+    # 11-26 부터 골라 붙인다 — 누르기 뒤(화면이 바뀜)는 붙는 걸음이다(`page_view_reason`).
+    after_browser = [{"role": "tool", "tool_name": "browser_click", "content": "{}"}]
 
     view = agent._page_view(after_browser, job_id="j", model_role="chat")
     assert view is not None and view["images"] and "_image_bytes" not in view and calls == ["browser_annotate"]

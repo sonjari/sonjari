@@ -19,12 +19,14 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .config import JarvisConfig
+from .extension_manifest import Identifier, Version, relative_path
 from .outbound import outbound_job_view
 from . import host_guard, peer_guard
 from . import ui_i18n
 from .models import RiskLevel
 from .runtime import JarvisRuntime
 from .pack_models import ModelError
+from .genimage.fetch import PACK_ID as GENIMAGE_PACK_ID
 from .packs import PackError
 from .unity_tools import is_unity_project
 
@@ -64,6 +66,36 @@ class ChatAttachment(BaseModel):
     height: int = Field(default=0, ge=0, le=100_000)
 
 
+class DelegationHookTarget(BaseModel):
+    client: Literal["claude_code", "codex"]
+    enabled: bool = Field(strict=True)
+
+
+class ConnectTarget(BaseModel):
+    client: str | None = Field(default=None, min_length=1)
+    config_path: str | None = None
+    receipt_id: str | None = Field(default=None, min_length=1)
+
+    def client_id(self) -> str | None:
+        if self.config_path is None:
+            return self.client
+        if self.client != "hermes":
+            raise HTTPException(status_code=422, detail="config_path_requires_hermes")
+        return f"hermes:{self.config_path}"
+
+
+class HermesPreview(BaseModel):
+    config_path: str | None = None
+
+
+class ConnectionProfile(BaseModel):
+    profile_id: str = Field(min_length=1, max_length=128)
+
+
+class HermesPlanChoice(BaseModel):
+    match_model: bool = Field(default=False, strict=True)
+
+
 class UnityProjectRequest(BaseModel):
     path: str = Field(min_length=3, max_length=1024)
 
@@ -74,6 +106,8 @@ class SteerRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=12000)
+    # MCP의 원래 과제. 반환 항목을 덧붙인 모델용 prompt와 별도로 보존한다.
+    mcp_task_text: str = Field(default="", max_length=4000)
     # 모델이 읽을 인계문과 사람이 대화에서 볼 문장을 분리한다. 평소 채팅은 비워
     # 두며, Cowork 이어오기처럼 구조화된 내부 맥락이 길 때만 사용한다.
     display_prompt: str = Field(default="", max_length=500)
@@ -81,6 +115,10 @@ class ChatRequest(BaseModel):
     # 긴 인계문이 아니라 `display_prompt` + 방향 계약에서 요구를 뽑고, review·tasks 는
     # 읽기 전용으로 돈다(`takeover.handoff_contract`).
     handoff_direction: Literal["", "continue", "review", "tasks", "custom"] = ""
+    # ★ 이어받기의 서기 기록 — **지시가 아닌 참고**(2026-11-30 W2). 요청 글(`prompt`)에 넣으면 계획 · 금지 · 지목 사이트 ·
+    #   저장 위치 판정이 카드 글을 사용자 말로 읽었다(검토 1~3). 그래서 칸을 따로 두고, 에이전트의 시스템 글
+    #   「참고 자료」 칸으로만 간다(`agent.run(reference=)`). 판정기들은 이 칸을 보지 않는다.
+    reference: str = Field(default="", max_length=12000)
     # 빈 값 = "사용자가 지금 보고 있는 대화". 예전에는 화면마다 자기 기본값을 들고
     # 있어서(작은 HUD 는 "office-main") 같은 자비스가 두 개의 기억을 갖고 있었다.
     session_id: str = Field(default="", max_length=80)
@@ -326,7 +364,9 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
         if ui_i18n.lang() != "en" or not response.headers.get("content-type", "").startswith("application/json"):
             return response
         # 빌려 주는 모델 응답은 화면 글이 아니다 — 번역 사전이 모델 답을 바꾸면 안 된다(2026-11-03 짝짓기).
-        if request.url.path.startswith(("/v1/llm/", "/v1/home-llm/")):
+        # 이사 카드의 대화 제목·인용·사용자 메모도 원문이다. 고정 안내만 작업 창에서 번역한다.
+        if (request.url.path.startswith(("/v1/llm/", "/v1/home-llm/", "/v1/human-turns", "/v1/ai-moves"))
+                or request.url.path == "/v1/extensions/preview"):
             return response
         body = b"".join([chunk async for chunk in response.body_iterator])  # type: ignore[attr-defined]
         headers = {key: value for key, value in response.headers.items() if key.lower() != "content-length"}
@@ -773,6 +813,8 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
 
     @app.post("/v1/jobs", dependencies=[Depends(require_token)])
     def create_job(request: GenericJobRequest) -> dict[str, Any]:
+        if request.kind == "chat" and "delegated" in request.payload:
+            raise HTTPException(status_code=400, detail="prepared_workspace_is_internal")
         return runtime.enqueue(
             request.kind,
             request.title,
@@ -1170,18 +1212,15 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
         if request.delegated_repo.strip() or request.delegated_check.strip():
             if request.origin != "mcp":
                 raise HTTPException(status_code=400, detail={"code": "delegated_fields_need_a_delegated_job"})
+            from . import code_consent, delegated_branch
             try:
-                branch = runtime.prepare_delegated_code(request.delegated_repo.strip(), request.delegated_check.strip())
-            except (ValueError, PermissionError, FileNotFoundError, NotADirectoryError) as exc:
-                # 왜 못 받았는지를 맡긴 쪽이 읽고 고칠 수 있게 그대로 돌려준다(폴더가 허락 밖 · 저장소가 아님 · 그 명령은 못 돌림).
+                folder, _ = code_consent.validate(runtime.local_computer, request.delegated_repo.strip(),
+                                                  request.delegated_check.strip())
+                delegated_branch.source_root(folder)
+            except (ValueError, OSError) as exc:
                 raise HTTPException(status_code=400, detail={"code": "delegated_repo_refused", "reason": str(exc)[:600]}) from exc
-            for key in ("delegated_repo", "delegated_check"):
-                payload.pop(key, None)
-            payload.update({
-                "workspace_mode": "code", "code_workspace": branch["workspace"], "delegated": branch,
-                "workspace_discovery": {"status": "resolved", "workspace": branch["workspace"], "confidence": 1.0,
-                                        "source": "delegated_branch", "candidates": []},
-            })
+            # 판 번호가 생긴 뒤 실제 작업 자리·명령에 묶인 승인을 받는다.
+            payload.update(workspace_mode="code", delegated_repo=str(folder))
             return runtime.enqueue("chat", (request.display_prompt or request.prompt)[:80], payload)
         if request.workspace_mode == "code":
             workspace = request.code_workspace.strip()
@@ -2712,12 +2751,47 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
         pass
 
     @app.get("/v1/setup/connect/scan", dependencies=[Depends(require_token)])
-    def setup_connect_scan() -> dict[str, Any]:
-        return connect_service.scan()
+    def setup_connect_scan(project_dir: str | None = None) -> dict[str, Any]:
+        return connect_service.scan(project_dir) if project_dir else connect_service.scan()
+
+    from .connect2 import Connections
+    connections = Connections(connect_service)
+
+    @app.get("/v1/setup/connect/targets", dependencies=[Depends(require_token)])
+    def connection_targets():
+        return {"targets": connections.targets()}
+
+    @app.get("/v1/setup/connect/receipts", dependencies=[Depends(require_token)])
+    def connection_receipts():
+        return {"receipts": connections.receipts()}
+
+    @app.post("/v1/setup/connect/preview", dependencies=[Depends(require_token)])
+    def connection_preview(body: ConnectionProfile):
+        return connections.preview(body.profile_id)
+
+    @app.post("/v1/setup/connect/plans/{plan_id}/connect", dependencies=[Depends(require_token)])
+    def connection_apply(plan_id: str, body: HermesPlanChoice):
+        return connections.connect(plan_id, body.match_model)
+
+    @app.post("/v1/setup/connect/receipts/{receipt_id}/verify", dependencies=[Depends(require_token)])
+    def connection_verify(receipt_id: str):
+        return connections.verify(receipt_id)
+
+    @app.delete("/v1/setup/connect/receipts/{receipt_id}", dependencies=[Depends(require_token)])
+    def connection_disconnect(receipt_id: str):
+        return connections.disconnect(receipt_id)
 
     @app.post("/v1/setup/connect/apply", dependencies=[Depends(require_token)])
-    def setup_connect_apply(body: dict[str, Any]) -> dict[str, Any]:
-        return connect_service.apply(str(body.get("client") or ""))
+    def setup_connect_apply(body: ConnectTarget) -> dict[str, Any]:
+        return connect_service.apply(body.client_id() or "")
+
+    @app.post("/v1/setup/connect/hermes/preview", dependencies=[Depends(require_token)])
+    def setup_hermes_preview(body: HermesPreview) -> dict[str, Any]:
+        return connect_service.preview_hermes(body.config_path)
+
+    @app.post("/v1/setup/connect/hermes/plans/{plan_id}/connect", dependencies=[Depends(require_token)])
+    def setup_hermes_plan_connect(plan_id: str, body: HermesPlanChoice) -> dict[str, Any]:
+        return connect_service.connect_hermes(plan_id, match_model=body.match_model)
 
     @app.post("/v1/setup/connect/restart-desktop", dependencies=[Depends(require_token)])
     def setup_connect_restart_desktop() -> dict[str, Any]:
@@ -2725,12 +2799,24 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
         return connect_service.restart_desktop()
 
     @app.post("/v1/setup/connect/remove", dependencies=[Depends(require_token)])
-    def setup_connect_remove(body: dict[str, Any]) -> dict[str, Any]:
-        return connect_service.remove(str(body.get("client") or ""))
+    def setup_connect_remove(body: ConnectTarget) -> dict[str, Any]:
+        if body.receipt_id is not None:
+            if body.client != "hermes" or not body.config_path:
+                raise HTTPException(status_code=422, detail="receipt_requires_hermes_profile")
+            return connect_service.disconnect_hermes(body.config_path, body.receipt_id)
+        return connect_service.remove(body.client_id() or "")
 
     @app.post("/v1/setup/connect/verify", dependencies=[Depends(require_token)])
-    def setup_connect_verify() -> dict[str, Any]:
-        return connect_service.verify()
+    def setup_connect_verify(body: ConnectTarget | None = None) -> dict[str, Any]:
+        if body and body.receipt_id and (body.client != "hermes" or not body.config_path):
+            raise HTTPException(status_code=422, detail="receipt_requires_hermes_profile")
+        if body and body.receipt_id:
+            return connect_service.verify(body.client_id(), receipt_id=body.receipt_id)
+        return connect_service.verify(body.client_id() if body else None)
+
+    @app.put("/v1/setup/connect/delegation-hook", dependencies=[Depends(require_token)])
+    def setup_connect_delegation_hook(body: DelegationHookTarget) -> dict[str, Any]:
+        return connect_service.set_delegation_hook(body.client, body.enabled)
 
     @app.post("/v1/setup/connect/hook", dependencies=[Depends(require_token)])
     def setup_connect_hook(body: dict[str, Any]) -> dict[str, Any]:
@@ -2752,7 +2838,7 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
         return rows
 
     # 가이드 본문은 화면 언어를 따른다(2026-10-19) — 영어 화면이면 클로드·코덱스도 영어 가이드를 읽고 영어로 맡긴다.
-    guide_skill = GuideSkillService(pack_guides=_pack_guides, lang=ui_i18n.lang)
+    guide_skill = GuideSkillService(state_dir=runtime.config.data_dir, pack_guides=_pack_guides, lang=ui_i18n.lang)
 
     def _refresh_pack_guides() -> None:
         # ★ 게임 팩을 켜면 이미 이어 둔 클로드·코덱스의 지침에 「게임 일이면 이 사용서」가 저절로 들어간다(끄면 빠진다).
@@ -2836,6 +2922,69 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
     @app.get("/v1/settings", dependencies=[Depends(require_token)])
     def settings_view() -> dict[str, Any]:
         return runtime.settings.view()
+
+    # ── 확장 미리보기 (12-01 · W5 첫 조각) ──────────────────────────────────
+    # 문서\Sonjari\extensions\<id>\<판> 만 본다 — 정적 검사뿐 · 확장 실행 0회(extension_check). 대표 결정(가): 이 OS 에서 격리를
+    # 증명하기 전에는 「허용」이 없다 — `can_allow` 는 늘 False 이고 화면은 그 까닭을 그대로 보인다.
+    # ── 사람 차례 카드 · AI 이사 (12-01 · W6 첫 조각) ────────────────────────
+    # 승인 목록(granted_paths) + 본체 민감 경로 검사를 그대로 넘긴다. 「확정」의 일회성 승인은 앱 창(네이티브)이 내야 한다 —
+    # 작업 창은 실제 클릭과 묶인 확인표를 본체 데이터 폴더에 전달한다. HTTP만으로 발급할 수 없다.
+    from .human_turn_api import human_turn_router
+    app.include_router(human_turn_router(runtime.config.data_dir, require_token,
+                                         lambda: runtime.local_computer.granted_paths(),
+                                         sensitive_path=runtime.local_computer._sensitive_path))
+
+    @app.get("/v1/extensions/previews", dependencies=[Depends(require_token)])
+    def extension_previews() -> dict[str, Any]:
+        from .extension_check import inspect_extension
+        root = runtime.config.documents_dir / "extensions"
+        rows: list[dict[str, Any]] = []
+        if root.is_dir():
+            for ext_dir in sorted(p for p in root.iterdir() if p.is_dir() and not p.is_symlink())[:20]:
+                for ver_dir in sorted(p for p in ext_dir.iterdir() if p.is_dir() and not p.is_symlink())[:5]:
+                    report = dict(inspect_extension(ver_dir))
+                    report["folder"] = str(ver_dir)
+                    rows.append(report)
+        return {"root": str(root), "can_allow": False, "isolation_proven": False,
+                "reason": "isolation_unproven_on_this_os", "extensions": rows}
+
+    @app.get("/v1/extensions/preview", dependencies=[Depends(require_token)])
+    def extension_preview(request: Request, extension_id: Identifier, version: Version,
+                          draft: bool = False) -> dict[str, Any]:
+        from .extension_check import draft_manifest, inspect_extension
+
+        if not peer_guard.is_loopback(request.client.host if request.client else ""):
+            raise HTTPException(status_code=403, detail="loopback_only")
+        try:
+            relative_path(extension_id)  # Windows 장치 이름도 경로를 만들기 전에 거절한다.
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        folder = runtime.config.documents_dir / "extensions" / extension_id / version
+        if draft:
+            try:
+                return {"manifest": draft_manifest(folder)}
+            except OSError:
+                raise HTTPException(status_code=400, detail="확장 폴더 또는 파일을 읽을 수 없습니다.") from None
+            except (UnicodeError, json.JSONDecodeError, RecursionError):
+                raise HTTPException(status_code=400, detail="manifest의 인코딩이나 구문을 확인하세요.") from None
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
+        return {**inspect_extension(folder), "folder": str(folder), "can_allow": False}
+
+    @app.get("/v1/settings/external-search", dependencies=[Depends(require_token)])
+    def external_search_status() -> dict[str, Any]:
+        return runtime.external_search.status()
+
+    @app.put("/v1/settings/external-search", dependencies=[Depends(require_token)])
+    def external_search_configure(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return runtime.external_search.configure(body)
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="managed_search_disabled") from None
+        except ValueError:
+            raise HTTPException(status_code=400, detail="invalid_search_settings_or_consent") from None
+        except Exception:
+            raise HTTPException(status_code=503, detail="search_settings_unavailable") from None
 
     @app.patch("/v1/settings", dependencies=[Depends(require_token)])
     def settings_patch(body: dict[str, Any]) -> dict[str, Any]:
@@ -3109,6 +3258,92 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
     def takeover_discard(takeover_id: int) -> dict[str, Any]:
         return runtime.takeover.discard(takeover_id)
 
+    @app.get("/v1/genimage/status", dependencies=[Depends(require_token)])
+    def genimage_status() -> dict[str, Any]:
+        """그림 모델이 이 PC 에서 바로 쓸 수 있나(2026-11-25) — 입력칸 + 단추의 「그림 만들기」가 이것을 보고 뜬다.
+        능력 목록의 enabled 는 「등록됐다」일 뿐이라 쓰지 않는다(손님 PC 에서도 True 였다)."""
+        try:
+            ready = runtime.genimage_tools.runner.ready()
+        except Exception as exc:  # noqa: BLE001 — 못 보면 「안 됨」(버튼을 안 띄운다)
+            return {"ready": False, "problems": [f"check_failed: {exc.__class__.__name__}"]}
+        out: dict[str, Any] = {"ready": bool(ready.get("ok")), "problems": list(ready.get("problems") or [])}
+        # 받기 카드(11-25)가 한 번에 그리게 — 줄마다 크기 · 라이선스 · 받은 양. 못 읽으면 칸을 빼고 ready 는 그대로.
+        try:
+            out["models"] = runtime.genimage_models.status(GENIMAGE_PACK_ID)
+        except Exception:  # noqa: BLE001
+            pass
+        return out
+
+    # ── 그림 모델 받기(기본 기능 · 11-25 대표 「모델 없는 PC 에서 누르면 받을까요 카드 · 누른 것이 동의」) ──
+    #   팩 받기 주소와 같은 모양(`PackModelsStatus`) — 팩이 아니라 켜기 단계가 없다.
+    @app.get("/v1/genimage/models", dependencies=[Depends(require_token)])
+    def genimage_models_status() -> dict[str, Any]:
+        return runtime.genimage_models.status(GENIMAGE_PACK_ID)
+
+    @app.post("/v1/genimage/models/fetch", dependencies=[Depends(require_token)])
+    def genimage_models_fetch() -> dict[str, Any]:
+        outcome = runtime.genimage_models.fetch(GENIMAGE_PACK_ID)
+        if outcome.get("error") == "not_enough_disk":
+            raise HTTPException(status_code=507, detail=outcome)
+        return outcome
+
+    @app.post("/v1/genimage/models/cancel", dependencies=[Depends(require_token)])
+    def genimage_models_cancel() -> dict[str, Any]:
+        return runtime.genimage_models.cancel(GENIMAGE_PACK_ID)
+
+    # ── 그림 무대(11-26 대표 「현상으로 가자 · 실제 그림이랑 연결」) — 설계 docs/설계_그림무대_현상_2026-11-26.ko.md ──
+    #   진행은 `genimage_stage` 사건으로 간다. 파일 · 단추는 그림 판 번호(gen_id) 하나만 받는다 — 경로 인자 없음.
+    _GENIMAGE_MEDIA = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+
+    def _genimage_fail(exc: Exception) -> HTTPException:
+        from .genimage.runner import GenImageError
+
+        if isinstance(exc, GenImageError):
+            return HTTPException(status_code=409, detail=str(exc))
+        if isinstance(exc, FileNotFoundError):
+            return HTTPException(status_code=404, detail=str(exc))
+        return HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/v1/genimage/draw", dependencies=[Depends(require_token)])
+    async def genimage_draw(request: Request) -> dict[str, Any]:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="body_must_be_object")
+        try:
+            return runtime.genimage_tools.draw(body)
+        except Exception as exc:  # noqa: BLE001
+            raise _genimage_fail(exc) from exc
+
+    @app.get("/v1/genimage/{gen_id}/file/{name}", dependencies=[Depends(require_token)])
+    def genimage_file(gen_id: str, name: str) -> Response:
+        target = runtime.genimage_tools.file_for(gen_id, name)
+        if target is None or target.suffix.lower() not in _GENIMAGE_MEDIA:
+            raise HTTPException(status_code=404, detail="file_not_in_folder")
+        return Response(content=target.read_bytes(), media_type=_GENIMAGE_MEDIA[target.suffix.lower()],
+                        headers={"Cache-Control": "private, max-age=3600"})
+
+    @app.post("/v1/genimage/{gen_id}/download", dependencies=[Depends(require_token)])
+    def genimage_download(gen_id: str) -> dict[str, Any]:
+        try:
+            return runtime.genimage_tools.download(gen_id)
+        except Exception as exc:  # noqa: BLE001
+            raise _genimage_fail(exc) from exc
+
+    @app.post("/v1/genimage/{gen_id}/reveal", dependencies=[Depends(require_token)])
+    def genimage_reveal(gen_id: str) -> dict[str, Any]:
+        try:
+            return runtime.genimage_tools.reveal(gen_id)
+        except Exception as exc:  # noqa: BLE001
+            raise _genimage_fail(exc) from exc
+
+    @app.post("/v1/genimage/{gen_id}/redo", dependencies=[Depends(require_token)])
+    async def genimage_redo(gen_id: str, request: Request) -> dict[str, Any]:
+        body = await request.json()
+        try:
+            return runtime.genimage_tools.redo(gen_id, str((body or {}).get("job_id") or ""))
+        except Exception as exc:  # noqa: BLE001
+            raise _genimage_fail(exc) from exc
+
     @app.get("/v1/capabilities", dependencies=[Depends(require_token)])
     def capabilities() -> dict[str, Any]:
         tools = runtime.gateway.list_tools()
@@ -3136,6 +3371,27 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
     def approvals(limit: int = 50, status: str = "") -> list[dict[str, Any]]:
         # 저장은 인자만 한다 — 사람이 읽을 칸(실제 경로·자리)은 보여 줄 때 붙인다.
         return [runtime.gateway.describe_approval(item) for item in runtime.store.list_approvals(limit, status)]
+
+    # ★ 승인 카드의 사진 (2026-11-26 · 설계_레시피_발행승인). 발행 승인은 사람이 **완성 화면을 보고** 누른다 — 앱 카드 · 디스코드 카드가
+    #   이 문 하나로 받는다. 경로는 **인자로 안 받는다**: 그 승인의 증거 기록(proof.screenshot · 게이트웨이가 만든 값)에서, 그것도
+    #   브라우저 증거 폴더 안의 png 만 준다(쇼케이스 문과 같은 경로 순회 막기).
+    @app.get("/v1/approvals/{nonce}/shot", dependencies=[Depends(require_token)])
+    def approval_shot(nonce: str) -> Response:
+        found = runtime.store.get_approval(nonce)
+        if found is None:
+            raise HTTPException(status_code=404, detail="approval_not_found")
+        raw = str((found.get("proof") or {}).get("screenshot") or "") if isinstance(found.get("proof"), dict) else ""
+        try:
+            home = Path(runtime.config.browser_evidence_dir).resolve()
+            target = Path(raw).resolve() if raw else None
+        except (OSError, ValueError):
+            target = None
+        if target is None or not target.is_relative_to(home) or target.suffix.lower() != ".png":
+            raise HTTPException(status_code=404, detail="approval_shot_outside_evidence")
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="approval_shot_missing")
+        return Response(content=target.read_bytes(), media_type="image/png",
+                        headers={"Cache-Control": "private, max-age=600"})
 
     @app.post("/v1/approvals/{nonce}", dependencies=[Depends(require_token)])
     def decide_approval(nonce: str, request: ApprovalDecision) -> dict[str, Any]:

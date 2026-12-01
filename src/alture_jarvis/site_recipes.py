@@ -35,17 +35,18 @@ from urllib.parse import urlparse
 from .browser import BrowserWorker
 from .config import JarvisConfig
 from .models import RiskLevel
+from .proof import ProofSpec, finalize_proof, same_fingerprint
 from .tool_gateway import InverseSpec, ToolGateway, ToolSpec
 
 
 # Steps that change something the user would care about. Each one must carry
 # `expect`, or the recipe is rejected when it loads -- not when it runs, and
 # not silently at the point where someone is waiting for an answer.
-_MUTATING = frozenset({"click", "fill", "press"})
+_MUTATING = frozenset({"click", "fill", "press", "upload", "publish"})
 
 # 읽기만 하는 걸음. **`dismiss` 는 여기 없다** — 대화상자를 거절하는 것도 화면에
 # 대고 하는 선택이라("저장하시겠습니까?"에 아니오) 읽기라고 부를 수 없다.
-_READ_ONLY_STEPS = frozenset({"open", "find", "verify", "wait"})
+_READ_ONLY_STEPS = frozenset({"open", "find", "verify", "wait", "read_list"})
 
 
 def read_only_reason(data: dict[str, Any]) -> str:
@@ -70,7 +71,72 @@ def read_only_reason(data: dict[str, Any]) -> str:
 
 _PLACEHOLDER = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)\}")
 
-_STEPS = frozenset({"open", "find", "click", "fill", "press", "dismiss", "verify", "wait"})
+_STEPS = frozenset({"open", "find", "click", "fill", "press", "dismiss", "verify", "wait", "upload", "publish", "read_list"})
+
+# ★ 목록 읽기 (2026-11-26 대표 「전부 다」 · 설계 docs/설계_레시피_목록읽기_2026-11-26.ko.md).
+#   검색 결과 목록에서 줄마다 제목 · 가격 · 주소를 **도구가** 읽는다 — 모델이 스냅샷에서 표를 손으로 채우면 줄을 섞는다(사고 R).
+#   규칙은 레시피의 `lists` 칸(사이트 지식은 JSON), 읽기는 걸음 `read_list`(읽기 전용). 셀렉터는 페이지 안 `querySelector` 로 돈다 —
+#   Playwright 전용 문법은 거기서 안 먹으므로 load 때 거절한다.
+READ_LIST_STEP = "read_list"
+_LIST_ONLY_PLAYWRIGHT = (":has-text(", ":text(", ">>", ":visible")
+# 엔진 접두어는 **맨 앞**일 때만 Playwright 문법이다 — `[data-text="x"]` 같은 속성 셀렉터는 멀쩡한 CSS.
+_LIST_PLAYWRIGHT_PREFIX = ("text=", "role=", "xpath=", "css=", "internal:")
+LIST_LIMIT_MAX = 60
+LIST_WAIT_MS = 8000
+
+# ★ 발행 걸음 (2026-11-26 대표 「마지막 발행 단추도 손자리가 누르되 사람 승인 뒤에만」 · 설계 docs/설계_레시피_발행승인_2026-11-26.ko.md).
+#   `site_run` 은 이 걸음 **앞에서 멈춘다** — 누르는 것은 따로 된 도구 `site_publish`(게이트웨이 L2 고정 · NEVER_BYPASS)뿐이다.
+#   재개는 「막힌 그 호출」을 그대로 다시 부르므로, site_run 안에서 승인을 걸면 재개 때 글쓰기부터 다시 돈다.
+#   레시피에 `approved` · `confirmed` 같은 칸을 적어도 **아무 데서도 읽지 않는다** — 레시피는 손자리가 스스로 초안을 쓰는 파일이다.
+PUBLISH_STEP = "publish"
+PUBLISH_TOOL = "site_publish"
+
+# ★ 셀렉터가 바뀐 사이트에서 다시 찾기 (2026-11-26 대표 「웹사이트가 바뀔 수 있으니 동적으로도」).
+#   레시피의 셀렉터는 대개 **버튼 이름**을 품고 있다(`role=button[name="다음"]` · `text="저장"` · `[aria-label="캡션 추가..."]`).
+#   사이트가 감싸는 태그 · 번호(`#ember16`)를 바꿔도 사람이 보는 이름은 잘 안 바뀐다 — 그 이름으로 넓혀 다시 찾는다.
+#   **지어내지 않는다**: 넓힌 셀렉터는 레시피에 적힌 이름에서만 나온다. 누르기는 그 뒤 `expect` 가 맞아야 넘어간다.
+_NAME_IN_SELECTOR = (
+    re.compile(r'^role=([a-z]+)\[name="([^"]+)"\]$'),
+    re.compile(r'^text="([^"]+)"$'),
+    re.compile(r'\[aria-label="([^"]+)"\]'),
+    re.compile(r':has-text\("([^"]+)"\)'),
+)
+_CLICK_ROLES = ("button", "link", "menuitem", "tab")
+_TEXT_ROLES = ("textbox",)
+
+
+def loose_selectors(selectors: list[str], do: str = "click") -> list[str]:
+    """레시피 셀렉터에 든 **이름**으로 넓힌 셀렉터들(원래 것은 빼고). 이름이 없는 셀렉터(`#ember16`)에서는 아무것도 안 나온다."""
+    names: list[str] = []
+    file_input = False
+    for selector in selectors:
+        s = str(selector).strip()
+        if s.startswith("input[type=file]"):
+            file_input = True
+        for pattern in _NAME_IN_SELECTOR:
+            m = pattern.search(s)
+            if m:
+                name = m.group(m.lastindex or 1).strip()
+                if name and name not in names:
+                    names.append(name)
+    out: list[str] = []
+    if do == "upload":
+        out = ["input[type=file]"] if file_input else []
+    else:
+        roles = _TEXT_ROLES if do == "fill" else _CLICK_ROLES
+        for name in names:
+            out += [f'role={r}[name="{name}"]' for r in roles]
+            out += [f'[aria-label="{name}"]']
+            if do == "fill":
+                out += [f'[contenteditable=true][aria-label*="{name[:12]}"]', f'[placeholder="{name}"]']
+            else:
+                out += [f'text="{name}"', f'[aria-label*="{name}"]']
+    original = {str(s).strip() for s in selectors}
+    seen: list[str] = []
+    for s in out:
+        if s not in original and s not in seen:
+            seen.append(s)
+    return seen[:12]
 
 # 자비스가 쓴 초안이 놓이는 곳. **`recipes/` 바로 아래가 아니다.**
 #
@@ -82,6 +148,128 @@ DRAFTS_DIRNAME = "drafts"
 
 class RecipeError(ValueError):
     """A recipe is wrong. Raised at load time wherever possible."""
+
+
+class SelectorDrift(RecipeError):
+    """레시피의 셀렉터도, 그 이름으로 넓힌 셀렉터도 지금 화면에 없다 — 사이트가 바뀌었다(2026-11-26).
+
+    `run` 은 이것을 예외로 던지지 않고 **「drift」 결과**로 돌려준다: 어느 걸음까지 했고 어디서 막혔는지 ·
+    그 자리부터 손자리가 화면을 보고 손으로 이어 하라는 말 · 끝나면 `site_draft_recipe` 로 고쳐 적으라는 말.
+    """
+
+    def __init__(self, target: str, selectors: list[str], wider: list[str], why: str) -> None:
+        self.target = target
+        self.selectors = list(selectors)
+        self.wider = list(wider)
+        self.why = why
+        super().__init__(f"{target}: 셀렉터가 지금 화면에 없다(넓혀 찾기 {len(wider)}개도 없음) — {why[:160]}")
+
+
+class ListDrift(RecipeError):
+    """목록 규칙이 지금 화면에서 안 맞는다 — 0줄 · 제목 빈칸 · 제목=가격(2026-11-26). 읽은 줄(`partial`)은 같이 든다."""
+
+    def __init__(self, list_name: str, why: str, partial: dict[str, Any]) -> None:
+        self.list_name = list_name
+        self.why = why
+        self.partial = dict(partial)
+        super().__init__(f"{list_name}: {why}")
+
+
+def _nested_has(selector: str) -> bool:
+    """`:has()` 안에 `:has()` 가 또 있나. CSS 표준은 겹친 `:has` 를 못 쓰게 한다 — Playwright 는 읽지만 브라우저 querySelector 는 거절한다.
+
+    ★ 2026-11-26 실물: 퀘이사존 실험대 규칙(`div:has(…):not(:has(div:has(…)))`)이 실험대(Playwright)에서는 30줄, 손자리 목록 읽기
+    (페이지 안 querySelectorAll)에서는 「Failed to execute 'querySelectorAll'」로 0줄이었다.
+    """
+    depth_stack: list[bool] = []  # 여는 괄호마다 「:has( 로 열렸나」
+    inside_has = 0
+    i = 0
+    while i < len(selector):
+        if selector.startswith(":has(", i):
+            if inside_has:
+                return True
+            depth_stack.append(True)
+            inside_has += 1
+            i += 5
+            continue
+        ch = selector[i]
+        if ch == "(":
+            depth_stack.append(False)
+        elif ch == ")" and depth_stack:
+            if depth_stack.pop():
+                inside_has -= 1
+        elif ch in "\"'":
+            end = selector.find(ch, i + 1)
+            i = len(selector) if end < 0 else end
+        i += 1
+    return False
+
+
+def _list_field(where: str, name: str, spec: Any) -> dict[str, Any]:
+    """칸 규칙 하나를 `{"selectors": [...], "pattern": re|None, "group": int}` 로. 셀렉터 목록만 줘도 된다."""
+    if isinstance(spec, str):
+        spec = [spec]
+    if isinstance(spec, list):
+        spec = {"selectors": spec}
+    if not isinstance(spec, dict):
+        raise RecipeError(f"{where}.fields.{name}: 셀렉터 목록이나 {{selectors, pattern}} 이어야 한다")
+    selectors = [str(s).strip() for s in (spec.get("selectors") or []) if str(s).strip()]
+    if not selectors:
+        raise RecipeError(f"{where}.fields.{name}: 셀렉터가 비었다")
+    pattern = None
+    group = int(spec.get("group") or 1)
+    if spec.get("pattern"):
+        try:
+            pattern = re.compile(str(spec["pattern"]))
+        except re.error as exc:
+            raise RecipeError(f"{where}.fields.{name}: pattern 을 정규식으로 못 읽는다 — {exc}") from exc
+        if pattern.groups < group:
+            raise RecipeError(f"{where}.fields.{name}: pattern 에 {group}번 묶음이 없다")
+    return {"selectors": selectors, "pattern": pattern, "group": group}
+
+
+def _list_rule(where: str, raw: Any) -> dict[str, Any]:
+    """`lists.<이름>` 하나를 검사해 엔진이 쓰는 꼴로. 틀리면 **load 때** 거절한다(사이트가 바뀐 것과 규칙이 틀린 것을 가른다)."""
+    if not isinstance(raw, dict):
+        raise RecipeError(f"{where}: 목록 규칙은 객체여야 한다")
+    item = str(raw.get("item") or "").strip()
+    if not item:
+        raise RecipeError(f"{where}: item(줄 하나를 짚는 셀렉터)이 없다")
+    fields_raw = raw.get("fields") or {}
+    if not isinstance(fields_raw, dict) or "title" not in fields_raw:
+        raise RecipeError(f"{where}: fields 에 title 이 있어야 한다 — 표의 줄은 이름이 있어야 읽힌다")
+    if "link" in fields_raw:
+        raise RecipeError(f"{where}: fields 에 link 를 쓰지 마라 — 줄 주소 칸 이름이다(셀렉터는 lists.<이름>.link 에)")
+    fields = {str(name): _list_field(where, str(name), spec) for name, spec in fields_raw.items()}
+    link = [str(s).strip() for s in (raw.get("link") or []) if str(s).strip()]
+    every = [item, *link, *(s for f in fields.values() for s in f["selectors"])]
+    for selector in every:
+        bad = next((mark for mark in _LIST_ONLY_PLAYWRIGHT if mark in selector), "") or next(
+            (mark for mark in _LIST_PLAYWRIGHT_PREFIX if selector.startswith(mark)), ""
+        )
+        if bad:
+            raise RecipeError(
+                f"{where}: 「{selector}」 — {bad} 는 Playwright 전용이라 목록 읽기(페이지 안 querySelector)에서 안 먹는다"
+            )
+        if _nested_has(selector):
+            raise RecipeError(
+                f"{where}: 「{selector}」 — :has() 안의 :has() 는 브라우저 querySelector 가 거절한다(Playwright 만 읽음). 겹치지 않게 다시 써라"
+            )
+    price = fields.get("price")
+    if price and price["pattern"] is None and price["selectors"] == fields["title"]["selectors"]:
+        # 당근 실험대 규칙 8 꼴: 제목과 가격이 같은 칸을 짚었다. 같은 칸에서 숫자를 뽑는 것(pattern)은 괜찮다.
+        raise RecipeError(f"{where}: title 과 price 가 같은 셀렉터다 — 같은 칸을 두 번 읽는다(가격만 뽑으려면 price 에 pattern)")
+    min_rows = int(raw.get("min_rows") if raw.get("min_rows") is not None else 1)
+    if min_rows < 1:
+        raise RecipeError(f"{where}: min_rows 는 1 이상이어야 한다 — 0줄을 맞다고 치면 사이트가 바뀐 것을 못 본다")
+    limit = int(raw.get("limit") if raw.get("limit") is not None else 30)  # `or 30` 이면 0 을 삼킨다
+    if not 1 <= limit <= LIST_LIMIT_MAX:
+        raise RecipeError(f"{where}: limit 은 1~{LIST_LIMIT_MAX}")
+    wait_ms = int(raw.get("wait_ms") or LIST_WAIT_MS)
+    return {
+        "item": item, "fields": fields, "link": link, "min_rows": min_rows, "limit": limit,
+        "wait_ms": max(0, min(wait_ms, 20000)), "needs_login": bool(raw.get("needs_login")),
+    }
 
 
 class SiteRecipe:
@@ -117,6 +305,11 @@ class SiteRecipe:
             for prefix, selectors in (data.get("read_selectors") or {}).items()
             if isinstance(selectors, list)
         }
+        # ★ 목록 규칙(2026-11-26) — 이름 → 줄 · 칸 셀렉터. `read_list` 걸음이 이 이름을 짚는다. 원본 꼴(`lists_raw`)은 지문에 쓴다.
+        self.lists_raw = dict(data.get("lists") or {})
+        self.lists = {
+            str(name): _list_rule(f"{self.name}.lists.{name}", raw) for name, raw in self.lists_raw.items()
+        }
         self._validate()
 
     def _validate(self) -> None:
@@ -133,6 +326,11 @@ class SiteRecipe:
                 raise RecipeError(f"{self.name}.{action_name}: risk는 L0·L1·L2 중 하나여야 한다")
             for index, step in enumerate(steps):
                 self._validate_step(action_name, index, step)
+                if str(step.get("do") or "") == PUBLISH_STEP and index != len(steps) - 1:
+                    # 발행 뒤에 이어지는 걸음은 사람이 승인한 적 없는 화면에서 돈다.
+                    raise RecipeError(
+                        f"{self.name}.{action_name}[{index}]: publish 는 절차의 **마지막 걸음**만 될 수 있다"
+                    )
         self._validate_undos()
 
     def _validate_undos(self) -> None:
@@ -183,12 +381,16 @@ class SiteRecipe:
         그게 승인을 물려받는 제일 쉬운 길이다. 넓게 잡아서 틀리는 쪽이 안전하다 —
         상관없는 변경으로 실적이 날아가면 한 번 더 되돌려 보면 그만이다.
         """
+        body: dict[str, Any] = {
+            "action": self.actions.get(action_name) or {},
+            "targets": self.targets,
+            "urls": self.urls,
+        }
+        if self.lists_raw:
+            # 목록이 있는 레시피만 — 목록 없는 기존 레시피의 지문(되돌리기 실적)은 그대로 둔다.
+            body["lists"] = self.lists_raw
         payload = json.dumps(
-            {
-                "action": self.actions.get(action_name) or {},
-                "targets": self.targets,
-                "urls": self.urls,
-            },
+            body,
             ensure_ascii=False,
             sort_keys=True,
         )
@@ -203,6 +405,28 @@ class SiteRecipe:
             raise RecipeError(f"{where}: open에는 url 또는 url_key가 필요하다")
         if do == "open" and step.get("url_key") and step["url_key"] not in self.urls:
             raise RecipeError(f"{where}: urls에 '{step['url_key']}'가 없다")
+        if do == "upload":
+            # 파일 올리기는 이 PC 의 파일을 바깥으로 내보낼 수 있는 걸음이다 — 그 절차는 늘 사람 앞에 선다(L2).
+            #   어떤 파일인지는 값(`{image}`)으로만 받는다. 경로를 레시피에 박으면 다른 사람 PC 에서 엉뚱한 파일을 찾는다.
+            if not step.get("target"):
+                raise RecipeError(f"{where}: upload에는 target(파일 칸)이 필요하다")
+            if not str(step.get("files") or "").strip():
+                raise RecipeError(f"{where}: upload에는 files(예: {{image}})가 필요하다")
+            if str((self.actions.get(action_name) or {}).get("risk") or "L1") != "L2":
+                raise RecipeError(f"{where}: 파일을 올리는 절차는 risk가 L2여야 한다 — 이 PC 파일이 밖으로 나갈 수 있다")
+        if do == PUBLISH_STEP:
+            # 되돌릴 수 없는 마지막 누르기 — 그 절차는 늘 사람 앞에 서고(L2), 무엇을 누르는지(target) ·
+            # 올라갔다는 증거(expect)가 레시피에 박혀 있어야 한다. 이름 넓혀 찾기(heal)는 이 걸음에 안 쓴다.
+            if str((self.actions.get(action_name) or {}).get("risk") or "L1") != "L2":
+                raise RecipeError(f"{where}: publish 가 든 절차는 risk가 L2여야 한다 — 발행은 되돌릴 수 없다")
+            if not step.get("target"):
+                raise RecipeError(f"{where}: publish에는 target(발행 단추)이 필요하다")
+            if not step.get("expect"):
+                raise RecipeError(f"{where}: publish에는 expect가 필요하다 — 올라갔다는 증거 없이 「올렸다」고 말하지 않는다")
+        if do == READ_LIST_STEP:
+            name = str(step.get("list") or "")
+            if name not in self.lists:
+                raise RecipeError(f"{where}: lists 에 '{name}'가 없다 — 있는 것: {sorted(self.lists)}")
         if do in {"find", "click", "fill", "press"} and not (
             step.get("target") or step.get("ref")
         ):
@@ -210,10 +434,11 @@ class SiteRecipe:
         target = step.get("target")
         if target and target not in self.targets:
             raise RecipeError(f"{where}: targets에 '{target}'가 없다")
-        if do in _MUTATING and do != "fill" and not step.get("expect"):
+        if do in _MUTATING and do not in {"fill", "upload"} and not step.get("expect"):
             # fill is exempt: typing into a field is undone by typing again, and
             # its evidence is the save that follows. A click or a key press can
-            # commit, so those must prove themselves.
+            # commit, so those must prove themselves. upload 도 같다 — 증거는 브라우저가
+            # 돌려주는 「넣은 파일 이름」이고, 올라갔는지는 뒤따르는 누르기의 expect 가 본다.
             raise RecipeError(
                 f"{where}: {do}에는 expect가 필요하다 — 증거 없이 성공이라고 말하지 않는다"
             )
@@ -249,9 +474,64 @@ class SiteRecipeTools:
         self.config = config
         self.worker = worker
         self.recipes = self._load_all()
+        # 이번 판에 이름으로 넓혀 다시 찾은 자리들(`_resolve_ref`). 결과에 실어 사람이 레시피를 고칠 수 있게 한다.
+        self._healed: list[dict[str, Any]] = []
+        # 저장 전 「한 번 해 보기」(`replay_unsaved`)에서는 끈다 — 거기는 **적힌 그대로** 맞는지 보는 자리다.
+        self._heal_enabled = True
+        # 발행: 승인 뒤 재확인한 단추((site, action) → (ref, 시각)) · 최근에 누른 시각. 메모리에만 둔다(설계 §6).
+        self._armed: dict[tuple[str, str], tuple[str, float]] = {}
+        self._published: dict[tuple[str, str], float] = {}
         # 되돌리기 **실적** 장부. `register` 에서 게이트웨이 것을 받는다.
         # 없으면(시험 등) 실적이 없는 것으로 친다 — 모르면 안 내려간다.
         self.store: Any = None
+
+    # ── 레시피 폴더 변경 감지 (2026-11-28) ──────────────────────────────────────────────
+    # 예전에는 본체가 켜질 때 한 번만 읽었다 — 레시피를 새로 넣거나 고쳐도 다시 켜기 전까지는 레시피 없이 돌았다.
+    # 이제 레시피를 쓰려는 시점(`self.recipes` 읽기)마다 폴더의 (이름 · 수정 시각 · 크기) 지문만 본다.
+    # 지문이 같으면 디스크를 다시 파싱하지 않는다. 지문이 달라졌을 때만 다시 읽는다.
+    _recipes_store: dict[str, SiteRecipe]
+    _recipes_fp: tuple | None = None
+
+    def _recipe_dirs(self) -> list[Path]:
+        dirs = [Path(self.config.site_recipe_dir)]
+        user_dir = getattr(self.config, "user_recipes_dir", None)
+        if user_dir is not None:
+            dirs.append(Path(user_dir))
+        return dirs
+
+    def _recipes_fingerprint(self) -> tuple:
+        parts: list[tuple[str, str, int, int]] = []
+        for directory in self._recipe_dirs():
+            try:
+                entries = sorted(directory.glob("*.json"))
+            except OSError:
+                continue
+            for path in entries:
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                parts.append((str(directory), path.name, stat.st_mtime_ns, stat.st_size))
+        return tuple(parts)
+
+    @property
+    def recipes(self) -> dict[str, SiteRecipe]:
+        fingerprint = self._recipes_fingerprint()
+        if fingerprint != self._recipes_fp:
+            # 지문을 먼저 적어 둔다 — 깨진 파일이 있어도 같은 상태에서 매번 다시 파싱하지 않는다(고치면 지문이 바뀐다).
+            self._recipes_fp = fingerprint
+            try:
+                self._recipes_store = self._load_all()
+            except Exception:  # noqa: BLE001 — 깨진 레시피 하나가 돌던 레시피를 지우면 안 된다(이전 것을 유지)
+                pass
+            else:
+                self._tell_browser_about_search_recipes()
+        return self._recipes_store
+
+    @recipes.setter
+    def recipes(self, value: dict[str, SiteRecipe]) -> None:
+        self._recipes_store = value
+        self._recipes_fp = self._recipes_fingerprint()
 
     def _load_all(self) -> dict[str, SiteRecipe]:
         """손자리에 든 레시피 + 사람이 승인한 배운 레시피(`config.user_recipes_dir`). 이름이 겹치면 든 것이 이긴다."""
@@ -261,7 +541,13 @@ class SiteRecipeTools:
             try:
                 learned = load_recipes(Path(user_dir))
             except Exception:  # noqa: BLE001 — 사람 폴더의 깨진 파일이 손자리를 못 뜨게 하면 안 된다
-                learned = {}
+                # ★ 11-28 교차 검토: 깨진 파일 하나 때문에 {} 로 두면, 폴더 다시 읽기가 직전까지 쓰던 배운 레시피를 다 지운다.
+                #   직전에 그 폴더에서 읽어 둔 것을 그대로 둔다(처음 켤 때는 둔 것이 없으니 예전처럼 빈 것).
+                learned = {
+                    name: recipe
+                    for name, recipe in (getattr(self, "_recipes_store", None) or {}).items()
+                    if Path(recipe.path).parent == Path(user_dir)
+                }
             for name, recipe in learned.items():
                 found.setdefault(name, recipe)
         return found
@@ -317,8 +603,17 @@ class SiteRecipeTools:
                     pass
 
         def fail(reason: str) -> dict[str, Any]:
-            return {"ok": False, "total": total, "failed_at": number, "reason": reason[:200], "rows": rows}
+            # 몇 번째 걸음에서 틀렸는지는 이미 적은 줄 수로 센다(마지막 줄이 틀린 걸음이다).
+            return {"ok": False, "total": total, "failed_at": len(rows), "reason": reason[:200], "rows": rows}
 
+        self._heal_enabled = False
+        try:
+            return self._replay_steps(recipe, steps, params, refs, rows, shown, total, say, fail, lang)
+        finally:
+            self._heal_enabled = True
+
+    def _replay_steps(self, recipe, steps, params, refs, rows, shown, total, say, fail, lang) -> dict[str, Any]:  # noqa: ANN001
+        number = 0
         for step in steps:
             if step.get("do") == "dismiss":
                 try:
@@ -330,6 +625,20 @@ class SiteRecipeTools:
             what, check = shown[number - 1] if number - 1 < len(shown) else (str(step.get("do")), "")
             text = (what + check).strip()
             say({"n": number, "total": total, "text": text, "ok": None, "note": ""})
+            if step.get("do") == PUBLISH_STEP:
+                # ★ 해 보기에서는 발행 단추를 **누르지 않는다** — 누르면 진짜로 올라간다. 지금 화면에 그 단추가 있는지만 본다.
+                try:
+                    self._find_waiting(recipe.targets[str(step["target"])], True)
+                except Exception as exc:  # noqa: BLE001
+                    note = f"{type(exc).__name__}: {exc}"[:160]
+                    rows.append({"n": number, "text": text, "ok": False, "note": note})
+                    say(rows[-1])
+                    return fail(note)
+                note = ("found the publish button — not pressed (a real run asks first)" if lang == "en"
+                        else "발행 단추가 있습니다 — 누르지 않았습니다(실제로 돌 때 사람 승인 뒤에 누릅니다)")
+                rows.append({"n": number, "text": text, "ok": True, "note": note})
+                say(rows[-1])
+                continue
             try:
                 outcome = self._run_step(recipe, step, params, refs)
             except Exception as exc:  # noqa: BLE001 — 어디서 왜 틀렸는지를 사람에게 말해야 한다
@@ -441,7 +750,10 @@ class SiteRecipeTools:
                                 "type": "array",
                                 "items": {"type": "object"},
                                 "description": (
-                                    "do: open|find|click|fill|press|dismiss|verify|wait. "
+                                    "do: open|find|click|fill|press|dismiss|verify|wait|upload|publish. "
+                                    "upload 은 target(파일 칸) + files('{image}' 같은 값 · 여럿은 |) · 그 절차는 risk L2. "
+                                    "publish 는 발행 · 공유 · 게시 단추(target + expect) — **마지막 걸음만** · risk L2 · "
+                                    "site_run 은 그 앞에서 멈추고 사람 승인 뒤 site_publish 가 누른다. "
                                     "바꾸는 클릭에는 expect 를 반드시 붙여라(없으면 거부된다)"
                                 ),
                             },
@@ -483,11 +795,28 @@ class SiteRecipeTools:
                     },
                 },
             },
+            {
+                "type": "function",
+                "function": {
+                    "name": "site_publish",  # = PUBLISH_TOOL — 도구 이름표 시험이 글자 그대로 찾는다
+                    "description": (
+                        "site_run 이 발행 단추 앞에서 멈췄을 때(status=awaiting_publish) 그 단추를 누른다. "
+                        "완성 화면 사진으로 사람 승인을 받은 뒤에만 누르고, 올라갔는지 화면에서 확인해 돌려준다. "
+                        "site · action 은 site_run 결과의 next_arguments 그대로. 되돌릴 수 없다 — 결과가 "
+                        "clicked_unverified 여도 다시 부르지 마라."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"site": {"type": "string"}, "action": {"type": "string"}},
+                        "required": ["site", "action"],
+                    },
+                },
+            },
         ]
 
     @property
     def names(self) -> set[str]:
-        return {"site_run", "site_list", "site_draft_recipe", "site_review_draft", "site_promote_draft"}
+        return {"site_run", "site_list", "site_draft_recipe", "site_review_draft", "site_promote_draft", PUBLISH_TOOL}
 
     # 이름에 이것이 들어간 절차는 "그 사이트의 검색"으로 본다. 레시피를 쓰는 사람이
     # 특별한 이름을 외울 필요가 없도록 흔한 말로 잡는다.
@@ -509,6 +838,8 @@ class SiteRecipeTools:
             # 바닥은 L1 이고, 누르거나 채우는 초안이면 `_promote_risk` 가 L2 로
             # 올린다. 게이트웨이는 올리는 것만 허용하므로 이 바닥이 곧 최소 보장이다.
             "site_promote_draft": RiskLevel.L1,
+            # ★ 발행은 **L2 고정**이다. dynamic_risk 를 달지 않는다(되돌려 본 실적으로 내려가는 길도 없다) — 발행은 되돌릴 수 없다.
+            PUBLISH_TOOL: RiskLevel.L2,
         }
         dynamic = {
             "site_promote_draft": self._promote_risk,
@@ -520,6 +851,7 @@ class SiteRecipeTools:
             ("site_draft_recipe", self.draft),
             ("site_review_draft", self.review_draft),
             ("site_promote_draft", self.promote_draft),
+            (PUBLISH_TOOL, self.publish),
         ):
             definition = next(
                 item["function"] for item in self.ollama_tools if item["function"]["name"] == name
@@ -538,10 +870,15 @@ class SiteRecipeTools:
                     risk_level=risks.get(name, RiskLevel.L1),
                     dynamic_risk=dynamic.get(name),
                     inverse=self._inverses().get(name),
+                    # 승인 카드의 사진 · 지문 — 승인 때 본 「그 단추 · 그 화면」과 누르기 직전 화면이 다르면 안 누른다.
+                    proof=self._publish_proof_spec() if name == PUBLISH_TOOL else None,
                     handler=handler,
                     enabled=self.config.browser_enabled,
                 )
             )
+        # 카드를 만들기 **전에** 거른다 — 발행 걸음이 없는 절차 · 방금 누른 것을 또 누르기는 카드 없이 그 까닭을 돌려준다.
+        gateway.pre_approval_checks[PUBLISH_TOOL] = self._publish_precheck
+        gateway.approval_describers[PUBLISH_TOOL] = self._describe_publish
 
     def _tell_browser_about_search_recipes(self) -> None:
         """**레시피가 브라우저에게 알려 준다** — 반대로 하면 순환한다.
@@ -838,6 +1175,140 @@ class SiteRecipeTools:
         data = json.loads(path.read_text(encoding="utf-8"))
         return RiskLevel.L1 if not read_only_reason(data) else RiskLevel.L2
 
+
+    # ---- 발행 (site_publish · 2026-11-26) ---------------------------------
+    #
+    #   site_run 이 publish 걸음 앞에서 멈춘다(awaiting_publish) → 이 도구가 부름을 받는다 → 게이트웨이가
+    #   ① 카드 전 검사(`_publish_precheck`) ② 증거(지문 + 화면 전체 사진, `capture_before`) → 승인 카드 →
+    #   사람 승인 → 재개 때 **같은 부름**이 다시 와 승인을 소비 → ③ 지금 화면 재확인(`capture_current`) → 지문이 같을 때만
+    #   ④ 핸들러가 누른다. 핸들러는 ③ 이 방금 확인한 단추(`_armed`)만 누른다 — 게이트웨이 승인 경로를 안 거친 부름은 누를 단추가 없다.
+
+    #: 같은 (사이트 · 절차)를 이 시간 안에 다시 누르지 않는다 — 확인을 못 읽은 판에서 또 시켜 두 번 올라가는 것을 막는다.
+    REPUBLISH_GUARD_SEC = 30 * 60
+    #: 재확인(③)과 누르기(④) 사이 허용 시간. 게이트웨이는 둘을 같은 부름 안에서 잇따라 부른다.
+    ARMED_TTL_SEC = 20.0
+
+    def _publish_step(self, arguments: dict[str, Any]) -> tuple[SiteRecipe, str, str, dict[str, Any]]:
+        """(레시피, site, action, publish 걸음). 인자는 site · action 둘만 읽는다 — 다른 칸(`_approved` 등)은 보지 않는다."""
+        site = str(arguments.get("site") or "")
+        action_name = str(arguments.get("action") or "")
+        recipe = self.recipes.get(site)
+        if recipe is None:
+            raise RecipeError(f"모르는 사이트: {site or '(없음)'} — 등록된 것: {sorted(self.recipes)}")
+        steps = list((recipe.actions.get(action_name) or {}).get("steps") or [])
+        if not steps:
+            raise RecipeError(f"{site}에 '{action_name}' 절차가 없다 — 있는 것: {sorted(recipe.actions)}")
+        last = steps[-1]
+        if str(last.get("do") or "") != PUBLISH_STEP:
+            raise RecipeError(f"{site}.{action_name}: 발행 걸음(publish)이 없는 절차다 — {PUBLISH_TOOL} 로 누를 것이 없다")
+        return recipe, site, action_name, last
+
+    def _published_recently(self, site: str, action_name: str) -> float:
+        at = float(self._published.get((site, action_name)) or 0.0)
+        return at if at and time.time() - at < self.REPUBLISH_GUARD_SEC else 0.0
+
+    def _publish_precheck(self, arguments: dict[str, Any]) -> None:
+        _, site, action_name, _ = self._publish_step(arguments)
+        if self._published_recently(site, action_name):
+            raise RecipeError(
+                f"{site}.{action_name}: 방금(30분 안) 발행 단추를 이미 눌렀다(눌렸을 수 있다) — 두 번 올리지 않으려고 다시 누르지 않는다. "
+                "올라갔는지는 사람이 그 사이트에서 직접 확인해 달라고 알려라."
+            )
+
+    def _publish_capture(self, arguments: dict[str, Any], *, screenshot: bool) -> dict[str, Any]:
+        recipe, site, action_name, step = self._publish_step(arguments)
+        target = str(step["target"])
+        # 이름 넓혀 찾기(heal)는 쓰지 않는다 — 비슷한 다른 단추(「업데이트 예약」)를 누를 수 있다. 레시피에 적힌 셀렉터만.
+        proof = dict(self.worker.capture_publish_proof(list(recipe.targets[target]), screenshot=screenshot) or {})
+        url = str(proof.get("url") or "")
+        if not recipe.allows(url):
+            raise RecipeError(f"{site}: 지금 화면({url[:120]})이 레시피 hosts({recipe.hosts}) 밖이다 — 발행하지 않는다")
+        if (proof.get("target") or {}).get("disabled"):
+            raise RecipeError(f"{site}: 발행 단추가 아직 눌리지 않는 상태(disabled)다 — 글 · 그림이 다 들어갔는지 화면을 봐라")
+        proof.update({"site": site, "action": action_name, "button_target": target,
+                      "button": str((proof.get("target") or {}).get("name") or target)})
+        return proof
+
+    def _publish_proof_spec(self) -> ProofSpec:
+        def before(arguments: dict[str, Any]) -> dict[str, Any]:
+            self._armed.pop(self._publish_key(arguments), None)  # 새 카드 — 예전에 확인한 단추는 버린다
+            return self._publish_capture(arguments, screenshot=True)
+
+        def current(arguments: dict[str, Any]) -> dict[str, Any]:
+            proof = self._publish_capture(arguments, screenshot=False)
+            # 이 재확인은 게이트웨이의 승인 소비 길에서만 불린다 — 누를 단추는 여기서만 정해진다.
+            self._armed[self._publish_key(arguments)] = (str(proof.get("ref") or ""), time.monotonic())
+            return proof
+
+        return ProofSpec(capture_before=before, capture_current=current,
+                         same_target=same_fingerprint, finalize=finalize_proof)
+
+    @staticmethod
+    def _publish_key(arguments: dict[str, Any]) -> tuple[str, str]:
+        return str(arguments.get("site") or ""), str(arguments.get("action") or "")
+
+    def _describe_publish(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        recipe, site, action_name, _ = self._publish_step(arguments)
+        return {
+            "kind": "site_publish",
+            "site": site,
+            "action": action_name,
+            "description": recipe.description[:200],
+            "hosts": list(recipe.hosts),
+        }
+
+    def publish(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        _, site, action_name, step = self._publish_step(arguments)
+        key = (site, action_name)
+        armed = self._armed.pop(key, None)
+        if not armed or not armed[0] or time.monotonic() - armed[1] > self.ARMED_TTL_SEC:
+            # 게이트웨이가 승인을 소비하고 방금 화면을 다시 확인한 부름이 아니다 — 누르지 않는다.
+            raise RecipeError(f"{site}.{action_name}: 승인 뒤 다시 확인한 발행 단추가 없다 — 누르지 않는다")
+        if self._published_recently(site, action_name):
+            raise RecipeError(f"{site}.{action_name}: 방금(30분 안) 이미 눌렀다(눌렸을 수 있다) — 다시 누르지 않는다")
+        payload: dict[str, Any] = {"ref": armed[0], "expect": self._expect_of(step, {})}
+        if step.get("verify_timeout_ms"):
+            payload["verify_timeout_ms"] = int(step["verify_timeout_ms"])
+        # 누르는 순간을 먼저 적는다 — 누르기가 도중에 터져도 「눌렀을 수 있다」로 친다(두 번 누르기가 최악).
+        self._published[key] = time.time()
+        try:
+            clicked = dict(self.worker.execute_trusted("browser_click_confirmed", payload) or {})
+        except Exception as exc:  # noqa: BLE001 — 누르는 도중에 터졌다. 눌렸는지 모른다 — 모르는 것은 「눌렸을 수 있다」로 친다
+            return {
+                "site": site, "action": action_name, "status": "click_error", "verified": False,
+                "error": str(exc)[:300], "irreversible": True,
+                "instruction": (
+                    "발행 단추를 누르다 오류가 났다 — **눌렸을 수 있다. 다시 누르지 마라.** "
+                    "사람에게 그 사이트에서 올라갔는지 직접 봐 달라고 알려라(30분 동안은 다시 눌러도 거절된다)."
+                ),
+            }
+        try:
+            after = dict(self.worker.capture_confirmed_click_after({}, clicked) or {})
+        except Exception:  # noqa: BLE001 — 이미 눌렀다. 사후 사진이 없어도 결과는 돌려준다
+            after = {}
+        verified = clicked.get("verified") is True
+        evidence = str((clicked.get("verification") or {}).get("evidence") or "")
+        out: dict[str, Any] = {
+            "site": site, "action": action_name,
+            "status": "published" if verified else "clicked_unverified",
+            "verified": verified,
+            "evidence": evidence[:300],
+            "url": str(after.get("url") or clicked.get("url") or "")[:1000],
+            "after_screenshot": str(after.get("screenshot") or ""),
+            "irreversible": True,
+        }
+        if verified:
+            out["instruction"] = (
+                f"발행했다 — 화면에서 확인을 읽었다({evidence[:120]}). 누른 뒤 주소: {out['url'] or '(없음)'}. "
+                "발행은 되돌릴 수 없다 — 지우거나 고치려면 사람이 그 사이트에서 직접 한다. 다시 부르지 마라."
+            )
+        else:
+            out["instruction"] = (
+                "발행 단추는 눌렀으나 올라갔다는 확인을 화면에서 못 읽었다. **다시 누르지 마라** — 두 번 올라갈 수 있다. "
+                "사람에게 그 사이트에서 올라갔는지 직접 봐 달라고 알려라."
+            )
+        return out
+
     def list_actions(self, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
         del arguments
         return {
@@ -866,6 +1337,7 @@ class SiteRecipeTools:
                                 else {}
                             ),
                             "description": str((action or {}).get("description") or ""),
+                            **self._list_info(recipe, action or {}),
                         }
                         for action_name, action in recipe.actions.items()
                     ],
@@ -873,6 +1345,15 @@ class SiteRecipeTools:
                 for name, recipe in sorted(self.recipes.items(), key=lambda item: (item[1].rank, item[0]))
             ]
         }
+
+    @staticmethod
+    def _list_info(recipe: SiteRecipe, action: dict[str, Any]) -> dict[str, Any]:
+        """목록을 읽는 절차면 무엇을 돌려주는지(칸 이름) · 로그인이 드는지. 아니면 빈 dict(기존 모양 그대로)."""
+        names = [str(s.get("list")) for s in action.get("steps") or [] if s.get("do") == READ_LIST_STEP]
+        if not names:
+            return {}
+        rule = recipe.lists[names[-1]]
+        return {"returns_rows": [*rule["fields"], "link"], **({"needs_login": True} if rule["needs_login"] else {})}
 
     # ---- the run --------------------------------------------------------
     def run(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -885,7 +1366,7 @@ class SiteRecipeTools:
         ok = False
         try:
             result = self._run_recipe(recipe, site, action_name, arguments, params)
-            ok = result.get("status") == "done"
+            ok = result.get("status") in {"done", "awaiting_publish"}
             return result
         finally:
             self._record_use(recipe, ok)
@@ -921,8 +1402,68 @@ class SiteRecipeTools:
 
         refs: dict[str, str] = {}
         steps_done: list[dict[str, Any]] = []
+        listing: dict[str, Any] | None = None
+        healed_from = len(self._healed)
         for index, step in enumerate(action["steps"]):
-            outcome = self._run_step(recipe, step, params, refs)
+            if str(step.get("do") or "") == PUBLISH_STEP:
+                # ★ 여기서 누르지 않는다. 발행은 `site_publish` 가 **새 승인**(완성 화면 사진 카드)을 받은 뒤에만 누른다 —
+                #   site_run 을 시작할 때 받은 승인으로 넘어가지 않는다(설계 §2).
+                return {
+                    "site": site, "action": action_name, "status": "awaiting_publish",
+                    "steps": steps_done,
+                    "publish_target": str(step.get("target") or ""),
+                    "next_tool": PUBLISH_TOOL,
+                    "next_arguments": {"site": site, "action": action_name},
+                    "instruction": (
+                        f"글은 다 채웠고 발행 단추(「{step.get('target')}」) 앞에서 멈췄다. 발행은 되돌릴 수 없어 "
+                        f"사람이 완성 화면 사진을 보고 승인해야 한다 — {PUBLISH_TOOL} 를 "
+                        f'{{"site": "{site}", "action": "{action_name}"}} 로 불러라(승인 카드가 뜬다). '
+                        "browser_click 으로 직접 누르지 마라. 사용자가 「올리지 마 · 직전까지만」이라 했으면 부르지 말고 여기서 끝내라."
+                    ),
+                }
+            try:
+                outcome = self._run_step(recipe, step, params, refs)
+            except ListDrift as drift:
+                # ★ 목록 규칙이 지금 화면에서 안 맞는다 — 성공으로 넘기지 않는다. 읽은 줄은 같이 준다(사람이 보고 고친다).
+                partial = drift.partial
+                return {
+                    "site": site, "action": action_name, "status": "drift",
+                    "steps": steps_done, "stuck_at": index, "stuck_list": drift.list_name,
+                    **{k: partial[k] for k in ("rows", "row_count", "columns", "filled", "list_url", "seen_on_page",
+                                               "needs_login", "selector_errors") if k in partial},
+                    "reason": f"{index}번째 걸음(목록 읽기 「{drift.list_name}」): {drift.why}",
+                    "instruction": (
+                        "목록 규칙이 지금 화면과 안 맞는다 — 이 rows 를 표에 그대로 쓰지 마라. browser_snapshot 으로 지금 화면을 보고 "
+                        "줄을 직접 읽어라. 로그인 화면이면 사람에게 로그인을 부탁하라. 같은 site_run 을 그대로 다시 부르지 마라."
+                    ),
+                }
+            except SelectorDrift as drift:
+                # ★ 사이트가 바뀌었다. 멈춰 서 「실패」로 끝내지 않고, 손자리가 **그 자리부터** 화면을 보고 이어 하게 한다.
+                #   앞 걸음은 이미 했으므로 처음부터 다시 돌리라고 하지 않는다(같은 글을 두 번 쓰게 된다).
+                left = [
+                    {"step": i, "do": s.get("do"), **({"target": s["target"]} if s.get("target") else {}),
+                     **({"value": self._fill_in(str(s["value"]), params)} if s.get("value") else {}),
+                     **({"expect": self._expect_of(s, params)} if s.get("expect") else {})}
+                    for i, s in enumerate(action["steps"]) if i >= index
+                ]
+                return {
+                    "site": site, "action": action_name, "status": "drift",
+                    "steps": steps_done, "stuck_at": index, "stuck_target": drift.target,
+                    "tried": drift.selectors + drift.wider, "steps_left": left,
+                    "healed": self._healed[healed_from:],
+                    "reason": f"{index}번째 걸음의 「{drift.target}」을 지금 화면에서 못 찾았다 — 사이트가 바뀐 것 같다.",
+                    "instruction": (
+                        "앞 걸음은 이미 했다 — 처음부터 다시 돌리지 마라. browser_snapshot 으로 지금 화면을 보고 "
+                        "steps_left 의 뜻대로 그 자리부터 손으로 이어 하라(누르기마다 expect 의 변화가 보이는지 확인). "
+                        "레시피가 멈추던 자리(게시 · 공유 · 업데이트 직전)에서 똑같이 멈춰라. 끝까지 닿으면 "
+                        "site_draft_recipe 로 바뀐 셀렉터를 적은 초안을 써 두어라(확정은 사람이 한다)."
+                    ),
+                }
+            if step.get("do") == READ_LIST_STEP:
+                # 줄은 걸음 기록이 아니라 결과 맨 위에 한 번만 싣는다(같은 표를 두 번 들고 다니지 않게).
+                listing = outcome
+                steps_done.append({"step": index, "do": step["do"], "list": outcome.get("list"), "row_count": outcome.get("row_count")})
+                continue
             steps_done.append({"step": index, "do": step["do"], **outcome})
             if outcome.get("verified") is False:
                 # Stop here and say so. Carrying on would run the rest of the
@@ -933,6 +1474,16 @@ class SiteRecipeTools:
                     "reason": "화면에서 증거를 못 읽었습니다. 클릭이 먹었을 수 있으니 다시 실행하지 마시고 화면을 확인해 주세요.",
                 }
         done = {"site": site, "action": action_name, "status": "done", "steps": steps_done}
+        if listing is not None:
+            done.update(listing)
+            done["instruction"] = (
+                f"목록 {listing['row_count']}줄을 도구가 화면에서 읽었다(rows · 칸: {', '.join(listing['columns'])} · link). "
+                "표에는 이 값을 그대로 쓰고, 빈칸은 「확인 못 함」으로 둬라 — 다른 줄 값으로 채우지 마라."
+            )
+        if len(self._healed) > healed_from:
+            done["healed"] = self._healed[healed_from:]
+            done["note"] = ("일부 셀렉터가 안 맞아 레시피에 적힌 이름으로 다시 찾았다(healed). "
+                            "다음에도 안 맞을 수 있으니 site_draft_recipe 로 새 셀렉터를 앞에 둔 초안을 써 두면 좋다.")
         if (
             recipe.risk_of(action_name) == RiskLevel.L0
             and any(word in action_name.lower() for word in self._SEARCH_ACTION)
@@ -974,6 +1525,9 @@ class SiteRecipeTools:
         refs: dict[str, str],
     ) -> dict[str, Any]:
         do = str(step["do"])
+        if do == PUBLISH_STEP:
+            # 구조로 막는다: 걸음 실행기는 발행 단추를 누를 길이 없다. 누르는 문은 `site_publish`(L2 · 새 승인) 하나다.
+            raise RecipeError(f"{recipe.name}: publish 걸음은 {PUBLISH_TOOL} 만 누른다(사람 승인 뒤)")
         if do == "open":
             url = str(step.get("url") or recipe.urls[str(step["url_key"])])
             url = self._fill_in(url, params)
@@ -1000,9 +1554,17 @@ class SiteRecipeTools:
             self.worker.execute("browser_wait", {"milliseconds": int(step.get("ms") or 800)})
             return {}
         if do == "dismiss":
-            result = self.worker.execute(
-                "browser_dismiss_dialog", {"rounds": int(step.get("rounds") or 2)}
-            )
+            # ★ 2026-11-26 저녁: 인스타 레시피가 둘째 걸음(이것)에서 `browser_popup_blocking:(문구 없음)` 으로 두 번 멈췄다.
+            #   같은 화면에서 레시피 없이 맡기니 「공유하기」 앞까지 갔다 — 닫기는 보조 걸음이다. 못 닫는 창이 있으면 기록만 남기고
+            #   다음 걸음으로 간다. 정말 가려져 있으면 다음 누르기 · 채우기가 제 확인에서 걸린다. 다른 고장은 그대로 멈춘다.
+            try:
+                result = self.worker.execute(
+                    "browser_dismiss_dialog", {"rounds": int(step.get("rounds") or 2)}
+                )
+            except RuntimeError as exc:
+                if "_popup_blocking:" not in str(exc):
+                    raise
+                return {"dialogs": 0, "left_popup": str(exc).split(" — ", 1)[0][:200]}
             return {"dialogs": result.get("dialog_count", 0)}
         if do == "verify":
             result = self.worker.execute_trusted(
@@ -1017,10 +1579,23 @@ class SiteRecipeTools:
                 "verified": verification.get("status") == "verified",
                 "evidence": verification.get("evidence", ""),
             }
+        if do == READ_LIST_STEP:
+            return self._read_list(recipe, str(step["list"]))
 
+        healed_before = len(self._healed)
         ref = self._resolve_ref(recipe, step, refs)
+        healed = self._healed[healed_before:]
+        extra = {"healed": healed[-1]} if healed else {}
         if do == "find":
-            return {"ref": ref, "as": step.get("as", "")}
+            return {"ref": ref, "as": step.get("as", ""), **extra}
+        if do == "upload":
+            # 경로 검사(허용 폴더 · 크기)는 브라우저 문(`_file_upload`)이 한다 — 레시피가 우회하지 못한다.
+            paths = [p.strip() for p in self._fill_in(str(step.get("files") or ""), params).split("|") if p.strip()]
+            unfilled = [p for p in paths if _PLACEHOLDER.search(p)]
+            if not paths or unfilled:
+                raise RecipeError(f"{recipe.name}: 올릴 파일 값이 없다 — {unfilled or step.get('files')}")
+            result = self.worker.execute("browser_file_upload", {"ref": ref, "paths": paths})
+            return {"ref": ref, "files": list(result.get("files") or []), **extra}
         if do == "fill":
             self.worker.execute(
                 "browser_fill", {"ref": ref, "value": self._fill_in(str(step.get("value") or ""), params)}
@@ -1038,7 +1613,86 @@ class SiteRecipeTools:
             "ref": ref,
             "verified": result.get("verified"),
             "evidence": result.get("verification", {}).get("evidence", ""),
+            **extra,
         }
+
+    # ---- 목록 읽기 (2026-11-26) ------------------------------------------
+    def _read_list(self, recipe: SiteRecipe, name: str) -> dict[str, Any]:
+        """지금 화면의 목록을 규칙대로 읽어 표로. 0줄 · 제목 빈칸 · 제목=가격이면 `ListDrift`(읽은 줄을 품고).
+
+        칸 값은 **도구가 읽은 글자 그대로**다. `pattern` 이 있으면 그 묶음만 남기고, 안 맞으면 빈칸 — 모르면 안 채운다.
+        """
+        rule = recipe.lists[name]
+        reader = getattr(self.worker, "read_list_rows", None)
+        if not callable(reader):
+            raise RecipeError(f"{recipe.name}: 이 브라우저는 목록 읽기를 못 한다(read_list_rows 없음)")
+        raw = dict(reader(
+            rule["item"],
+            {field: spec["selectors"] for field, spec in rule["fields"].items()},
+            link=rule["link"], limit=rule["limit"], min_rows=rule["min_rows"], wait_ms=rule["wait_ms"],
+        ) or {})
+        columns = list(rule["fields"])
+        rows: list[dict[str, Any]] = []
+        seen: set[tuple[str, ...]] = set()
+        for got in raw.get("rows") or []:
+            row: dict[str, Any] = {}
+            for field, spec in rule["fields"].items():
+                text = re.sub(r"\s+", " ", str((got or {}).get(field) or "")).strip()[:300]
+                if spec["pattern"] is not None:
+                    m = spec["pattern"].search(text)
+                    text = (m.group(spec["group"]) or "").strip() if m else ""
+                row[field] = text
+            row["link"] = str((got or {}).get("_href") or "")[:500]
+            key = tuple(str(row[c]) for c in [*columns, "link"])
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append(row)
+        filled = {field: sum(1 for row in rows if row[field]) for field in columns}
+        result: dict[str, Any] = {
+            "list": name, "columns": columns, "rows": rows, "row_count": len(rows),
+            "seen_on_page": int(raw.get("total") or 0), "list_url": str(raw.get("url") or ""), "filled": filled,
+        }
+        if rule["needs_login"]:
+            result["needs_login"] = True
+        if raw.get("errors"):
+            result["selector_errors"] = dict(raw["errors"])
+        login = "로그인이 풀렸을 수 있다(이 목록은 로그인해야 보인다) — 또는 " if rule["needs_login"] else ""
+        if result["list_url"] and not recipe.allows(result["list_url"]):
+            # 다른 사이트 화면(밖으로 넘어감 · open 없이 부름)을 이 사이트 목록이라 돌려주지 않는다.
+            result["rows"], result["row_count"] = [], 0
+            raise ListDrift(name, f"지금 화면({result['list_url'][:120]})이 이 레시피의 사이트({', '.join(recipe.hosts)})가 아니다", result)
+        if rule["item"] in (raw.get("errors") or {}):
+            # 0줄이지만 사이트 탓이 아니다 — 규칙의 셀렉터를 브라우저가 못 읽는다. 「사이트가 바뀌었다」고 말하면 엉뚱한 데를 고친다.
+            raise ListDrift(name, f"줄 셀렉터를 브라우저가 못 읽는다(규칙이 틀림 · 사이트 탓 아님) — {raw['errors'][rule['item']]}", result)
+        if not rows:
+            raise ListDrift(name, f"목록이 0줄이다 — {login}사이트가 바뀌었거나 결과가 정말 없다", result)
+        if filled["title"] * 2 < len(rows):
+            raise ListDrift(name, f"{len(rows)}줄 중 {len(rows) - filled['title']}줄의 제목이 비었다 — {login}제목 셀렉터가 낡았다", result)
+        if "price" in rule["fields"]:
+            both = [row for row in rows if row["title"] and row["price"]]
+            same = sum(1 for row in both if row["title"] == row["price"])
+            if both and same * 2 > len(both):
+                raise ListDrift(name, f"{len(both)}줄 중 {same}줄이 제목 == 가격이다 — 두 셀렉터가 같은 칸을 짚는다", result)
+        if len(rows) < rule["min_rows"]:
+            result["thin"] = f"{len(rows)}줄 — 이 목록은 보통 {rule['min_rows']}줄 넘게 나온다. 다 안 그려졌거나 결과가 적다"
+        return result
+
+    # ★ 화면이 다 그려지기 전에 찾고 포기하지 않는다 (2026-11-26 실측). 정부24 「주민등록등본(초본)」 링크는 연 지 3.2초에
+    #   없었고 4초 뒤에는 있었다. 한 번 찾고 「없다」고 하면 멀쩡한 레시피가 틀린 것으로 남는다. 찾을 때까지 잠깐씩 기다린다.
+    FIND_WAIT_MS = 6000
+    FIND_STEP_MS = 700
+
+    def _find_waiting(self, selectors: list[str], visible: bool) -> dict[str, Any]:
+        tries = max(1, self.FIND_WAIT_MS // self.FIND_STEP_MS)
+        for attempt in range(tries):
+            try:
+                return self.worker.execute("browser_find_selector", {"selectors": selectors, "visible": visible})
+            except Exception:  # noqa: BLE001
+                if attempt == tries - 1:
+                    raise
+                self.worker.execute("browser_wait", {"milliseconds": self.FIND_STEP_MS})
+        raise RecipeError("unreachable")
 
     def _resolve_ref(
         self, recipe: SiteRecipe, step: dict[str, Any], refs: dict[str, str]
@@ -1050,9 +1704,23 @@ class SiteRecipeTools:
                 raise RecipeError(f"{recipe.name}: 앞 단계에서 '{key}'를 찾은 적이 없다")
             return refs[key]
         target = str(step["target"])
-        found = self.worker.execute(
-            "browser_find_selector", {"selectors": recipe.targets[target]}
-        )
+        do = str(step.get("do") or "")
+        # 파일 칸은 대개 숨어 있다(인스타 · 스레드 모두 `input[type=file]` 이 안 보임) — 보이는 것만 찾으면 못 찾는다.
+        visible = do != "upload"
+        selectors = recipe.targets[target]
+        try:
+            found = self._find_waiting(selectors, visible)
+        except Exception as first:  # noqa: BLE001 — 사이트가 바뀌었을 수 있다. 레시피에 적힌 이름으로 한 번 넓혀 본다
+            if not self._heal_enabled:
+                raise
+            wider = loose_selectors(selectors, do)
+            if not wider:
+                raise SelectorDrift(target, selectors, [], str(first)) from first
+            try:
+                found = self.worker.execute("browser_find_selector", {"selectors": wider, "visible": visible})  # 이미 기다렸다 — 한 번만
+            except Exception as second:  # noqa: BLE001
+                raise SelectorDrift(target, selectors, wider, str(second)) from second
+            self._healed.append({"target": target, "selector": str(found.get("selector") or ""), "was": list(selectors)})
         ref = str(found["ref"])
         refs[step.get("as") or target] = ref
         return ref
@@ -1336,7 +2004,7 @@ class SiteRecipeTools:
         """Every {placeholder} the action's steps refer to."""
         found: set[str] = set()
         for step in (recipe.actions.get(action_name) or {}).get("steps", []):
-            for key in ("value", "url"):
+            for key in ("value", "url", "files"):
                 found.update(_PLACEHOLDER.findall(str(step.get(key) or "")))
             if step.get("url_key"):
                 found.update(_PLACEHOLDER.findall(recipe.urls.get(str(step["url_key"]), "")))

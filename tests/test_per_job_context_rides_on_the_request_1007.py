@@ -194,4 +194,5 @@ def test_two_jobs_minutes_apart_send_the_same_system_message(tmp_path, monkeypat
 def test_the_sections_that_move_are_named_in_one_place() -> None:
     from alture_jarvis import agent as agent_module
 
-    assert agent_module._PER_JOB_SECTIONS == frozenset({"skill_note", "repo_card", "now"})
+    # 2026-11-30: 이어받기 서기 기록(`handoff_reference`)도 판마다 다르다 — 이 목록에 없으면 시스템 글에 섞여 앞머리 캐시가 깨진다.
+    assert agent_module._PER_JOB_SECTIONS == frozenset({"skill_note", "repo_card", "now", "handoff_reference"})

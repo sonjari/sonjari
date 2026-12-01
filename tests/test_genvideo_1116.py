@@ -670,10 +670,11 @@ class _Packs:
         return self.on and pack_id == "genvideo"
 
 
-NAMES = ["gen_video_check", "gen_video_prep", "gen_video_batch", "gen_video_status", "gen_video_finish"]
+NAMES = ["gen_video_check", "gen_video_prep", "gen_video_batch", "gen_video_status", "gen_video_finish",
+         "mv_cut_plan", "mv_cast", "mv_frames", "mv_frames_status", "mv_assemble", "mv_check"]  # 뮤비 모드(11-25)
 
 
-def test_the_pack_loads_off_with_five_tools_and_never_lists_ltx(tmp_path: Path) -> None:
+def test_the_pack_loads_off_with_its_tools_and_never_lists_ltx(tmp_path: Path) -> None:
     registry = PackRegistry(PACKS_DIR, tmp_path / "data")
     pack = {p["id"]: p for p in registry.listing()["packs"]}["genvideo"]
     assert pack["tools"] == NAMES and pack["enabled"] is False

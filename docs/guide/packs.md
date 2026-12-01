@@ -126,12 +126,24 @@ The game pack is the first one:
 | | |
 |---|---|
 | What it does | Claude writes the storyboard; Sonjari renders draft cuts on your graphics card and returns a receipt instead of the video: time, checks (motion, frozen, too dark, pops, sound), a contact sheet and a pick sheet. Only the cuts you choose are rendered again as finals. Text, logos and app screens are never generated — they are composited by code |
-| Tools it adds | `gen_video_check`, `gen_video_prep`, `gen_video_batch`, `gen_video_status`, `gen_video_finish` |
+| Tools it adds | `gen_video_check`, `gen_video_prep`, `gen_video_batch`, `gen_video_status`, `gen_video_finish`, `mv_cut_plan`, `mv_cast`, `mv_frames`, `mv_frames_status`, `mv_assemble`, `mv_check` |
 | Writes | a new folder per batch under `Documents/Sonjari/genvideo` (never overwritten); the runner and models when you turn it on (about 0.98 GB + 18.3 GB) |
 | Runs | `sd-cli` once per cut, one at a time, no window; `ffmpeg` for the checks. On a PC with one graphics card it unloads the local text model before rendering |
 | Network | none while making. Downloads the runner and models once, showing size and licence first and checking hashes afterwards |
 | Built on | [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (MIT); FastWan2.2-TI2V-5B for drafts and Wan2.2-TI2V-5B for finals (Apache-2.0). LTX-2.x with sound is optional: you accept its licence and download it yourself |
 | Measured | RTX 3060 12GB, 832×480, 3-second cut: drafts 31–57 s (4 runs), a final about 370 s (1 run). Windows only |
+
+### Song pack
+
+| | |
+|---|---|
+| What it does | Claude writes the lyrics and a style line; Sonjari renders several song candidates on your graphics card and returns each song's length and loudness shape. A person listens and picks. A chosen song can have just one stretch redrawn. It feeds the video pack's music-video tools (`mv_*`) |
+| Tools it adds | `gen_song_check`, `gen_song_plan`, `gen_song_batch`, `gen_song_status`, `gen_song_repaint` |
+| Writes | a new folder per run under `Documents/Sonjari/gensong` (never overwrites), plus the runner and models fetched on enable (about 0.01 GB + 3.7 GB) |
+| Runs | `ace-synth` once per song, one at a time, no window; it queues behind video and image renders |
+| Network | none while making. Downloads the runner and models once, showing size and licence first and checking hashes afterwards |
+| Built on | [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) (MIT), [ACE-Step 1.5 GGUF](https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF) turbo (MIT). Voice cloning (timbre reference) is not used |
+| Measured | RTX 3060 12GB: a 160 s song in 16–20 s. The same seed and settings give the same song again. Windows only |
 
 Licence for these two packs (from 0.4.49): free for personal and noncommercial use, and for companies with fewer than 100 people and less
 than US$1M revenue a year — [PolyForm Noncommercial](https://polyformproject.org/licenses/noncommercial/1.0.0) or [PolyForm Small Business](https://polyformproject.org/licenses/small-business/1.0.0) 1.0.0, your pick.

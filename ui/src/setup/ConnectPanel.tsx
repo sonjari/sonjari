@@ -8,7 +8,7 @@
 import { t } from "../i18n";
 import { isMac } from "../platform";
 import { Plug } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { pollUnlessBusy } from "./poll";
 import type {
   ConnectClient,
@@ -246,8 +246,11 @@ export function GuideSkillRow({ api, busy, setBusy, auto = false }: {
  * 넣기까지 한 번에」). 설치돼 있고 아직 안 이었으면 누른 것처럼 잇는다. Desktop 이 켜져 있으면 닫히는 순간 잇는다.
  * 원래 설정은 백업하고 「풀기」로 되돌린다 — 사람 대신 누른 것이라 되돌리는 길이 같은 자리에 있어야 한다.
  */
-export function ConnectPanel({ api, autoConnect = false, onScan }: {
+export function ConnectPanel({ api, autoConnect = false, onScan, claudeOnly = false, extraRows }: {
   api: SetupApi | null; autoConnect?: boolean;
+  claudeOnly?: boolean;
+  /** 12-01: 다른 AI 앱(커서 · 코덱스 · 제미나이 …) 줄 — 같은 목록 안에 같은 모양으로(설정 › 연결). */
+  extraRows?: ReactNode;
   /** 찾은 것이 바뀔 때마다 — 첫 설정의 금색 단추가 「잇고 시작하기」로 바뀔지 여기서 안다. */
   onScan?: (scan: ConnectScan) => void;
 }) {
@@ -338,9 +341,9 @@ export function ConnectPanel({ api, autoConnect = false, onScan }: {
   return (
     <section className="imp" aria-labelledby="cx-title">
       <header className="imp-head">
-        <h2 id="cx-title">{t("클로드·코덱스·커서에서 Sonjari 쓰기")}</h2>
+        <h2 id="cx-title">{t("내 AI에서 Sonjari 쓰기")}</h2>
         <p>
-          {t("고른 도구의 설정 파일에 Sonjari 한 줄을 더합니다. 원래 설정은 백업하고, 「풀기」로 되돌립니다. 비밀번호·토큰은 설정에 넣지 않습니다.")}
+          {t("쓰고 있는 AI의 설정 파일에 Sonjari 한 줄을 더합니다. 원래 설정은 백업하고, 「풀기」로 되돌립니다. 비밀번호·토큰은 설정에 넣지 않습니다.")}
         </p>
       </header>
 
@@ -348,7 +351,7 @@ export function ConnectPanel({ api, autoConnect = false, onScan }: {
         <p className="imp-hint">{t("설치된 도구를 찾는 중입니다…")}</p>
       ) : (
         <ul className="imp-list">
-          {scan.clients.map((client) => {
+          {scan.clients.filter(client => !claudeOnly || client.id.startsWith("claude_")).map((client) => {
             const note = statusNote(client);
             const message = messages[client.id];
             return (
@@ -394,6 +397,7 @@ export function ConnectPanel({ api, autoConnect = false, onScan }: {
               </li>
             );
           })}
+          {extraRows}
         </ul>
       )}
 

@@ -139,8 +139,9 @@ def test_a_recipe_with_no_hosts_is_refused(tmp_path: Path) -> None:
 
 def test_an_unknown_step_is_named_rather_than_skipped(tmp_path: Path) -> None:
     data = _recipe()
-    data["actions"]["save_draft"]["steps"].append({"do": "publish"})
-    with pytest.raises(RecipeError, match="모르는 단계 'publish'"):
+    # 예시 이름은 원래 'publish' 였다 — 2026-11-26 에 publish 가 진짜 걸음(사람 승인 뒤 발행)이 되어 다른 모르는 이름으로 바꿨다.
+    data["actions"]["save_draft"]["steps"].append({"do": "submit_everything"})
+    with pytest.raises(RecipeError, match="모르는 단계 'submit_everything'"):
         _tools(tmp_path, FakeWorker(), data)
 
 

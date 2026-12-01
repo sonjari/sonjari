@@ -38,6 +38,7 @@ _READ_ONLY_FORBIDDEN_TOOLS = _CODE_WRITE_TOOLS | frozenset(
         "browser_click_confirmed",
         "site_draft_recipe",
         "site_promote_draft",
+        "site_publish",
         "google_drive_prepare_write",
         "google_drive_write",
         "google_gmail_prepare_send",

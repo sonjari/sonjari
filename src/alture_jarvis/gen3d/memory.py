@@ -44,10 +44,17 @@ def gpu_list() -> list[dict]:
         return []
 
 
-def pick_gpu(cards: list[dict] | None = None) -> dict | None:
+def pick_gpu(cards: list[dict] | None = None, leased: set[int] | None = None) -> dict | None:
     """남은 메모리가 가장 많은 카드(11-15: 번호를 안 주면 0번 3090 — Strata 가 21.7GB 쥐고 있었다 — 에서 돌았다)."""
     cards = gpu_list() if cards is None else cards
-    return max(cards, key=lambda c: c["free_mib"]) if cards else None
+    available = (card for card in cards if not leased or card["index"] not in leased)
+    return max(available, key=lambda c: c["free_mib"], default=None)
+
+
+def host_free_mib() -> int | None:
+    from ..pack_ram import memory_status
+
+    return memory_status().get("free_mib")
 
 
 def _sysctl_int(name: str) -> int | None:

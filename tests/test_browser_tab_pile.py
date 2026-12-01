@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 from alture_jarvis.browser import BrowserWorker
 from alture_jarvis.config import JarvisConfig
@@ -17,6 +18,22 @@ class _FakePage:
     def __init__(self, url: str) -> None:
         self.url = url
         self.closed = False
+        self.parent = None
+        self.heading = ""
+        empty = SimpleNamespace(count=lambda: 0, first=SimpleNamespace(is_visible=lambda: False))
+        self.frames = [SimpleNamespace(locator=lambda _: empty, get_by_text=lambda _: empty)]
+
+    def evaluate(self, script):
+        if "visibilityState" in script:
+            return "hidden"
+        assert "document.readyState" in script
+        return "complete"
+
+    def opener(self):
+        return self.parent
+
+    def title(self):
+        return self.heading
 
     def is_closed(self) -> bool:
         return self.closed
@@ -40,20 +57,27 @@ def _worker(tmp_path: Path, **values) -> BrowserWorker:
 
 
 def test_tabs_the_site_opened_during_our_action_are_ours(tmp_path: Path) -> None:
-    """★ 이게 고친 것이다 — 우리 동작 중에 생긴 탭은 우리가 띄운 것으로 센다."""
     worker = _worker(tmp_path)
-    opened = _FakePage("https://example.com/popup")
-
+    root = _FakePage("https://local.test/list")
+    opened = _FakePage("https://local.test/popup")
+    worker._context = _FakeContext([root])
+    worker._step_origin = worker._page = root
+    worker._pages_before_action = worker._page_ids()
     worker._action_depth = 0
-    worker._claim_if_we_caused_it(opened)
+    personal = _FakePage("https://local.test/personal")
+    personal.parent = root
+    worker._claim_if_we_caused_it(personal)
     assert worker._our_pages == [], "우리가 쉬는 동안 생긴 탭은 사람의 것이다"
 
     worker._action_depth = 1
     worker._claim_if_we_caused_it(opened)
+    assert worker._our_pages == []
+    opened.parent = root
+    worker._claim_if_we_caused_it(opened)
     assert worker._our_pages == [id(opened)]
 
 
-def test_the_cap_actually_closes_site_opened_tabs(tmp_path: Path) -> None:
+def test_the_cap_actually_closes_directly_created_tabs(tmp_path: Path) -> None:
     """상한 6, 탭 10장(전부 우리 동작 중에 생긴 것) → 6장으로 줄어든다."""
     worker = _worker(tmp_path, browser_max_tabs=6)
     pages = [_FakePage(f"https://example.com/{index}") for index in range(10)]
@@ -61,7 +85,7 @@ def test_the_cap_actually_closes_site_opened_tabs(tmp_path: Path) -> None:
     worker._page = pages[-1]
     worker._action_depth = 1
     for page in pages:
-        worker._claim_if_we_caused_it(page)
+        worker._claim_page(page)
 
     closed = worker._prune_tabs()
 
@@ -81,9 +105,9 @@ def test_a_tab_the_person_opened_is_left_alone(tmp_path: Path) -> None:
     worker._page = mine[-1]
     worker._action_depth = 1
     for page in mine:
-        worker._claim_if_we_caused_it(page)
+        worker._claim_page(page)
 
-    worker._prune_tabs()
+    assert worker._prune_tabs() == 3
 
     assert not theirs.closed
     assert theirs in worker._context.pages
@@ -96,18 +120,14 @@ def test_the_cap_of_zero_turns_tidying_off(tmp_path: Path) -> None:
     worker._page = pages[0]
     worker._action_depth = 1
     for page in pages:
-        worker._claim_if_we_caused_it(page)
+        worker._claim_page(page)
 
     assert worker._prune_tabs() == 0
     assert len(worker._context.pages) == 9
 
 
 def test_an_unclaimed_tab_is_immune_in_attached_mode(tmp_path: Path) -> None:
-    """★ 이것이 고장의 모양이었다 — 목록에 없는 탭은 상한이 몇이든 안 닫혔다.
-
-    **우리가 띄운 크롬에서는 이제 사실이 아니다**(아래 시험이 그것을 잡는다). 사람의 크롬에
-    붙어 쓸 때만 남는 규칙이고, 거기서는 그것이 맞다 — 남의 창을 세어서 닫을 수는 없다.
-    """
+    """출처 불명인 탭은 수가 많아도 그대로 남는다."""
     worker = _worker(tmp_path, browser_max_tabs=1)
     worker._connect_mode = "attached"
     pages = [_FakePage(f"https://example.com/{index}") for index in range(12)]
@@ -121,43 +141,35 @@ def test_an_unclaimed_tab_is_immune_in_attached_mode(tmp_path: Path) -> None:
 
 
 def test_tabs_that_appeared_during_the_action_are_pruned(tmp_path: Path) -> None:
-    """★ 실측이 고른 규칙 — `context.on("page")` 는 늦게 펌프돼 24장 중 2장만 잡았다.
-
-    그래서 이벤트가 아니라 **동작 시작 때 찍은 목록**과의 차이로 가른다.
-    """
+    """명시적인 광고여도 작업 탭의 자식만 닫는다."""
     worker = _worker(tmp_path, browser_max_tabs=6)
-    worker._connect_mode = "spawned"
-    start = [_FakePage("https://saramin.co.kr/list")]
-    worker._context = _FakeContext(start)  # type: ignore[assignment]
-    worker._pages_before_action = worker._page_ids()
-    # 사이트가 상세 팝업을 아홉 장 띄웠다 — 아무도 `_claim_page` 를 안 불렀다.
-    popups = [_FakePage(f"https://saramin.co.kr/detail/{index}") for index in range(9)]
-    worker._context._pages.extend(popups)  # type: ignore[attr-defined]
-    worker._page = popups[-1]
-
-    closed = worker._prune_tabs()
-
-    assert closed == 4
-    assert len(worker._context.pages) == 6
-    assert not popups[-1].closed
+    root, child, stranger = [_FakePage(f"https://local.test/{i}") for i in range(3)]
+    child.parent = root
+    child.heading = stranger.heading = "광고"
+    worker._context = _FakeContext([root])
+    worker._step_origin = worker._page = root
+    before = worker._page_ids()
+    worker._context._pages.extend([stranger, child])
+    assert worker._prune_tabs(step_start=before) == 1
+    assert worker._context.pages == [root, stranger]
 
 
 def test_the_pile_does_not_grow_across_steps(tmp_path: Path) -> None:
-    """걸음마다 한 장씩만 닫히던 것 — 앞 걸음이 띄운 탭을 다음 걸음에 다시 남의 것으로 읽었다."""
+    """콜백이 늦어도 목록 차이와 opener로 그 걸음의 광고만 찾는다."""
     worker = _worker(tmp_path, browser_max_tabs=6)
-    worker._connect_mode = "spawned"
-    pages = [_FakePage("https://saramin.co.kr/list")]
-    worker._context = _FakeContext(pages)  # type: ignore[assignment]
-    worker._page = pages[0]
-
-    for step in range(10):  # 열 걸음, 걸음마다 탭 두 장을 띄운다
-        worker._pages_before_action = worker._page_ids()
-        fresh = [_FakePage(f"https://saramin.co.kr/{step}-{n}") for n in range(2)]
-        worker._context._pages.extend(fresh)  # type: ignore[attr-defined]
-        worker._page = fresh[-1]
-        worker._prune_tabs()
-
-    assert len(worker._context.pages) <= 6, "쌓이면 안 된다"
+    root = _FakePage("https://local.test/root")
+    old = _FakePage("https://local.test/previous")
+    old.parent, old.heading = root, "광고"
+    worker._step_origin = worker._page = root
+    worker._context = _FakeContext([root, old])
+    for n in range(3):
+        before = worker._page_ids()
+        child = _FakePage(f"https://local.test/fresh{n}")
+        child.parent, child.heading = root, "광고"
+        worker._context._pages.append(child)
+        assert worker._prune_tabs(step_start=before) == 1
+        worker._claim_if_we_caused_it(old)  # 늦게 온 이전 탭의 이벤트
+        assert worker._context.pages == [root, old]
 
 
 def test_attached_chrome_is_not_widened(tmp_path: Path) -> None:
@@ -173,46 +185,32 @@ def test_attached_chrome_is_not_widened(tmp_path: Path) -> None:
     assert len(worker._context.pages) == 8
 
 
-def test_leftovers_from_the_last_run_are_ours(tmp_path: Path) -> None:
-    """★ 26장이 한 장도 안 닫힌 진짜 이유 — 세션 복원으로 되살아난 탭은 아무도 안 적었다.
-
-    우리가 띄운 크롬이 방금 떴다면 그 안의 탭은 우리 지난 판의 것이다. 적어야 닫힌다.
-    """
+def test_late_restoration_kept_while_confirmed_new_ad_is_closed(tmp_path: Path) -> None:
     worker = _worker(tmp_path, browser_max_tabs=6)
     worker._connect_mode = "spawned"
-    restored = [_FakePage(f"https://saramin.co.kr/old/{index}") for index in range(26)]
-    worker._context = _FakeContext(restored)  # type: ignore[assignment]
-    # 기동 때 하는 일: 있는 탭을 전부 우리 것으로 적는다
+    root = _FakePage("https://local.test/root")
+    worker._step_origin = worker._page = root
+    worker._context = _FakeContext([root])
+    before = worker._page_ids()
+    restored = [_FakePage(f"https://local.test/old/{i}") for i in range(25)]
+    worker._context._pages.extend(restored)
     for page in restored:
-        worker._claim_page(page)
-    worker._page = restored[-1]
-    worker._pages_before_action = worker._page_ids()
-
-    closed = worker._prune_tabs()
-
-    assert closed == 20
-    assert len(worker._context.pages) == 6
+        worker._claim_if_we_caused_it(page)
+    child = _FakePage("https://local.test/ad")
+    child.parent, child.heading = root, "광고"
+    worker._context._pages.append(child)
+    assert worker._prune_tabs(step_start=before) == 1
+    assert worker._context.pages == [root, *restored]
 
 
-def test_in_our_own_chrome_every_tab_is_prunable(tmp_path: Path) -> None:
-    """★ 실측이 고른 규칙 — 우리가 띄운 크롬의 탭은 아무도 안 적었어도 우리 것이다.
-
-    세 번 틀린 끝에 남은 규칙이다(만진 것만 / 동작 중 이벤트 / 기동 때 목록 — 전부 구멍).
-    적어 두는 것으로 가르려는 시도 자체가 틀렸다: 그 창은 우리가 띄웠고 우리 프로필이다.
-    """
+def test_unclaimed_restored_pages_remain_in_dedicated_chrome(tmp_path: Path) -> None:
     worker = _worker(tmp_path, browser_max_tabs=6)
     worker._connect_mode = "spawned"
-    restored = [_FakePage(f"https://saramin.co.kr/old/{index}") for index in range(26)]
-    worker._context = _FakeContext(restored)  # type: ignore[assignment]
+    restored = [_FakePage(f"https://local.test/old/{i}") for i in range(26)]
+    worker._context = _FakeContext(restored)
     worker._page = restored[-1]
-    assert worker._our_pages == [], "아무것도 적지 않는다 — 세션 복원으로 되살아난 무더기다"
-
-    closed = worker._prune_tabs()
-
-    assert closed == 20
-    assert len(worker._context.pages) == 6
-    assert not restored[-1].closed, "지금 보는 탭은 남긴다"
-    assert restored[0].closed and restored[19].closed, "오래된 것부터 닫는다"
+    assert worker._prune_tabs() == 0
+    assert worker._context.pages == restored
 
 
 def test_the_gauge_tells_the_truth_about_what_it_could_not_close(tmp_path: Path) -> None:
@@ -227,6 +225,8 @@ def test_the_gauge_tells_the_truth_about_what_it_could_not_close(tmp_path: Path)
     pages = [_Stubborn(f"https://example.com/{index}") for index in range(6)]
     worker._context = _FakeContext(pages)  # type: ignore[assignment]
     worker._page = pages[-1]
+    for page in pages:
+        worker._claim_page(page)
 
     assert worker._prune_tabs() == 0
     assert worker._tab_census["wanted_to_close"] == 4
@@ -251,5 +251,5 @@ def test_a_chrome_we_attached_to_on_our_own_profile_is_ours(tmp_path: Path) -> N
 
     worker._attached_is_ours = True  # 우리 프로필로 떠 있던 우리 크롬
     assert worker._browser_is_ours() is True
-    assert worker._prune_tabs() == 14
-    assert len(worker._context.pages) == 6
+    assert worker._prune_tabs() == 0
+    assert worker._context.pages == pages

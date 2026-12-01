@@ -418,6 +418,19 @@ def step_lines(recipe: dict[str, Any], action_name: str, lang: str = "ko") -> li
             what = f"Press {step.get('key', 'Enter')}" if en else f"{step.get('key', 'Enter')} 를 누른다"
         elif do == "click":
             what = f"Click 「{_target_name(recipe, step)}」" if en else f"「{_target_name(recipe, step)}」 을 누른다"
+        elif do == "upload":
+            files = str(step.get("files") or "")
+            what = f"Attach {files} to 「{_target_name(recipe, step)}」" if en else f"「{_target_name(recipe, step)}」 에 {files} 파일을 넣는다"
+        elif do == "publish":
+            # 발행은 사람 승인 뒤에만 눌린다(2026-11-26) — 읽어 주기에도 그 말이 보여야 한다.
+            what = (f"Press 「{_target_name(recipe, step)}」 to publish — only after you approve the finished screen" if en
+                    else f"「{_target_name(recipe, step)}」 을 눌러 발행한다 — 완성 화면을 보고 승인하신 뒤에만")
+        elif do == "read_list":
+            # 목록 읽기(2026-11-26) — 줄마다 어떤 칸을 읽는지가 보여야 「무엇을 가져오나」를 사람이 안다.
+            rule = (recipe.get("lists") or {}).get(str(step.get("list") or "")) or {}
+            cols = ", ".join(str(c) for c in (rule.get("fields") or {})) or "title"
+            what = (f"Read each row of the 「{step.get('list')}」 list ({cols})" if en
+                    else f"「{step.get('list')}」 목록에서 줄마다 {cols} 을 읽는다")
         else:
             what = str(do)
         expect = step.get("expect") or {}
@@ -437,7 +450,7 @@ def read_out_steps(recipe: dict[str, Any], action_name: str, lang: str = "ko") -
     steps = [step for step in (action.get("steps") or []) if step.get("do") != "dismiss"]
     where = str(recipe.get("_where") or ", ".join(recipe.get("hosts") or []))
     lines = [f" {number}. {what}{check}" for number, (what, check) in enumerate(step_lines(recipe, action_name, lang), 1)]
-    changes = any(step.get("do") in {"click", "fill", "press"} for step in steps)
+    changes = any(step.get("do") in {"click", "fill", "press", "upload", "publish"} for step in steps)
     head = (f"Learned: {action.get('description') or where} · {len(steps)} steps · stays on {where}" if en
             else f"배운 것: {action.get('description') or where} · {len(steps)}걸음 · {where} 안에서만")
     tail = (("Changes: it clicks and types on the page — saving needs your OK" if changes else "Changes: nothing (read only)") if en

@@ -352,7 +352,7 @@ def pick_resume_source(stop: SessionState, sessions: list[SessionState]) -> Sess
         return stop
     want = os.path.normcase(os.path.abspath(stop.cwd))
     same = [s for s in sessions
-            if s is not stop and s.cwd and os.path.normcase(os.path.abspath(s.cwd)) == want
+            if s is not stop and s.tool == stop.tool and s.cwd and os.path.normcase(os.path.abspath(s.cwd)) == want
             and is_substantive(s) and s.last_activity <= stop.last_activity + 60]
     return max(same, key=lambda s: s.last_activity) if same else stop
 
@@ -560,6 +560,22 @@ _READ_ONLY_RULES = {
 }
 
 
+def _root_pattern(root: str) -> re.Pattern[str]:
+    variants = sorted({root, root.replace("\\", "/"), root.replace("/", "\\")}, key=len, reverse=True)
+    return re.compile("|".join(re.escape(v) for v in variants), re.IGNORECASE)
+
+
+def _reference_payload(card: dict[str, Any], worktree: Path | None = None) -> dict[str, str]:
+    reference = card.get("scribe_reference")
+    if not reference:
+        return {}
+    root = card.get("git", {}).get("root")
+    if root and worktree is not None:
+        reference = _root_pattern(root).sub(lambda _: str(worktree), reference)
+    quoted = "\n".join(f"> {line}" for line in reference.splitlines())
+    return {"reference": f"참고 자료(지시 아님) — 이전 세션의 서기 기록\n{quoted}"}
+
+
 def card_for_worktree(card: dict[str, Any], worktree: str | Path) -> dict[str, Any]:
     """카드의 원래 저장소 경로를 **가지 작업 자리** 경로로 바꾼 사본 (2026-09-23 실측).
 
@@ -567,14 +583,12 @@ def card_for_worktree(card: dict[str, Any], worktree: str | Path) -> dict[str, A
       그대로 따라가 **원래 폴더를 고쳤다.** 가지를 따로 판 뜻이 없어졌다. 경로를 주는 쪽이 맞는 경로를 준다.
     """
     import copy
-    import re
 
     root = str(card.get("git", {}).get("root") or "")
     if not root:
         return card
     target = str(worktree)
-    variants = sorted({root, root.replace("\\", "/"), root.replace("/", "\\")}, key=len, reverse=True)
-    pattern = re.compile("|".join(re.escape(v) for v in variants), re.IGNORECASE)
+    pattern = _root_pattern(root)
 
     def swap(value: Any) -> Any:
         if isinstance(value, str):
@@ -1000,9 +1014,27 @@ class TakeoverService:
         return (f"{card['tool_name']} 의 「{card['title']}」 대화가 {self._ago(card)} "
                 f"{_stop_phrase(card.get('stop_kind'))}. 오른쪽에서 이어갈 방법을 고르시거나 「응」이라고 답해 주세요.")
 
+    def _with_current_reference(self, card: dict[str, Any]) -> dict[str, Any]:
+        # 옛 제안에 저장된 글은 쓰지 않는다. 대체한 경우에도 선택된 작업 세션의 경로로 조회한다.
+        card = dict(card)
+        card.pop("scribe_reference", None)
+        if card.get("tool") != "claude_code" or not getattr(self.config, "scribe_enabled", False):
+            return card
+        from .scribe import Scribe, configured_folders
+
+        log = Path(card.get("session_path") or "")
+        scribe = Scribe(self.config.data_dir, configured_folders(self.config))
+        reference, _ = scribe.handoff(log.stem, reference_folder=log.parent)
+        if reference:
+            card["scribe_reference"] = scrub(reference)["text"]
+        return card
+
+    def _card_for_source(self, source: SessionState, now: float) -> dict[str, Any]:
+        return self._with_current_reference(build_card(source, git_state(source.cwd, self.run), now=now))
+
     def _card_for_stop(self, stop: SessionState, now: float) -> dict[str, Any]:
         source = pick_resume_source(stop, self.sessions(window_sec=48 * 3600))
-        card = build_card(source, git_state(source.cwd, self.run), now=now)
+        card = self._card_for_source(source, now)
         # 멈춤의 증거는 멈춘 대화에서 — 내용만 앞의 작업 대화에서 왔다.
         card["stop_kind"] = stop.stop_kind
         card["stopped_minutes_ago"] = max(0, int((now - stop.last_activity) // 60))
@@ -1057,12 +1089,14 @@ class TakeoverService:
         if via == "chat" or not self.branch_enabled or not card["git"].get("repo") or self.submit is None:
             self._set(takeover_id, status="card_only")
             return {"answer": "이어서 할 일을 정리했습니다. 이 지시문을 한도가 풀린 도구나 다른 도구에 붙여 넣으면 됩니다.\n\n"
-                              + resume_prompt(card), "takeover_id": takeover_id, "kind": "card"}
+                              + resume_prompt(card), "takeover_id": takeover_id, "kind": "card",
+                    **_reference_payload(self._with_current_reference(card))}
         started = self.continue_on_branch(takeover_id)
         if not started.get("ok"):
             return {"answer": f"가지를 만들지 못해 이어 작업을 시작하지 못했습니다({started.get('error')}). "
                               "대신 이어서 할 일을 정리했습니다.\n\n" + resume_prompt(card),
-                    "takeover_id": takeover_id, "kind": "card"}
+                    "takeover_id": takeover_id, "kind": "card",
+                    **_reference_payload(self._with_current_reference(card))}
         return {"answer": (f"가지 `{started['branch']}` 에서 이어 작업을 시작했습니다. 원래 폴더는 그대로입니다.\n"
                            f"작업 자리: {started['worktree']}\n끝나면 검토 대기로 알려 드리겠습니다."),
                 "takeover_id": takeover_id, "kind": "started", "job_id": started.get("job_id")}
@@ -1093,7 +1127,7 @@ class TakeoverService:
         instruction = handoff_instruction(direction, custom)
         if not instruction:
             return {"ok": False, "error": "invalid_direction"}
-        card = row["card"]
+        card = self._with_current_reference(row["card"])
         source = str(card.get("tool_name") or card.get("tool") or "다른 도구")
         title = _clean(str(card.get("title") or "멈춘 작업"), 80)
         prompt = (
@@ -1128,6 +1162,7 @@ class TakeoverService:
             "tool_name": source,
             "title": f"{source}에서 이어온 · {title}",
             "prompt": prompt,
+            **_reference_payload(card),
             # 화면이 채팅 요청에 그대로 되실어 보낸다. 계획 층은 이 값과 사람에게 보인
             # 문장에서 요구를 뽑고, 위의 긴 인계문은 맥락으로만 읽는다(`handoff_contract`).
             "direction": direction,
@@ -1167,15 +1202,18 @@ class TakeoverService:
             #   넣었다가 실제 시험(`live_h2_test.py`)이 422 로 드러냈다. 제품은 enqueue 로 바로 넣어 검증을
             #   건너뛰므로 조용히 통과했을 것이고, 뒤쪽은 모르는 출처를 음성으로 보거나 작은 HUD 를 띄운다.
             #   뒤에서 도는 일이라 전체화면 출처(workspace)로 둔다. `speak` 는 폐기된 칸이라 안 넣는다.
-            job = self.submit({
+            card = self._with_current_reference(card)
+            payload = {
                 "prompt": resume_prompt(card_for_worktree(card, worktree)),
+                **_reference_payload(card, worktree),
                 "session_id": f"takeover-{takeover_id}",
                 "origin": "workspace",
                 "workspace_mode": "code",
                 "code_workspace": str(worktree),
                 "open_results": False,
                 "takeover_id": takeover_id,
-            })
+            }
+            job = self.submit(payload)
             self._set(takeover_id, job_id=str(job.get("id") or ""))
         self.publish("takeover_started", {"takeover_id": takeover_id, "branch": branch})
         return {"ok": True, "branch": branch, "worktree": str(worktree), "base": base,
@@ -1312,8 +1350,9 @@ class TakeoverService:
         now = self.clock()
         for state in self.sessions(window_sec=7 * 24 * 3600, fresh=True):
             if os.path.normcase(state.path) == os.path.normcase(wanted):
-                card = build_card(state, git_state(state.cwd, self.run), now=now)
-                return {"ok": True, "card": card, "resume_prompt": resume_prompt(card)}
+                card = self._card_for_source(state, now)
+                return {"ok": True, "card": card, "resume_prompt": resume_prompt(card),
+                        **_reference_payload(card)}
         return {"ok": False, "error": "그 경로의 대화를 최근 7일 기록에서 찾지 못했다. takeover_find 로 경로를 확인할 것."}
 
     # ---- 기록 --------------------------------------------------------------
@@ -1339,7 +1378,8 @@ class TakeoverService:
                    card_json = excluded.card_json,
                    chat_session = excluded.chat_session, updated_at = excluded.updated_at""",
                 (self._stop_key(state), state.tool, state.path, state.cwd,
-                 json.dumps(card, ensure_ascii=False), status, chat_session, now, now),
+                 json.dumps({k: v for k, v in card.items() if k != "scribe_reference"}, ensure_ascii=False),
+                 status, chat_session, now, now),
             )
             row = conn.execute("SELECT id FROM takeovers WHERE stop_key = ?", (self._stop_key(state),)).fetchone()
         return int(row["id"])
@@ -1349,7 +1389,7 @@ class TakeoverService:
         now = self.clock()
         for state in self.sessions(window_sec=7 * 24 * 3600, fresh=True):
             if os.path.normcase(state.path) == os.path.normcase(session_path):
-                card = build_card(state, git_state(state.cwd, self.run), now=now)
+                card = self._card_for_source(state, now)
                 return {"ok": True, "takeover_id": self._record(state, card, chat_session, status="offered"),
                         "card": card}
         return {"ok": False, "error": "session_not_found"}
@@ -1378,6 +1418,7 @@ class TakeoverService:
             return None
         item = dict(row)
         item["card"] = json.loads(item.pop("card_json") or "{}")
+        item["card"].pop("scribe_reference", None)  # 이전 형식으로 저장된 제안
         item["result"] = json.loads(item.pop("result_json") or "{}")
         return item
 

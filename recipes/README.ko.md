@@ -45,6 +45,27 @@
 | `dismiss` | 가로막는 창 정리. **부정 버튼만** 눌린다 |
 | `verify` | 지금 화면에 문구·요소가 있는지 확인 |
 | `wait` | `ms`만큼 기다림 |
+| `read_list` | `lists.<list>` 규칙으로 지금 화면의 목록을 줄마다 읽어 `rows` 로 돌려준다(읽기 전용 · 2026-11-26) |
+
+### lists (목록 읽기 규칙)
+
+```jsonc
+"lists": {
+  "items": {
+    "item": "a[href^=\"/products/\"]",                       // 줄 하나 — 페이지 안 querySelectorAll 로 돈다
+    "fields": {
+      "title": ["h3"],                                          // title 은 꼭 있어야 한다
+      "price": {"selectors": [":self"], "pattern": "([\\d,]+)\\s*원"}  // pattern 이 있으면 그 묶음만, 안 맞으면 빈칸
+    },
+    "link": [],             // 비우면 줄이 <a> 면 그 주소, 아니면 줄 안 첫 a[href]
+    "min_rows": 10, "limit": 30, "needs_login": false
+  }
+}
+```
+
+- 셀렉터는 Playwright 가 아니라 **브라우저 querySelector** 로 돈다 — `:has-text(` · `text=` · `role=` · `>>` · **`:has()` 안의 `:has()`** 는 load 때 거절한다.
+- 0줄 · 제목 빈칸이 절반 넘음 · 제목 == 가격이 절반 넘음 → `status: drift`(읽은 줄은 같이 준다). 절차 이름에 search · 검색 · 찾기를 쓰지 않는다(범용 검색이 이 레시피로 우회된다).
+- 설계: `docs/설계_레시피_목록읽기_2026-11-26.ko.md`
 
 ### expect (증거)
 

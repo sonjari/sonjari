@@ -61,7 +61,7 @@ it('연결 화면의 이음 카드 뒤에 기본 꺼짐 스위치와 한 줄 설
   expect(text).toContain('막히면 내 클로드에게 넘기기');
   expect(text).toContain('구독의 사용 한도');
   // 이음 카드(클로드 → 손자리) 다음이 반대 방향(손자리 → 클로드)이다.
-  expect(text.indexOf('클로드·코덱스·커서에서 Sonjari 쓰기')).toBeLessThan(text.indexOf('막히면 내 클로드에게 넘기기'));
+  expect(text.indexOf('내 AI에서 Sonjari 쓰기')).toBeLessThan(text.indexOf('막히면 내 클로드에게 넘기기'));
   // 다른 화면(일반)에는 이 칸이 없다.
   await act(async () => [...container.querySelectorAll('button')].find((b) => b.textContent === '일반')!.click());
   expect(container.querySelector('#setting-claude_code_enabled')).toBeNull();

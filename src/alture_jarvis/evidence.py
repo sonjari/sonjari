@@ -38,6 +38,8 @@ from decimal import Decimal
 from typing import Any, Callable, Iterable
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
+from .unicode_text import scalar_text
+
 #: 증거의 종류. `page_open` 과 `body_read` 를 가르는 것이 이 원장의 존재 이유다.
 TYPE_BODY_READ = "body_read"
 TYPE_PAGE_OPEN = "page_open"
@@ -392,7 +394,13 @@ def numbers_in(evidence: dict[str, Any]) -> set[str]:
             if key.lower() in _NOT_A_CLAIM:
                 return
             # 정수는 정수로, 소수는 소수로. `1.0` 과 `1` 을 갈라 두면 대조가 샌다.
-            found.add(str(int(node)) if float(node).is_integer() else repr(float(node)))
+            if isinstance(node, int):
+                try:
+                    found.add(str(node))
+                except ValueError:
+                    pass  # 실행기의 문자열 변환 한도를 넘긴 필드는 근거로 쓰지 않는다.
+            else:
+                found.add(str(int(node)) if node.is_integer() else repr(node))
             return
         if isinstance(node, dict):
             for name, value in node.items():
@@ -451,6 +459,36 @@ _TRIVIAL_NUMBERS = frozenset(
 _BODY_NUMBERS_MAX = 600
 #: 한 문자열에서 볼 글자 수. `browser_extract` 본문은 3만 자까지 온다.
 _BODY_TEXT_MAX = 40_000
+
+
+def numeric_join(left: str, right: str) -> bool:
+    return bool(left and right and (left.isdecimal() or left in ".,") and (right.isdecimal() or right in ".,"))
+
+
+def complete_number_span(text, *, start=False, end=False):
+    """잘린 쪽 끝에서만 걸어간다. 긴 숫자 본문을 매 글자마다 다시 훑지 않는다."""
+    lo, hi = 0, len(text)
+    while start and lo < hi and (text[lo].isdecimal() or text[lo] in ".,"):
+        lo += 1
+    while end and lo < hi and (text[hi - 1].isdecimal() or text[hi - 1] in ".,"):
+        hi -= 1
+    return text[lo:hi]
+
+
+def _literal_number(digits: str, frac: str) -> str:
+    # 긴 식별 번호도 정확히 대조한다. 정수·실수 변환 한도에 맡기지 않는다.
+    if not digits.isascii():
+        digits = "".join(str(int(ch)) for ch in digits)
+    integer = digits.lstrip("0") or "0"
+    if not frac:
+        return integer
+    if not frac.isascii():
+        frac = "".join(str(int(ch)) for ch in frac)
+    fraction = frac.rstrip("0")
+    if not fraction:
+        return integer
+    literal = integer + "." + fraction
+    return repr(float(literal)) if len(literal) <= 17 else literal
 
 
 #: 원 금액 뒤·앞 표지와 만·억 단위. 「만큼」은 단위가 아니다.
@@ -561,27 +599,27 @@ def numbers_in_body(evidence: dict[str, Any]) -> set[str]:
 
     def take(text: str) -> None:
         # 날짜는 양쪽에서 같은 방식으로 지운다. 한쪽만 지우면 거짓 고발이 된다.
-        clean = _DATE_SHAPES.sub(" ", text[:_BODY_TEXT_MAX])
+        body = text[:_BODY_TEXT_MAX]
+        if len(text) > len(body) and numeric_join(body[-1:], text[len(body):len(body) + 1]):
+            body = complete_number_span(body, end=True)
+        clean = _DATE_SHAPES.sub(" ", body)
         for match in _NUMBER_IN_TEXT.finditer(clean):
             if len(found) >= _BODY_NUMBERS_MAX:
                 return
             whole, frac = match.group(1), match.group(2)
             digits = whole.replace(",", "")
+            if len(digits) + len(frac or "") > 100:
+                found.add(_literal_number(digits, frac or ""))
+                continue  # 단위 환산은 실수 범위 안의 통상적인 금액에만 쓴다.
             for scaled in _korean_unit_readings(digits, frac, clean, match.start(), match.end()):
                 if scaled not in _TRIVIAL_NUMBERS:
                     found.add(scaled)
             for scaled in _scaled_unit_readings(digits, frac, clean, match.end()):
                 if scaled not in _TRIVIAL_NUMBERS:
                     found.add(scaled)
-            if frac:
-                value = f"{digits}.{frac}".rstrip("0").rstrip(".")
-                if "." in value:
-                    found.add(repr(float(value)))
-                    continue
-                # `3.0` 은 `3` 이라는 주장이다. 적은 방법에 따라 갈리면 안 된다.
-                digits = value
-            if digits not in _TRIVIAL_NUMBERS:
-                found.add(str(int(digits)))
+            value = _literal_number(digits, frac or "")
+            if value not in _TRIVIAL_NUMBERS:
+                found.add(value)
 
     def walk(node: Any, depth: int) -> None:
         if len(found) >= _BODY_NUMBERS_MAX or depth > _NUMBERS_DEPTH:
@@ -624,10 +662,10 @@ def unsupported_numbers(claimed: set[str], seen: set[str]) -> set[str]:
     left = set(claimed) - set(seen)
     if not left:
         return left
-    decimals = [value for value in seen if "." in value]
+    decimals = [value for value in seen if "." in value and len(value) <= 100]
     kept: set[str] = set()
     for value in left:
-        if "." not in value:
+        if "." not in value or len(value) > 100:
             kept.add(value)
             continue
         places = len(value.split(".", 1)[1])
@@ -660,14 +698,9 @@ def numbers_claimed_in(answer: str) -> set[str]:
     text = _SECTION_NUMBER.sub(r"\1", answer or "")
     for whole, frac in _NUMBER_IN_TEXT.findall(_DATE_SHAPES.sub(" ", text)):
         digits = whole.replace(",", "")
-        if frac:
-            value = f"{digits}.{frac}".rstrip("0").rstrip(".")
-            if "." in value:
-                found.add(repr(float(value)))
-                continue
-            digits = value
-        if digits not in _TRIVIAL_NUMBERS:
-            found.add(str(int(digits)))
+        value = _literal_number(digits, frac)
+        if value not in _TRIVIAL_NUMBERS:
+            found.add(value)
     return found
 
 
@@ -706,7 +739,7 @@ def _body_hash(evidence: dict[str, Any], keys: Iterable[str]) -> str:
     for key in keys:
         body = evidence.get(key)
         if isinstance(body, str) and body.strip():
-            return hashlib.sha256(body.encode("utf-8", "replace")).hexdigest()[:16]
+            return hashlib.sha256(scalar_text(body).encode("utf-8")).hexdigest()[:16]
     # 본문을 안 실어 보내는 도구도 해시는 낼 수 있다. 있는 것을 안 쓰면 구멍이다.
     for key in _HASH_KEYS:
         digest = evidence.get(key)
@@ -779,10 +812,13 @@ def record_for(
                 break
         if raw:
             break
-    source_id = canonical_source(raw, kind=spec.source_kind)
+    source_id = canonical_source(scalar_text(raw), kind=spec.source_kind)
     if not source_id:
         return None
     digest = _body_hash(evidence or {}, spec.body_keys)
+    if tool == "browser_extract" and (evidence or {}).get("action") == "table_read":
+        table = evidence.get("source_table") or {}
+        digest = str(table.get("version") or digest)
     return EvidenceRecord(
         evidence_id=f"e{step}-{hashlib.sha256(f'{tool}|{source_id}|{step}'.encode()).hexdigest()[:8]}",
         type=spec.type,

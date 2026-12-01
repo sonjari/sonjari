@@ -144,5 +144,5 @@ def test_an_engine_that_works_loses_its_mark(tmp_path: Path) -> None:
 
 def test_routing_preference_is_untouched_by_the_cooldown_layer() -> None:
     """라우팅은 순수하게 남는다 — 쿨다운은 그 위에 얹은 별개 층이다."""
-    assert BrowserWorker._search_engines("여수 지역 AI 지원사업", "auto") == ["naver", "google"]
+    assert BrowserWorker._search_engines("여수 지역 AI 지원사업", "auto") == ["google", "naver"]
     assert BrowserWorker._search_engines("Playwright 공식 문서", "auto") == ["google", "naver"]

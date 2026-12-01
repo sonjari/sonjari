@@ -265,10 +265,34 @@ def _is_a_list_of_facts(name: str) -> bool:
     return len(re.findall(r"\s/\s", str(name or ""))) >= 2
 
 
+def _did_no_work_and_only_promised(steps: list[dict[str, Any]] | None, answer: str, prompt: str) -> bool:
+    """일을 시켰는데 **성공한 도구 걸음이 하나도 없고**, 답이 「~확인한다」 같은 예고 한 줄뿐인가.
+
+    ★ 2026-11-28 팀 노트북 판 da88f3e1(281초): 게시글 데이터를 읽어 정리하는 일이었는데 도구를 한 번도 못 쓰고 답이 「posts 데이터가
+      있는지 확인한다」 한 줄 — 그런데 complete. 예고가 답이 아니라는 검사(`agent` 의 `ended_on_promise`)는 `steps` 가 있을 때만 돌아
+      걸음이 0인 판은 그물을 빠져나갔다. 완료를 세는 이 자리에서 막는다. 헛걸림을 막으려고 셋을 다 본다: 일을 시킨 말이고(`asked_for_work` —
+      잡담은 안 건다) · 성공한 걸음이 0이고 · 답 **전체가** 예고(`_only_a_promise` — 사실이 한 줄이라도 있으면 거짓).
+    """
+    if steps is None or any(step.get("ok") for step in steps):
+        return False
+    if not str(answer or "").strip() or not plan_asked_for_work(prompt):
+        return False
+    from .promise_gate import _only_a_promise
+
+    return _only_a_promise(answer)
+
+
 def _completion_state(
-    stop_reason: str, plan_results: list[tuple[Any, bool, str]], prompt: str = ""
+    stop_reason: str, plan_results: list[tuple[Any, bool, str]], prompt: str = "",
+    *, steps: list[dict[str, Any]] | None = None, answer: str = "",
 ) -> str:
     """작업 상태와 별도로, 답이 어디까지 검증됐는지 사람이 읽을 이름으로 남긴다."""
+    if stop_reason == "wrapped_up:pack_handed_off":
+        # 뒤에서 도는 팩 일(3D)을 맡기고 접은 판(11-26 · agent `_pack_handoff`) — 덜 한 판(partial)도 다 한 판(complete)도 아니다.
+        # 결과는 끝나면 그 대화에 따로 붙는다. 이 턴에서는 잰 것이 없으니 「모름」.
+        return "unmeasured"
+    if _did_no_work_and_only_promised(steps, answer, prompt):
+        return "partial"
     if plan_results:
         return "complete" if plan_all_met(plan_results) else "partial"
     if stop_reason in {"wrapped_up:goal_met", "claude_code_completed"}:

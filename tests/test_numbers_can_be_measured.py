@@ -139,4 +139,5 @@ def test_걷는_자리가_잘리기_전이다():
         Path(__file__).resolve().parents[1] / "src" / "alture_jarvis" / "agent.py"
     ).read_text(encoding="utf-8")
     body = agent.split("def _record_observation(")[1].split("\n    def ")[0]
-    assert body.index("tool_numbers.update(") < body.index("_step_evidence(evidence)")
+    # 11-27: 장부에 도구 이름도 넘긴다(`_step_evidence(evidence, name)` — 팩 산출물) · 순서 대조는 그대로.
+    assert body.index("tool_numbers.update(") < body.index("_step_evidence(evidence")

@@ -1,0 +1,48 @@
+{
+  "id": "gensong",
+  "name": "노래 팩",
+  "version": "0.1.0",
+  "kind": "code",
+  "summary": "클로드가 쓴 가사 · 스타일 글로 이 PC 그래픽카드가 노래 후보를 여러 곡 굽고(ACE-Step 1.5), 곡마다 길이 · 소리 흐름 숫자를 돌려준다. 고른 곡은 구간만 다시 그릴 수 있다. 영상 팩의 뮤비 모드(컷 표 · 장면 그림 · 붙이기)와 같이 쓴다.",
+  "description": "실행기는 acestep.cpp ace-synth(MIT · 윈도우 Vulkan 판 · 커밋 973517b 를 우리가 빌드해 고정). 모델 = ACE-Step 1.5 turbo Q8 · 글 읽기 Qwen3-Embedding 0.6B · VAE(Serveurperso/ACE-Step-1.5-GGUF 커밋 666ac702 · MIT). 가사 모델은 받지 않는다 — 길이를 제멋대로 정해(요청 150초 → 9~170초) 건너뛰고 바로 합성한다(요청 길이 그대로). 실측(11-25 · RTX 3060 12GB · Vulkan): 160초 곡 한 곡 16~20초 · 같은 씨앗 + 설정이면 같은 곡(파일 지문까지). 남의 목소리 복제(음색 참조)는 쓰지 않는다. 가사는 우리가 쓰거나 사용자가 쓴 것만 · 실존 가수 · 밴드 이름은 스타일 글에 넣지 않는다.",
+  "tools": ["gen_song_check", "gen_song_plan", "gen_song_batch", "gen_song_status", "gen_song_repaint"],
+  "guide": "guide/SKILL.md",
+  "skills": [],
+  "domains": ["music"],
+  "next": [{"pack": "genvideo", "when": "고른 노래로 뮤비를 만들려면(mv_cut_plan · mv_cast · mv_frames · mv_assemble)"}],
+  "permissions": {
+    "reads": ["구간을 다시 그릴 때 고른 곡 wav(이 팩이 만든 것)"],
+    "writes": [
+      "{docs}/Sonjari/gensong 아래 판마다 새 폴더(곡 wav · 요청 json · 로그 · 영수증) — 덮어쓰지 않는다",
+      "켤 때 받는 실행기 · 모델: 손자리 자료 폴더의 tools\\gensong · models\\gensong (약 0.01GB + 3.7GB)"
+    ],
+    "runs": [
+      "ace-synth.exe — 곡마다 한 번, 창 없이(한 번에 하나 · 한 곡 15분 넘으면 멈춤) · 영상 · 그림 굽기와 한 줄로 기다린다"
+    ],
+    "network": "만들 때는 쓰지 않는다 — 가사 · 스타일 글 · 노래가 이 PC 밖으로 나가지 않는다. 팩을 켤 때 한 번 실행기(우리 GitHub 릴리스) · 모델(허깅페이스 고정 커밋)을 받는다 — 크기 · 라이선스를 먼저 보이고, 받은 뒤 해시를 확인한다."
+  },
+  "models": [
+    {"id": "acestep-vk-win", "kind": "binary", "platform": "win-x64-vulkan", "dir": "acestep",
+     "source": {"github_release": "sonjari/sonjari", "tag": "acestep-vk-973517b", "asset": "acestep-vk-win-x64.zip"},
+     "sha256": "deb1875d5c88b25c0835e46f97200977a08490a82fe2e9d7499e60f01ef3cec3", "size": 14262681,
+     "license": "MIT(acestep.cpp · ggml) + Microsoft Visual C++ 런타임 재배포 파일", "license_url": "https://github.com/ServeurpersoCom/acestep.cpp/blob/master/LICENSE",
+     "unpack": true, "required": true},
+    {"id": "acestep-turbo-q8", "kind": "weights", "dir": "acestep",
+     "source": {"hf": "Serveurperso/ACE-Step-1.5-GGUF", "include": ["acestep-v15-turbo-Q8_0.gguf"], "revision": "666ac70204440867d8c01ba4b119cc79c95b370a"},
+     "sha256": "288f708a61cfc241013a98a62f98ba331f83fe34d0d3559acdd9b0f6a2f7cd6b", "size": 2549528000,
+     "license": "MIT(ACE-Step 1.5)", "license_url": "https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF", "required": true},
+    {"id": "acestep-text-q8", "kind": "weights", "dir": "acestep-text",
+     "source": {"hf": "Serveurperso/ACE-Step-1.5-GGUF", "include": ["Qwen3-Embedding-0.6B-Q8_0.gguf"], "revision": "666ac70204440867d8c01ba4b119cc79c95b370a"},
+     "sha256": "972f23255e46adfe744a0eb9a0039f3c63988f65753b0968d776e8b27168c321", "size": 784144960,
+     "license": "Apache-2.0(Qwen3-Embedding-0.6B)", "license_url": "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B", "required": true},
+    {"id": "acestep-vae", "kind": "weights", "dir": "acestep-vae",
+     "source": {"hf": "Serveurperso/ACE-Step-1.5-GGUF", "include": ["vae-BF16.gguf"], "revision": "666ac70204440867d8c01ba4b119cc79c95b370a"},
+     "sha256": "0599862ac5d15cd308e1d2e368373aea6c02e25ebd1737ad4a4562a0901b0ef8", "size": 337420928,
+     "license": "MIT(ACE-Step 1.5)", "license_url": "https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF", "required": true}
+  ],
+  "sources": [
+    {"name": "acestep.cpp", "url": "https://github.com/ServeurpersoCom/acestep.cpp", "version": "973517b", "license": "MIT"},
+    {"name": "ACE-Step 1.5 GGUF", "url": "https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF", "version": "666ac702", "license": "MIT"},
+    {"name": "Qwen3-Embedding-0.6B", "url": "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B", "version": "Q8_0", "license": "Apache-2.0"}
+  ]
+}

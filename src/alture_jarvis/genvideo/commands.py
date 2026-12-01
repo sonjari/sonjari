@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -85,8 +86,12 @@ def missing(engine: str, files: dict[str, Path]) -> list[str]:
     return [role for role in NEEDS[engine] if role not in files]
 
 
-def find_exe(bin_dirs: list[Path], name: str = "sd-cli.exe") -> Path | None:
-    """실행기 자리 — 풀어 둔 zip 이 하위 폴더를 하나 더 가질 수 있어 한 칸 아래까지."""
+def find_exe(bin_dirs: list[Path], name: str | None = None) -> Path | None:
+    """실행기 자리 — 풀어 둔 zip 이 하위 폴더를 하나 더 가질 수 있어 한 칸 아래까지.
+
+    이름은 운영체제마다(2026-11-25 맥): 윈도우 `sd-cli.exe` · 맥 메탈 빌드 `sd-cli`(확장자 없음).
+    """
+    name = name or ("sd-cli.exe" if sys.platform.startswith("win") else "sd-cli")
     for bin_dir in bin_dirs:
         if not bin_dir:
             continue

@@ -88,21 +88,21 @@ def test_service_follows_the_language_callback(tmp_path: Path, monkeypatch) -> N
     lang[0] = "ko"
     done = service.refresh_installed(TOOLS)
     assert done.get("claude_code_skill") == str(skill)
-    assert skill.read_text(encoding="utf-8-sig") == render_skill(TOOLS)
-    assert codex.read_text(encoding="utf-8-sig") == render_skill(TOOLS)
+    assert skill.read_text(encoding="utf-8-sig") == render_skill(TOOLS, agent="claude_code")
+    assert codex.read_text(encoding="utf-8-sig") == render_skill(TOOLS, agent="codex")
 
     lang[0] = "en"
     service.refresh_installed(TOOLS)
-    assert skill.read_text(encoding="utf-8-sig") == render_skill(TOOLS, "en")
+    assert skill.read_text(encoding="utf-8-sig") == render_skill(TOOLS, "en", agent="claude_code")
     assert service.refresh_installed(TOOLS).get("claude_code_skill") is None, "같으면 다시 쓰지 않는다"
 
     # 콜백이 없으면 예전처럼 한국어 — 콜백이 터져도 한국어.
     plain = GuideSkillService(home=tmp_path / "b", documents=tmp_path / "b" / "docs")
     plain.install_claude_code(TOOLS)
-    assert plain.claude_code_path().read_text(encoding="utf-8-sig") == render_skill(TOOLS)
+    assert plain.claude_code_path().read_text(encoding="utf-8-sig") == render_skill(TOOLS, agent="claude_code")
     broken = GuideSkillService(home=tmp_path / "c", documents=tmp_path / "c" / "docs", lang=lambda: 1 / 0)
     broken.install_claude_code(TOOLS)
-    assert broken.claude_code_path().read_text(encoding="utf-8-sig") == render_skill(TOOLS)
+    assert broken.claude_code_path().read_text(encoding="utf-8-sig") == render_skill(TOOLS, agent="claude_code")
 
 
 # ── 전역 지침 블록(`render_note`) — 매번 읽히는 파일이라 여기가 한국어면 같은 사고가 난다 ─────────────────────

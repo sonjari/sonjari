@@ -1,5 +1,5 @@
 /* 3D 무대 (2026-11-14) — tokens.css 의 기계 쪽 찬 흑연 · 뜻만 있는 색 · 그림자 깊이. 테두리로 칸을 나누지 않는다. */
-.g3-stage { display: flex; flex-direction: column; gap: 10px; width: 100%; height: 100%; min-height: 360px; }
+.g3-stage { display: flex; flex-direction: column; gap: 10px; width: 100%; height: 100%; min-height: 360px; container-type: inline-size; }
 .g3-wheel { position: relative; flex: 1; min-height: 320px; background: rgb(var(--machine-2)); border-radius: var(--r-3); box-shadow: var(--lift-2); overflow: hidden; }
 .g3-viewer { position: absolute; inset: 0 0 46px 0; width: 100%; height: auto; background: transparent; --poster-color: transparent; }
 .g3-plate { position: absolute; left: 50%; top: 46%; transform: translate(-50%, -50%); max-width: 46%; max-height: 62%; object-fit: contain; border-radius: var(--r-2); }
@@ -30,10 +30,6 @@
   font: var(--fs-1) var(--font-ui); color: rgb(var(--m-text-1)); background: rgb(var(--machine-3)); padding: 4px 8px; border-radius: 6px; box-shadow: var(--lift-2);
 }
 .g3-tools .g3-tb[data-tip]:hover::after, .g3-tools .g3-tb[data-tip]:focus-visible::after { bottom: auto; top: calc(100% + 6px); }
-.g3-facts { position: absolute; left: 16px; bottom: 14px; z-index: 2; display: flex; gap: 14px; font-family: var(--font-mono); font-size: var(--fs-2); color: rgb(var(--m-text-2)); }
-.g3-facts span { display: inline-flex; align-items: center; gap: 5px; }
-.g3-facts .ok { color: rgb(var(--ok-bright, var(--ok))); }
-.g3-acts { position: absolute; right: 12px; bottom: 12px; z-index: 2; display: flex; gap: 6px; }
 .g3-takes { display: flex; gap: 8px; }
 .g3-take { position: relative; width: 52px; height: 52px; padding: 0; border: 0; border-radius: var(--r-1); background: rgb(var(--machine-2)); cursor: pointer; overflow: hidden; }
 .g3-take img { width: 100%; height: 100%; object-fit: contain; }
@@ -60,3 +56,61 @@
 @media (prefers-reduced-motion: reduce) { .g3-chip, .g3-chip-bar i { transition: none; } .g3-chip-bar.is-waiting i { animation: none; } }
 /* 3D 를 굽는 동안 입력창 잠금(11-14 대표 「살짝 흐려지게 · 다른 짓 못하게」) — 글 줄 없이 흐리게만(대표 「살짝 흐려지게」). 까닭은 마우스를 올리면. */
 .gpu-hold .workspace-composer { opacity: .5; filter: saturate(.5); transition: opacity .4s ease, filter .4s ease; pointer-events: none; }
+
+/* 손자리 랩 기록판(11-29 다시 잡음) — 3D 를 가리지 않게 옆에 따로 선 칸. 무대 바닥보다 한 칸 밝은 흑연, 테두리 대신 그림자.
+   좁으면(620px 아래) 아래로 내려간다. 색은 뜻만: 보라 = 지금 · 초록 = 끝 · 빨강 = 실패. */
+.g3-bench { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 248px; gap: 10px; }
+.g3-bench > .g3-wheel { min-height: 320px; }
+.g3-lab { display: flex; flex-direction: column; gap: 14px; min-height: 0; overflow: auto; padding: 14px 14px 12px; background: rgb(var(--machine-2)); border-radius: var(--r-3); box-shadow: var(--lift-2); color: rgb(var(--m-text-2)); font-size: var(--fs-2); }
+.g3-lab-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.g3-lab-head span { font: 600 var(--fs-2) var(--font-ui); color: rgb(var(--m-text-1)); letter-spacing: .01em; }
+.g3-lab-head b { font: 500 var(--fs-1) var(--font-mono); color: rgb(var(--m-text-2)); background: rgb(var(--machine-3)); border-radius: 6px; padding: 2px 7px; }
+
+/* 단계: 실제 순서가 있는 목록 — 점과 선이 한 줄기로 이어진다. */
+.g3-lab-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
+.g3-lab-steps li { position: relative; display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 4px 0; color: rgb(var(--m-text-3)); }
+.g3-lab-steps li i { width: 7px; height: 7px; margin-left: 3px; border-radius: 50%; background: rgb(var(--machine-line-strong)); }
+.g3-lab-steps li:not(:last-child)::after { content: ""; position: absolute; left: 6px; top: calc(50% + 6px); height: calc(100% - 10px); border-left: 1px solid rgb(var(--machine-line-strong)); }
+.g3-lab-steps li em { font: var(--fs-1) var(--font-mono); font-style: normal; color: rgb(var(--m-text-3)); }
+.g3-lab-steps li.done { color: rgb(var(--m-text-2)); }
+.g3-lab-steps li.done i { background: rgb(var(--ok)); }
+.g3-lab-steps li.done:not(:last-child)::after { border-color: rgb(var(--ok) / .45); }
+.g3-lab-steps li.now { color: rgb(var(--m-text-1)); font-weight: var(--fw-mid, 500); }
+.g3-lab-steps li.now i { background: rgb(var(--brand)); box-shadow: 0 0 0 3px rgb(var(--brand) / .25); animation: g3-breathe 2.4s ease infinite; }
+.g3-lab-steps li.now em { color: rgb(var(--brand-bright, var(--brand))); }
+.g3-lab-steps li.fail i { background: rgb(var(--stop)); }
+.g3-lab-steps li.fail { color: rgb(var(--stop)); }
+
+/* 잰 값: 계기판 — 이름은 작게, 숫자는 크게 고정폭. */
+.g3-lab-read { margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; padding-top: 12px; border-top: 1px solid rgb(var(--machine-line-strong) / .7); }
+.g3-lab-read div { min-width: 0; }
+.g3-lab-read dt { font-size: var(--fs-1); color: rgb(var(--m-text-3)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.g3-lab-read dd { margin: 2px 0 0; font: 500 17px/1.15 var(--font-mono); color: rgb(var(--m-text-1)); letter-spacing: -.01em; }
+
+/* 어디에 있나: 이 기록판의 중심 — 이 PC 에 남은 것과 Claude 로 간 것을 두 줄로 나란히. */
+.g3-lab-where { display: grid; gap: 6px; padding-top: 12px; border-top: 1px solid rgb(var(--machine-line-strong) / .7); }
+.g3-lab-where .lane { display: grid; grid-template-columns: 14px auto; align-items: center; column-gap: 6px; padding: 8px 10px; border-radius: var(--r-1); background: rgb(var(--machine-3)); }
+.g3-lab-where .lane span { font-size: var(--fs-1); color: rgb(var(--m-text-3)); }
+.g3-lab-where .lane p { grid-column: 1 / -1; margin: 3px 0 0; font: 500 var(--fs-2) var(--font-mono); color: rgb(var(--m-text-1)); overflow-wrap: anywhere; }
+.g3-lab-where .lane.pc svg { color: rgb(var(--ok)); }
+.g3-lab-where .lane.claude { background: rgb(var(--brand) / .12); }
+.g3-lab-where .lane.claude svg, .g3-lab-where .lane.claude p { color: rgb(var(--brand-bright, var(--brand))); }
+
+/* 다음 행동: 이름이 붙은 단추(아이콘만이던 것) — 출력 가능하면 프린트 파일이 주 단추. */
+.g3-lab-acts { margin-top: auto; display: grid; gap: 6px; padding-top: 12px; border-top: 1px solid rgb(var(--machine-line-strong) / .7); }
+.g3-lab-acts p { margin: 0 0 2px; display: flex; align-items: center; gap: 6px; font-size: var(--fs-1); }
+.g3-lab-acts p.ok { color: rgb(var(--ok-bright, var(--ok))); }
+.g3-lab-acts p.warn { color: rgb(var(--m-text-2)); }
+.g3-act { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border: 0; border-radius: var(--r-1); background: rgb(var(--machine-3)); color: rgb(var(--m-text-1)); font: var(--fs-2) var(--font-ui); text-align: left; cursor: pointer; }
+.g3-act:hover { background: rgb(var(--machine-line-strong)); }
+.g3-act.primary { background: rgb(var(--brand)); color: #fff; }
+.g3-act.primary:hover { filter: brightness(1.08); }
+.g3-act:focus-visible { outline: 2px solid rgb(var(--brand-bright)); outline-offset: 2px; }
+
+@container (max-width: 620px) {
+  .g3-bench { grid-template-columns: minmax(0, 1fr); }
+  .g3-lab { overflow: visible; }
+  .g3-lab-steps { grid-template-columns: 1fr 1fr; column-gap: 12px; }
+  .g3-lab-steps li::after { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .g3-lab-steps li.now i { animation: none; } }

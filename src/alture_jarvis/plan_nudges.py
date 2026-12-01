@@ -5,9 +5,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from heapq import nsmallest
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+from zlib import crc32
 import re
 
 # 시킨 것이 남았는데 모델이 멈췄을 때 되받는 최대 횟수.
@@ -58,6 +60,7 @@ _LIST_IS_THE_ANSWER_HINT = (
 #: 접기 전에 주는 **산출물 차례**의 말. 루프 맨 위 경계와, 한 번에 상한을 넘긴 직후의 경계가 같은 글을 쓴다.
 _DELIVER_TURN_NOTE = (
     "[시스템] 더 찾아도 진전이 없다. 새로 검색·열기를 하지 말고, "
+    "요청한 표의 빈 칸만 browser_find(query=요청의 대상, for_field=열 이름)로 찾아 그 링크나 표를 읽어라(판 전체 세 걸음). "
     "지금까지 실제로 읽은 근거로 시킨 파일을 local_write_document 로(발표 장표는 local_make_slide 로) "
     "지금 만들어라. 못 채운 칸은 비우지 말고 그 행을 빼거나 "
     "문서 끝에 못 찾은 이유를 한 번 적어라."
@@ -652,6 +655,37 @@ def _artifact_requirements_met(plan_results: list[tuple[Any, bool, str]]) -> boo
     return bool(owed) and all(owed)
 
 
+#: 자기가 만든 것을 **읽기만** 하는 확인 손 — 「파일 만들 차례」에도 받는다(`_views_own_made_file`).
+_OWN_MADE_VIEWERS = frozenset({"local_view_image"})
+
+
+def _views_own_made_file(name: str, arguments: Any, steps: list[dict[str, Any]]) -> bool:
+    """이 판이 **만든 그림**만 보는 걸음인가 — 차례 규칙(`not_this_stage`)에 걸려도 받는다 (2026-11-27 PC 판 bd51df44 · 5b2a36e2).
+
+    그림 팩으로 그린 PNG 2장을 「손가락 · 글자가 없나」 확인하려고 local_view_image 를 불렀는데 「파일 만들 차례」라 막혔고,
+    모델은 상자에서 PIL 로 크기만 재거나(그림 내용은 못 봄) PNG 를 문서 도구로 쓰려다 다섯 번 거절당했다. 차례를 좁힌 까닭
+    (2026-10-02 9d6942f2 — 더 찾으러 다니다 파일을 못 씀)은 **새 것을 찾으러 가는 손**의 일이다. 자기가 만든 파일을 읽기만
+    하는 확인(L0)은 그 일이 아니다. 보려는 경로가 **전부** 이 판의 생산 걸음이 돌려준 파일일 때만 받는다 — 다른 그림이 하나라도
+    끼면 예전대로 막는다. 바깥으로 나가거나 되돌릴 수 없는 손은 여기 없다.
+    """
+    if name not in _OWN_MADE_VIEWERS or not isinstance(arguments, dict):
+        return False
+    wanted = arguments.get("paths")
+    wanted = [wanted] if isinstance(wanted, str) else list(wanted or [])
+    if arguments.get("path"):
+        wanted.append(arguments.get("path"))
+    wanted = [str(item or "").strip() for item in wanted if str(item or "").strip()]
+    if not wanted:
+        return False
+    from .plan import _step_output_paths  # 늦은 가져오기 — 계획 층이 이 모듈보다 무겁다
+
+    def norm(value: Any) -> str:
+        return str(value or "").replace("\\", "/").rstrip("/").casefold()
+
+    made = {norm(path) for step in steps for path in _step_output_paths(step)}
+    return bool(made) and all(norm(item) in made for item in wanted)
+
+
 def _cleans_up(name: str, arguments: Any, steps: list[dict[str, Any]], root: str) -> bool:
     """**치우는 걸음**인가 — 자기가 쓴 파일을 지우거나, 폴더를 지우는 것. 「먼저 읽어라」를 타지 않는다."""
     if name != "local_delete_file" or not isinstance(arguments, dict):
@@ -771,6 +805,97 @@ def pages_read(steps: list[dict[str, Any]]) -> set[str]:
 def fresh_pages_read(steps: list[dict[str, Any]], window: int = 6) -> set[str]:
     """최근 `window` 걸음 안에서 **처음** 본문을 받아 온 페이지들 — 진척의 자다(같은 페이지 되읽기는 안 센다)."""
     return pages_read(steps) - pages_read(steps[:-window] if window < len(steps) else [])
+
+
+_BODY_READS = {"browser_read", "browser_extract"}
+_SAMPLE_SIZE = 64
+_REMAINING_CHARS = re.compile(r"([\d,]+)자 더")
+
+
+def read_body_sample(text: str) -> list[int]:
+    """위치에 무관한 12글자 조각 해시의 bottom-k 표본. 장부에 원문은 남기지 않는다."""
+    body = " ".join(text.split()).casefold()
+    if not body:
+        return []
+    width = min(len(body), 12)
+    hashes = {crc32(body[i:i + width].encode("utf-8", "replace")) for i in range(len(body) - width + 1)}
+    return nsmallest(_SAMPLE_SIZE, hashes)
+
+
+def _body_length(ev: dict[str, Any]) -> int:
+    size = ev.get("value_cells_from_chars", ev.get("char_count"))
+    return size if isinstance(size, int) and size > 0 else 0
+
+
+def _read_stream(step: dict[str, Any]) -> tuple[str, str]:
+    evidence = step.get("evidence") or {}
+    if evidence.get("source") == "youtube_transcript":
+        return ("transcript", "")
+    if step["tool"] == "browser_extract" and evidence.get("fell_back"):
+        return ("browser_read", "")  # 추출 실패 시 선택자 없이 _read 로 읽는다.
+    return (step["tool"], (step.get("arguments") or {}).get("selector") or "")
+
+
+def continued_read_progress(steps: list[dict[str, Any]]) -> bool:
+    """최근의 마지막 본문 읽기가 같은 페이지에서 이미 받은 모든 조각보다 앞으로 갔는가."""
+    end = next((i for i in reversed(range(max(0, len(steps) - 6), len(steps)))
+                if steps[i].get("ok") and steps[i].get("tool") in _BODY_READS), None)
+    if end is None:
+        return False
+    current = steps[end]
+    ev = current.get("evidence") or {}
+    page = page_key(ev.get("url"))
+    earlier = [(i, s) for i, s in enumerate(steps[:end]) if s.get("ok") and s.get("tool") in _BODY_READS
+               and page_key((s.get("evidence") or {}).get("url")) == page
+               and _body_length(s.get("evidence") or {})]
+    if not page or not earlier or not _body_length(ev):
+        return False
+    last, previous = earlier[-1]
+    prev = previous["evidence"]
+    digest = (current.get("evidence_record") or {}).get("content_hash")
+    seen = {(s.get("evidence_record") or {}).get("content_hash") for _, s in earlier}
+    if not digest or not all(seen) or digest in seen:
+        return False
+    remaining = _REMAINING_CHARS.search(str(ev.get("truncated_note") or ""))
+    old_remaining = _REMAINING_CHARS.search(str(prev.get("truncated_note") or ""))
+    if remaining and old_remaining and remaining[1] == old_remaining[1]:
+        return False
+    offset = ev.get("offset", 0)
+    if not isinstance(offset, int) or offset < 0:
+        return False
+    requested = (current.get("arguments") or {}).get("offset")
+    if not offset and requested not in (None, 0, "0"):
+        return False
+    stream = []
+    current_stream = _read_stream(current)
+    if offset:
+        # 다음 위치를 건너뛰거나 이미 읽은 두 구간 사이로 돌아올 수 있다.
+        stream = [s["evidence"] for _, s in earlier if _read_stream(s) == current_stream]
+        if not stream or any(not isinstance(r.get("offset", 0), int) or r.get("offset", 0) == offset for r in stream):
+            return False
+    else:
+        if _read_stream(previous) != current_stream:
+            return False
+        between = [s for s in steps[last + 1:end] if s.get("ok") and str(s.get("tool")).startswith("browser_")]
+        if any(s["tool"] in {"browser_open", "browser_open_result"} or
+               page_key((s.get("evidence") or {}).get("url")) not in {"", page} for s in between):
+            return False
+        scrolled = any(s["tool"] == "browser_scroll" for s in between)
+        expanded = (prev.get("truncated") or prev.get("has_more")) and _body_length(ev) > _body_length(prev)
+        if not (scrolled or expanded):
+            return False
+
+    sample = ev.get("body_sample")
+    past = [s["evidence"].get("body_sample") for _, s in earlier]
+    if not sample or not all(past):
+        # 옛 장부는 전체 해시만 있다. 같은 읽기에서 이전과 겹치지 않는 반환 구간만 확인할 수 있다.
+        return bool(stream) and all(offset >= r.get("offset", 0) + _body_length(r)
+                                    or offset + _body_length(ev) <= r.get("offset", 0) for r in stream)
+    # 서로 다른 길이의 표본은 모두가 보존한 해시 범위 안에서만 비교한다.
+    ceiling = min((s[-1] for s in past if len(s) == _SAMPLE_SIZE), default=2**32)
+    comparable = {value for value in sample if value <= ceiling}
+    known = set().union(*past)
+    return bool(comparable) and len(comparable - known) * 8 >= len(comparable)
 
 
 def request_urls(request: str) -> tuple[str, ...]:

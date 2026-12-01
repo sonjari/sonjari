@@ -45,6 +45,34 @@ def _set_local(text: str, name: str, value: str) -> str:
     return new
 
 
+_COM_KEYS = "local comKeys = sjKeyTimes com.controller.vertical.controller\n"
+# ★ 11-26 창고 80번(현업 판정 11-25): 원본 장면의 구간 밖 키(−30 프레임)가 .bip 에 담겨 입힌 뒤에도 남았고,
+#   lab 원본은 COM 키를 구간과 상관없이 다 세어 「빠진 키 3개(전부 −30)」를 짚었다(적용하면 구간 밖에 키를 찍는다).
+#   → COM 키는 구간(fS~fE) 안만 세고, 밖 키는 「참고」로 따로 알린다. lab 원본(.ms)은 그대로 두고 여기서 바꿔 끼운다.
+_COM_KEYS_IN = (
+    "local comAll = sjKeyTimes com.controller.vertical.controller\n"
+    "local comKeys = for f in comAll where f >= fS and f <= fE collect f\n"
+    "local comOut = for f in comAll where f < fS or f > fE collect f\n"
+)
+_OUT_NOTE = ('if comOut.count > 0 then rep += "참고: 구간 밖 COM 키 " + (comOut.count as string) + "개(프레임 " + '
+             '(comOut as string) + ") — 구간 " + (fS as string) + "~" + (fE as string) + " 안만 본다\\n"\n')
+
+
+_EXTRA = "for f in ks do if (findItem comKeys f) == 0 then extra +="
+_EXTRA_IN = "for f in ks do if f >= fS and f <= fE and (findItem comKeys f) == 0 then extra +="
+
+
+def _in_range_com_keys(text: str, after: str | None = None) -> str:
+    """COM 키 목록을 구간 안으로 거르고 구간 밖 키 알림을 붙인다 — `after` 줄 바로 뒤(없으면 거른 줄 바로 뒤).
+    바꿀 줄은 각각 정확히 한 군데여야 한다(lab 원본이 바뀌면 조용히 넘어가지 않고 멈춘다)."""
+    if text.count(_COM_KEYS) != 1 or (after is not None and text.count(after) != 1):
+        raise ValueError("COM 키 줄 · 보고 줄을 못 찾았다(lab 스크립트가 바뀌었나)")
+    if after is None:
+        return text.replace(_COM_KEYS, _COM_KEYS_IN + _OUT_NOTE, 1)
+    text = text.replace(_COM_KEYS, _COM_KEYS_IN, 1)
+    return text.replace(after, after + _OUT_NOTE, 1)
+
+
 def _q(s: str) -> str:
     return '"' + str(s).replace("\\", "").replace('"', "") + '"'
 
@@ -52,6 +80,11 @@ def _q(s: str) -> str:
 def check_script(biped: str = "Bip001", start: int | None = None, end: int | None = None,
                  thresholds: dict[str, float] | None = None) -> str:
     t = _set_local(_read("balance_check_v6.ms"), "bipName", _q(biped or "Bip001"))
+    t = _in_range_com_keys(t)
+    # ⑤ 의 「참고 Spine: COM 에 없는 키」도 구간 안만(밖 키는 위 알림 한 줄로)
+    if t.count(_EXTRA) != 1:
+        raise ValueError("⑤ 의 COM 에 없는 키 줄을 못 찾았다")
+    t = t.replace(_EXTRA, _EXTRA_IN, 1)
     for k, v in (thresholds or {}).items():
         if k not in THRESHOLDS:
             raise ValueError(f"모르는 기준 이름: {k} (있는 것: {', '.join(THRESHOLDS)})")
@@ -68,6 +101,8 @@ def check_script(biped: str = "Bip001", start: int | None = None, end: int | Non
 def align_script(biped: str = "Bip001", apply: bool = False, backup: Path | None = None) -> str:
     t = _set_local(_read("key_align_v1.ms"), "bipName", _q(biped or "Bip001"))
     t = _set_local(t, "doApply", "true" if apply else "false")
+    # 빠진 키 · 적용할 프레임은 comKeys 에서만 나온다 → 거르면 적용도 구간 밖에 키를 찍지 않는다
+    t = _in_range_com_keys(t, 'local rep = "COM 키 프레임: " + (comKeys as string) + "\\n"\n')
     if not apply:
         return t
     if backup is None:

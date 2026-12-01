@@ -72,6 +72,59 @@ def last_browser_failure(messages: list[dict[str, Any]]) -> tuple[str, str]:
 #: 그림 윗줄에 옮기는 오류 길이.
 _FAIL_MAX = 220
 
+# ── 골라 붙이기 (2026-11-26) ───────────────────────────────────────────────────────────────────────────
+# 잰 값(generated_reports/page_view_1126/raw_image_cost_1126.jsonl · 운영 27B IQ3_S · 창 131072 · 3090 · 종류마다 n=4):
+#   그림 없음 앞부분 읽기 0.65~0.67초 · 1280×838 그림 +1,042토큰 1.95~2.07초 · 1904×903 그림 +1,682토큰 2.93~2.96초.
+#   → 한 장에 1.3~2.3초. 그래픽 메모리는 그대로(19,452MiB — 눈이 이미 올라가 있다).
+# 운영 기록(jarvis.db tool_executed · 08-03~11-26 · 3,526판 · 브라우저 걸음 44,911)에 대면 매 걸음 붙이기는 판당 중앙 9장(약 12초 더),
+#   아래 걸음에만 붙이면 전체의 9.6% · 판당 중앙 0장 · 상위 10% 3장이다.
+#: 화면을 봐야 다음 걸음을 고를 수 있는 걸음 — 누르기 · 입력 · 펼치기. 결과가 「화면에 달라진 것이 없다」(`changed: false`)면 안 붙인다.
+PAGE_VIEW_AFTER_ACTIONS = frozenset({
+    "browser_click", "browser_click_at", "browser_click_confirmed", "browser_fill", "browser_type", "browser_type_at",
+    "browser_press", "browser_pick_suggestion", "browser_select", "browser_hover",
+})
+#: 한 장을 읽는 데 드는 토큰(1280폭 · 위 잰 값). 앞부분 읽기 속도로 한 장의 시간을 어림할 때 쓴다.
+PAGE_VIEW_IMAGE_TOKENS = 1_042
+#: 잰 시간 ÷ 글 속도로 어림한 시간(1.3초 ÷ 0.9초) — 그림 부속이 그림을 읽는 몫. 위 판의 글 속도 10,065토큰 / 8.66초.
+PAGE_VIEW_SIGHT_FACTOR = 1.45
+#: 한 장 어림이 이보다 길면 붙이지 않는다(짐작 · 큰 A/B 측정 전 값). 3090 27B 는 1.3초라 걸리지 않는다.
+PAGE_VIEW_MAX_SEC = 10.0
+
+
+def page_view_reason(messages: list[dict[str, Any]]) -> str:
+    """이 걸음 뒤에 화면 그림을 붙일 까닭 — 없으면 빈 글.
+
+    - `failed`: 브라우저 걸음이 실패했다(오류는 그림 윗줄에 같이 · `last_browser_failure`).
+    - `unreadable`: 목록이 못 읽는 화면(`unreadable_structure`)이라 그림이 아니면 볼 길이 없다.
+    - `hover`: 메뉴를 펼쳤다 — 11-26 인스타 「+ 만들기」에 올렸다고 했는데 다른 곳이었다(글 목록만 봄).
+    - `acted`: 누르기 · 입력 뒤 화면이 바뀌었다(바뀌었는지 모르면 바뀐 것으로 본다).
+    읽기 · 열기 · 뽑기(`browser_extract` 등)는 결과가 글로 오니 붙이지 않는다.
+    """
+    tool = last_browser_tool(messages)
+    if not tool:
+        return ""
+    if last_browser_failure(messages)[0]:
+        return "failed"
+    text = ""
+    for message in reversed(messages or []):
+        if str(message.get("role") or "") == "tool":
+            text = str(message.get("content") or "")
+            break
+    if "unreadable_structure" in text:
+        return "unreadable"
+    if tool == "browser_hover":
+        return "hover"
+    if tool in PAGE_VIEW_AFTER_ACTIONS:
+        return "" if re.search(r'"changed"\s*:\s*false', text) else "acted"
+    return ""
+
+
+def page_view_sec(prefill_rate: float | None) -> float | None:
+    """평소 앞부분 읽기 속도(토큰/초)로 어림한 한 장의 시간(초). 속도를 모르면 None."""
+    if not prefill_rate or prefill_rate <= 0:
+        return None
+    return round(PAGE_VIEW_IMAGE_TOKENS / prefill_rate * PAGE_VIEW_SIGHT_FACTOR, 2)
+
 
 def build_page_view(result: dict[str, Any], *, english: bool = False, max_lines: int = PAGE_VIEW_MARKS,
                     failure: tuple[str, str] = ("", "")) -> dict[str, Any] | None:

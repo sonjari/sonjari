@@ -1,0 +1,15 @@
+{
+  "name": "sonjari-plugins",
+  "owner": {
+    "name": "Sonjari"
+  },
+  "metadata": {
+    "description": "Delegate tasks using the local browser and files to the Sonjari desktop app."
+  },
+  "plugins": [
+    {
+      "name": "sonjari",
+      "source": "./plugin"
+    }
+  ]
+}

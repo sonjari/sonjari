@@ -26,5 +26,7 @@ def test_a_surviving_promise_is_marked_and_counted_partial() -> None:
     assert gate < flag, "예고 판정은 마지막 다시 쓰기 **뒤**의 답을 봐야 한다"
     # 알림은 요청 언어를 따른다(2026-10-03 — 영어 답에 한국어 알림이 붙었다). 한국어·영어 알림 둘 다 답에 붙는 자리에 있어야 한다.
     assert "_PROMISE_ONLY_NOTE_EN if _english.english_dominant" in SOURCE and "else _PROMISE_ONLY_NOTE)" in SOURCE
-    # 2026-10-08: 우리가 센 미달(`harness_shortfall`)이 같은 줄에 들어왔다 — 예고로 끝난 판이 일부라는 뜻은 그대로다.
-    assert "if remaining_answer_conflict or reported_shortfall or harness_shortfall or ended_on_promise:" in SOURCE
+    # 선택·가격 충돌이 or 조건으로 더해졌다. 다른 조건이 모두 거짓이어도 남은 예고 하나로 partial이다.
+    # (12-01 주어 대조 subject_mismatches 가 맨 앞에 더해졌다 — 뜻은 같다: 예고 하나로도 partial.)
+    assert ('if subject_mismatches or selection_conflicts or conflicting_prices or unread_values or remaining_answer_conflict or '
+            'reported_shortfall or harness_shortfall or ended_on_promise:\n            completion_state = "partial"') in SOURCE

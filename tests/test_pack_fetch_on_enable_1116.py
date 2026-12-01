@@ -27,6 +27,9 @@ from alture_jarvis.tool_gateway import ToolGateway
 REPO = Path(__file__).resolve().parents[1]
 WIN = ("win", "x64")
 GEN3D_FILES = ["birefnet.gguf", "dinov3.gguf", "ss_flow.gguf", "ss_dec.gguf", "shape_dec.gguf", "tex_dec.gguf"]
+#: 11-24 Pixal3D 무게(이 PC 처럼 같은 모델 폴더에 있으면 그 칸도 「있음」)
+PIXAL3D_FILES = ["pixal3d_ss_flow.gguf", "pixal3d_shape_flow_512.gguf", "pixal3d_shape_flow_1024.gguf", "pixal3d_tex_flow_1024.gguf"]
+PIXAL3D_BYTES = 11009738144
 ARGS = {"pack": "gen3d", "why": "사진 한 장으로 3D 피규어를 만들려고"}
 BIG = 10 ** 13  # 넉넉한 디스크
 
@@ -35,7 +38,7 @@ def _no_network(url: str, headers: dict[str, str]) -> Any:
     raise AssertionError(f"설정한 자리에 있는데 인터넷에 나갔다: {url}")
 
 
-def _gen3d_places(tmp_path: Path, *, bins: bool = True, models: bool = True, nested: bool = True) -> SimpleNamespace:
+def _gen3d_places(tmp_path: Path, *, bins: bool = True, models: bool = True, nested: bool = True, pixal3d: bool = True) -> SimpleNamespace:
     bin_dir = tmp_path / "trellis.cpp" / "cuda"
     model_dir = tmp_path / "trellis2-gguf"
     if bins:
@@ -44,9 +47,9 @@ def _gen3d_places(tmp_path: Path, *, bins: bool = True, models: bool = True, nes
     if models:
         where = model_dir / "q8" if nested else model_dir
         where.mkdir(parents=True)
-        for name in GEN3D_FILES:
+        for name in GEN3D_FILES + (PIXAL3D_FILES if pixal3d else []):
             (where / name).write_bytes(b"gguf")
-    return SimpleNamespace(gen3d_bin_dir=str(bin_dir), gen3d_models_dir=str(model_dir),
+    return SimpleNamespace(gen3d_bin_dir=str(bin_dir), gen3d_models_dir=str(model_dir), gen3d_pixal3d_dir="",
                            genvideo_bin_dir="", genvideo_models_dir="")
 
 
@@ -65,7 +68,7 @@ def test_configured_places_count_as_present(tmp_path: Path) -> None:
     _registry, fetcher = _fetcher(tmp_path, _gen3d_places(tmp_path))
     status = fetcher.status("gen3d")
     mine = [row for row in status["models"] if row["state"] != "not_for_this_machine"]
-    assert {row["id"] for row in mine} == {"trellis-cpp-cuda-win", "trellis2-q8"}
+    assert {row["id"] for row in mine} == {"trellis-cpp-cuda-win", "trellis2-q8", "pixal3d-f16"}
     assert all(row["state"] == "ready" and row["configured"] for row in mine), mine
     assert status["all_ready"] and not status["needs_fetch"]
     assert status["to_download_bytes"] == 0 and status["disk_needed_bytes"] == 0
@@ -89,7 +92,7 @@ def test_half_configured_only_skips_what_is_there(tmp_path: Path) -> None:
     rows = {row["id"]: row for row in status["models"]}
     assert rows["trellis-cpp-cuda-win"]["configured"] and rows["trellis-cpp-cuda-win"]["state"] == "ready"
     assert rows["trellis2-q8"]["state"] == "missing" and not rows["trellis2-q8"]["configured"]
-    assert status["needs_fetch"] and status["to_download_bytes"] == rows["trellis2-q8"]["size"]
+    assert status["needs_fetch"] and status["to_download_bytes"] == rows["trellis2-q8"]["size"] + PIXAL3D_BYTES
 
 
 def test_missing_one_model_file_is_not_present(tmp_path: Path) -> None:
@@ -307,3 +310,22 @@ def test_runtime_wires_the_configured_places(tmp_path: Path) -> None:
     status = runtime.pack_models.status("gen3d")
     assert status["all_ready"] and not status["needs_fetch"]
     assert runtime.pack_request.models_fetch is not None, "카드에서 누른 뒤 받기를 시작할 자리가 안 꽂혔다"
+
+
+def test_trellis_configured_but_pixal3d_missing_fetches_only_pixal3d(tmp_path: Path) -> None:
+    """11-24: 설정 자리에 TRELLIS 만 있으면 Pixal3D 칸만 「없음」 — 꼭 필요한 칸이 아니라 켜기 문(needs_fetch)은 열리지 않는다."""
+    _registry, fetcher = _fetcher(tmp_path, _gen3d_places(tmp_path, pixal3d=False))
+    status = fetcher.status("gen3d")
+    rows = {row["id"]: row for row in status["models"]}
+    assert rows["trellis2-q8"]["state"] == "ready" and rows["pixal3d-f16"]["state"] == "missing"
+    assert not status["needs_fetch"] and status["all_ready"] and status["to_download_bytes"] == PIXAL3D_BYTES
+
+
+def test_optional_model_failing_oddly_does_not_fail_the_pack(tmp_path: Path) -> None:
+    """11-24 회귀가 찾은 빈틈: 꼭 필요하지 않은 칸이 예상 밖 오류로 죽으면 팩 받기 전체가 「failed」였다."""
+    registry, fetcher = _fetcher(tmp_path, _gen3d_places(tmp_path, pixal3d=False))   # 가짜 망은 AssertionError 를 던진다
+    registry.set_enabled("gen3d", True)
+    fetcher.fetch("gen3d", wait=True)
+    status = fetcher.status("gen3d")
+    assert status["state"] == "done" and status["all_ready"]
+    assert {row["id"]: row["state"] for row in status["models"]}["pixal3d-f16"] != "ready"

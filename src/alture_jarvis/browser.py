@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+from . import form_selection, stage_timing
+
+from . import browser_input
 from .hostname import on_domain
+from .search_scope import SearchScope
 from . import winapi  # 11-03: 윈도우 API 크기는 winapi.py 한 곳에서(백엔드 0xc0000005 사고)
 
 import hashlib
@@ -10,17 +14,20 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
+from contextlib import ExitStack, closing
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import parse_qs, quote_plus, unquote, urlparse
+from urllib.parse import parse_qs, quote_plus, unquote, urldefrag, urlparse
 
 from .config import JarvisConfig
 from .dates import KST, DateRewrite, RequestedStay, requested_stay, rewrite_date_params
@@ -37,6 +44,8 @@ from .human_gate import (
 )
 from . import structured_data as _structured
 from .site_traits import SiteTraits
+from .source_table import TABLE_SNAPSHOT, table_page
+from .price_evidence import PRICE_CARDS
 from . import page_data as _page_data
 from . import site_sources as _site_sources
 from . import layout_probe as _layout_probe
@@ -47,6 +56,9 @@ from .models import RiskLevel
 from .proof import ProofSpec, finalize_proof, same_fingerprint
 from .serp import canonical_url, collect_results, opaque_outbound, unwrap_redirect
 from .tool_gateway import InverseSpec, ToolGateway, ToolSpec, UndoUnverified
+
+
+EXTRACT_DEFAULT_CHARS = 20_000
 
 
 # 완료 화면에도 CAPTCHA 공급자의 숨은 iframe·response 노드가 남을 수 있다. 사람에게
@@ -216,6 +228,262 @@ _DEEP_DOM_PRELUDE = """
 _DEEP_PARENT = re.compile(r"([A-Za-z_$][\w$]*)\.parentElement\b")
 
 
+def _small_text_change(before: str, after: str) -> bool:
+    """앞뒤 공통 부분을 빼고 바뀐 구간이 양쪽 모두 40자 이내인가."""
+    if abs(len(before) - len(after)) > 40:
+        return False
+    start = 0
+    shared = min(len(before), len(after))
+    while start < shared and before[start] == after[start]:
+        start += 1
+    end = 0
+    while end < shared - start and before[-1 - end] == after[-1 - end]:
+        end += 1
+    return max(len(before), len(after)) - start - end <= 40
+
+
+# 공통 훑기의 요소·번호표·가지 탐색을 그대로 사용한다. 바깥 인자는 검색할 글뿐이다.
+_ROW_TEXT_JS = r"""
+  const explicit = 'li,tr,[role="row"],[role="listitem"]';
+  const clipped = el => {
+    const style = getComputedStyle(el);
+    return (/^rect\(0px,? 0px,? 0px,? 0px\)$/.test(style.clip) && style.position === 'absolute') ||
+           /^inset\(50%/.test(style.clipPath);
+  };
+  const readable = el => {
+    if (!visible(el) || el.closest('script,style,noscript,template,svg')) return false;
+    for (let p = el; p; p = __parentOf(p)) {
+      if (clipped(p) || getComputedStyle(p).opacity === '0') return false;
+    }
+    return true;
+  };
+  const normalize = text => text.replace(/\s+/g,' ').toLowerCase();
+  const needle = args.rowOf.toLowerCase();
+  const hasVisiblePhrase = host => {
+    if (!normalize(host.innerText || '').includes(needle)) return false;
+    // innerText에도 남는 clip/voice-only 글로 이름의 나머지를 채우지 않는다.
+    const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+    const parts = [];
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (n.parentElement && readable(n.parentElement)) parts.push(n.data);
+    }
+    return normalize(parts.join('')).includes(needle) || normalize(parts.join(' ')).includes(needle);
+  };
+  const splitMatches = new WeakMap();
+  const splitMatch = host => {
+    if (!splitMatches.has(host)) splitMatches.set(host, hasVisiblePhrase(host));
+    return splitMatches.get(host);
+  };
+  function* matchingText() {
+    for (const root of __deepRoots) {
+      const walker = document.createTreeWalker(root === document ? document.body || document : root, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        let host = node.parentElement;
+        const words = normalize(node.data);
+        if (!words.includes(needle)) {
+          // 강조 태그로 쪼갠 이름은 검색어의 앞부분이 걸린 경우만 조상을 읽는다.
+          let split = false;
+          for (let n = 1; n < needle.length && n <= words.length; n++) {
+            if (words.endsWith(needle.slice(0,n))) { split = true; break; }
+          }
+          if (!split || !host || !readable(host)) continue;
+          while (host && host !== document.body && !splitMatch(host)) {
+            if (host.matches(explicit) || getComputedStyle(host).display !== 'inline') { host = null; break; }
+            host = __parentOf(host);
+          }
+          if (host === document.body) continue;
+        }
+        if (host && readable(host)) yield host;
+      }
+    }
+  }
+  let memberAncestors, memberRow;
+  if (args.memberRef) {
+    const candidates = document.querySelectorAll('[data-jarvis-ref="' + CSS.escape(args.memberRef) + '"]');
+    if (!document.__jarvisRefDoc || candidates.length !== 1) return {high:floor, rows:[]};
+    memberAncestors = new Set();
+    for (let p = candidates[0]; p; p = __parentOf(p)) {
+      memberAncestors.add(p);
+      if (p.matches(explicit)) { memberRow = p; break; }
+    }
+  }
+  // 클릭으로 배지 글이 바뀌어도 기존 ref의 명시적 줄은 그대로 확인할 수 있다.
+  const rowText = memberRow ? [memberRow].values() : matchingText();
+  const firstHit = rowText.next();
+  // 일반 찾기가 방금 번호를 붙인 문서에서 글도 없으면 조작 요소를 다시 훑지 않는다.
+  if (args.rowLimit && firstHit.done && document.__jarvisRefDoc) return {high:floor, rows:[]};
+"""
+
+_ROW_QUERY_JS = r"""
+  const controls = new Map();
+  for (let i = 0; i < outEls.length; i++) {
+    if (out[i].disabled) continue;
+    for (let p = outEls[i]; p && p !== document.body; p = __parentOf(p)) {
+      if (!controls.has(p)) controls.set(p, []);
+      controls.get(p).push(i);
+      if (p.matches(explicit)) break;
+    }
+  }
+  const shape = el => el.localName + '|' + Array.from(el.classList).sort().join(' ');
+  const repeated = new WeakMap();
+  const repeatedBranch = (parent, branch) => {
+    if (!controls.has(branch)) return false;
+    if (!repeated.has(parent)) {
+      const counts = new Map();
+      for (const child of parent.children) {
+        const key = shape(child);
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
+      repeated.set(parent, counts);
+    }
+    return repeated.get(parent).get(shape(branch)) > 1;
+  };
+  const rowFor = host => {
+    for (let p = host; p; p = __parentOf(p)) {
+      if (p.matches(explicit)) return p;
+    }
+    const repeatedRow = branchBelow(host, repeatedBranch);
+    if (repeatedRow) return repeatedRow;
+    let p = host;
+    for (let depth = 0; p && depth <= 6; depth++, p = __parentOf(p)) {
+      if ((controls.get(p) || []).length >= 2) return p;
+    }
+    return null;
+  };
+  const rows = new Set();
+  for (let hit = firstHit; !hit.done; hit = rowText.next()) {
+    const row = rowFor(hit.value);
+    if (!row || (memberAncestors && !memberAncestors.has(row))) continue;
+    if (args.rowLimit && !controls.has(row)) continue;
+    rows.add(row);
+    if (args.rowLimit && rows.size >= args.rowLimit) break;
+  }
+
+  const chevron = ([a,b,c]) => {
+    const dx = b[0]-a[0], dy = b[1]-a[1];
+    const near = (n, scale) => Math.abs(n) <= Math.abs(scale) * 0.12;
+    if (dx > 0 && dy !== 0 && near(a[0]-c[0], dx) && near(c[1]-b[1]-dy, dy) &&
+        Math.abs(dx/dy) >= 0.5 && Math.abs(dx/dy) <= 2) return '오른쪽 화살표';
+    if (dy > 0 && dx !== 0 && near(a[1]-c[1], dy) && near(c[0]-b[0]-dx, dx) &&
+        Math.abs(dy/dx) >= 0.5 && Math.abs(dy/dx) <= 2) return '아래 화살표';
+    return '모름';
+  };
+  // 직선으로만 이뤄진 절대 좌표 SVG만 해석한다. 곡선·상대 명령을 짐작하지 않는다.
+  const pathsOf = el => {
+    const nums = /[-+]?(?:\d*\.\d+|\d+\.?\d*)/g;
+    if (el.localName === 'line') {
+      return [[['x1','y1'], ['x2','y2']].map(pair => pair.map(key => el[key].baseVal.value))];
+    }
+    if (el.localName === 'polyline' || el.localName === 'polygon')
+      return [Array.from(el.points, p => [p.x,p.y])];
+    const d = (el.getAttribute('d') || '').trim();
+    if (!/^M/.test(d) || /[^MLHVZz0-9+.,\s-]/.test(d)) return [];
+    const paths = [];
+    let points;
+    for (const [,cmd,tail] of d.matchAll(/([MLHVZz])([^MLHVZz]*)/g)) {
+      const values = (tail.match(nums) || []).map(Number);
+      if (cmd.toUpperCase() === 'Z') {
+        if (tail.trim() || !d.endsWith(cmd) || d.indexOf(cmd) !== d.length-1) return [];
+        continue;
+      }
+      if (!values.length || !values.every(Number.isFinite)) return [];
+      if (cmd === 'M') {
+        points = [];
+        paths.push(points);
+      }
+      if (cmd === 'H' || cmd === 'V') {
+        for (const value of values) {
+          const [x,y] = points[points.length-1];
+          points.push(cmd === 'H' ? [value,y] : [x,value]);
+        }
+      } else {
+        if (values.length % 2) return [];
+        for (let j=0; j<values.length; j+=2) points.push(values.slice(j,j+2));
+      }
+    }
+    return paths;
+  };
+  const cross = paths => {
+    const [[a,b],[c,d]] = paths;
+    const dx = b[0]-a[0], dy = b[1]-a[1], ex = d[0]-c[0], ey = d[1]-c[1];
+    if (a[0]+b[0] !== c[0]+d[0] || a[1]+b[1] !== c[1]+d[1]) return '모름';
+    if ((dx && !dy && !ex && ey) || (!dx && dy && ex && !ey)) return '더하기';
+    return dx && Math.abs(dx) === Math.abs(dy) && Math.abs(ex) === Math.abs(ey) &&
+           dx*ex + dy*ey === 0 ? '닫기 X' : '모름';
+  };
+  const star = pts => {
+    if (pts.length !== 10) return false;
+    const cx = pts.reduce((s,p) => s+p[0],0)/10, cy = pts.reduce((s,p) => s+p[1],0)/10;
+    const radii = pts.map(p => Math.hypot(p[0]-cx, p[1]-cy));
+    const outerParity = Number(radii[1] > radii[0]);
+    const outer = radii.filter((_,i) => i % 2 === outerParity);
+    const inner = radii.filter((_,i) => i % 2 !== outerParity);
+    if (Math.max(...inner) >= 0.7*Math.min(...outer) || Math.min(...inner) <= 0.2*Math.max(...outer)) return false;
+    const turns = pts.map((p,i) => {
+      const q = pts[(i+1)%10];
+      const ax=p[0]-cx, ay=p[1]-cy, bx=q[0]-cx, by=q[1]-cy;
+      return Math.atan2(ax*by-ay*bx, ax*bx+ay*by);
+    });
+    return turns.every(t => t*turns[0] > 0 && Math.abs(Math.abs(t)-Math.PI/5) < 0.22);
+  };
+  const iconOf = el => {
+    const lexicon = {'arrow-right':'오른쪽 화살표','chevron-right':'오른쪽 화살표',star:'별',
+                     close:'닫기 X',plus:'더하기','arrow-down':'아래 화살표','chevron-down':'아래 화살표'};
+    const hints = new Set();
+    for (const icon of [el,...el.querySelectorAll('i,span,svg')]) {
+      if (!visible(icon) || clipped(icon)) continue;
+      for (const cls of icon.classList) {
+        const key = cls.toLowerCase().replace(/^(?:fa-|icon-|ico-)/,'');
+        if (Object.hasOwn(lexicon,key)) hints.add(lexicon[key]);
+      }
+    }
+    if (hints.size) return hints.size === 1 ? [...hints][0] : '모름';
+    const svgs = el.querySelectorAll('svg');
+    if (svgs.length !== 1 || !visible(svgs[0])) return '모름';
+    const shapes = [...svgs[0].querySelectorAll('*')].filter(s => !['g','title','desc'].includes(s.localName));
+    if (!shapes.length || shapes.length > 2 || shapes.some(s => !['line','polyline','polygon','path'].includes(s.localName))) return '모름';
+    for (let p = el; p; p = __parentOf(p)) {
+      if (getComputedStyle(p).transform !== 'none') return '모름';
+    }
+    for (const part of [svgs[0], ...svgs[0].querySelectorAll('*')]) {
+      if (getComputedStyle(part).transform !== 'none') return '모름';
+    }
+    const strokes = shapes.map(pathsOf);
+    if (strokes.some(parts => !parts.length)) return '모름';
+    const paths = strokes.flat();
+    if (paths.length === 2 && paths.every(p => p.length === 2)) return cross(paths);
+    if (shapes.length !== 1 || paths.length !== 1) return '모름';
+    const closed = shapes[0].localName === 'polygon' || /[zZ]\s*$/.test(shapes[0].getAttribute('d') || '');
+    if (closed && star(paths[0])) return '별';
+    return !closed && paths[0].length === 3 ? chevron(paths[0]) : '모름';
+  };
+  const describe = (index, bounds) => {
+    const el = outEls[index], item = out[index], rect = el.getBoundingClientRect();
+    const x = (rect.left + rect.width/2 - bounds.left) / bounds.width;
+    const hidden = new Set([el.getAttribute('aria-label')]);
+    for (const id of (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)) {
+      const label = el.getRootNode().getElementById(id);
+      if (label && !readable(label)) hidden.add(clean(label.textContent, 160));
+    }
+    for (const part of el.querySelectorAll('*')) {
+      if (clipped(part)) hidden.add(clean(part.textContent, 160));
+    }
+    return {ref:item.ref, name:item.name, borrowed:!!item._borrowed, icon:iconOf(el),
+            pos:x < 1/3 ? '왼쪽 끝' : x > 2/3 ? '오른쪽 끝' : '가운데',
+            href:item.href || '', expanded:el.hasAttribute('aria-expanded') ? el.getAttribute('aria-expanded') === 'true' : null,
+            hidden_text:clean([...hidden].filter(Boolean).join(' '),180),
+            _borrowed:(item.tag === 'button' || item.role === 'button') && item._borrowed};
+  };
+  return {high, firstLook, rows:Array.from(rows, row => {
+    const bounds = row.getBoundingClientRect();
+    const indices = controls.get(row) || [];
+    const result = {text:clean(row.innerText, 120), found_in_row:indices.slice(0,20).map(i => describe(i,bounds))};
+    if (indices.length > 20) result.more = indices.length-20;
+    return result;
+  })};
+"""
+
+
 def _deep_js(script: str) -> str:
     """페이지 안 코드가 **열린 섀도 DOM 안까지** 보게 한다.
 
@@ -334,6 +602,54 @@ _FILL_AT_POINT_JS = "([x, y, text]) => {" + _FIELD_AT_POINT_FN + """
   f.dispatchEvent(new Event('change', {bubbles: true}));
   return {ok: true, value: f.isContentEditable ? f.textContent : f.value, tag: f.tagName, type: f.type || ''};
 }"""
+
+
+# ── 읽기에 붙이는 「입력칸에 든 값」 (2026-11-26 인스타 캡션) ─────────────────────────────────────
+# browser_read 의 본문 글은 화면 글을 한 줄로 잇는다. 캡션 칸(contenteditable) 바로 밑에 해시태그 추천 목록이 열려 있으면
+# 「… #클로드 #클로드코드 게시물 5.6만 #클로드스튜디오 …」로 이어져, 모델이 추천 목록까지 캡션 끝으로 읽었다(실제 끝은 「#클로드」).
+# 칸의 값은 **그 칸 자신의 글**에서만 읽어 따로 준다 — 옆 목록 글은 칸 밖이다.
+# contenteditable 만 본다: input · textarea 의 지금 값은 본문 글(innerText)에 아예 안 들어가 섞일 일이 없고,
+# 검색칸 값까지 읽기마다 붙이면 군말이 된다(값은 스냅샷의 value 칸이 준다).
+_FIELD_VALUES_JS = r"""(cap) => {
+  const clean = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+  const shown = (el) => {
+    if (!el.getClientRects().length) return false;
+    const st = window.getComputedStyle(el);
+    return st.visibility !== 'hidden' && st.display !== 'none';
+  };
+  const half = Math.max(20, Math.floor(cap / 2));
+  const out = [];
+  for (const el of document.querySelectorAll('[contenteditable]')) {
+    if (out.length >= 6) break;
+    if (!el.isContentEditable || !shown(el)) continue;
+    if (el === document.body || el === document.documentElement) continue;  // 문서 통째가 편집기면 본문과 같다
+    if (el.parentElement && el.parentElement.isContentEditable) continue;  // 바깥 칸이 이미 품었다
+    const value = clean(el.innerText);  // 그 칸 자신의 글만
+    if (!value) continue;
+    const name = clean(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('aria-placeholder')
+      || el.getAttribute('title') || el.getAttribute('name') || '').slice(0, 60);
+    const row = { name, value: value.length > cap ? value.slice(0, half) + ' … ' + value.slice(-half) : value, length: value.length };
+    const active = document.activeElement;
+    if (active && (active === el || el.contains(active))) row.focused = true;
+    out.push(row);
+  }
+  return out;
+}"""
+
+
+def _field_values_block(fields: list[dict[str, Any]]) -> str:
+    """읽기 본문 맨 앞에 붙일 「칸에 든 값」 글. 칸이 없으면 빈 글."""
+    if not fields:
+        return ""
+    lines = [
+        "[입력칸에 든 값 — 그 칸 안의 글자만] 칸의 값은 여기서 읽어라. 아래 본문 글은 칸 옆에 열린 추천 목록 · 안내 글이 "
+        "칸 글과 한 줄로 이어져 있어 칸 값으로 읽으면 안 된다."
+    ]
+    for field in fields:
+        name = _clean(field.get("name"), 60) or "(이름 없는 칸)"
+        length = int(field.get("length") or 0)
+        lines.append(f"- {name}: 「{field.get('value') or ''}」 ({length}자)")
+    return "\n".join(lines)
 
 
 def _coerce_expect(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -499,21 +815,18 @@ _READ_MAX_OFFSET = 400_000
 #: 유튜브 영상 페이지의 자막 줄을 모은다(없으면 「스크립트 표시」를 눌러 연다). [[시각, 말], …] — 못 열면 빈 목록.
 #: ★ 2026-10-31 실측(Kimi GTC 강연 · 39분): 자막 칸을 열면 296줄(0:07~39:25 · 35,693자)이 **한꺼번에** 그려진다.
 #:   자막 주소(timedtext)를 바로 받는 길은 빈 값(0바이트)이라 쓰지 않는다.
-_YOUTUBE_TRANSCRIPT_JS = """async () => {
+_TRANSCRIPT_OPENER_JS = """() => {
+  if (document.querySelector('transcript-segment-view-model, ytd-transcript-segment-renderer')) return null;
+  const opener = [...document.querySelectorAll('button')].find((b) =>
+    /show transcript|스크립트 표시|transcript/i.test((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')));
+  return opener || document.querySelector('ytd-text-inline-expander #expand, tp-yt-paper-button#expand');
+}"""
+_YOUTUBE_TRANSCRIPT_JS = """async (waitForRows) => {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // 자막을 읽는 데 재생은 필요 없다 — 저절로 재생된 영상 소리가 사람 방을 채웠다(2026-10-31 대표 「시끄러워 죽겠다」).
   document.querySelectorAll('video, audio').forEach((media) => { try { media.pause(); } catch (e) { /* 무시 */ } });
   const rows = () => [...document.querySelectorAll('transcript-segment-view-model, ytd-transcript-segment-renderer')];
-  const opener = () => [...document.querySelectorAll('button')].find((b) =>
-    /show transcript|스크립트 표시|transcript/i.test((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')));
-  if (!rows().length) {
-    let button = opener();
-    if (!button) {
-      const more = document.querySelector('ytd-text-inline-expander #expand, tp-yt-paper-button#expand');
-      if (more) { more.click(); await sleep(800); }
-      button = opener();
-    }
-    if (button) button.click();
+  if (waitForRows) {
     for (let i = 0; i < 24 && !rows().length; i++) await sleep(250);
   }
   // 칸을 끝까지 내리며 모은다 — 내리는 만큼만 그리는 판(10-31 손자리 크롬: 「내려도 15~22분만」)이어도 다 모이게.
@@ -640,16 +953,45 @@ _IRREVERSIBLE_ACTION = re.compile(
     re.IGNORECASE,
 )
 
+# ★ 누르기 안전장치의 판정 (2026-11-26 대표 허락 · 레시피 실험대 규칙을 깨 보고 고친 것).
+#   예전 판정은 `_IRREVERSIBLE_ACTION` 낱말이 이름 **어디에든** 들어가면 막았다. 그래서 인스타 「게시물」 메뉴 · 링크드인 「게시물 쓰기」 ·
+#   지메일 받은편지함의 메일 줄(「…보고서를 공유드립니다」)까지 「되돌릴 수 없는 단추」가 됐다(운영 기록 jarvis.db 39가지 115번 중 다수).
+#   지금 판정 — **영어 낱말은 예전 그대로**, 한국어만:
+#     ① 「게시물 · 게시판 · 주문 내역」 같은 **명사**는 지우고 본다(메뉴 · 목록 이름이지 단추가 아니다).
+#     ② 이름을 **줄마다** 본다 — 「₩39,000 / 결제하기」의 둘째 줄이 잡히게.
+#     ③ 30자 이하 줄(단추 크기)은 예전처럼 낱말이 **어디 있든** 막는다(「지금 결제 진행」의 가운데 낱말도).
+#     ④ 30자 넘는 줄(목록 한 줄 · 설명문)은 「결제하 · 공유하 · 삭제하」 같은 **동사꼴**일 때만 막는다.
+_IRREVERSIBLE_EN = re.compile(
+    r"(pay|purchase|buy|order|checkout|delete|remove|withdraw|unsubscribe|publish|share|install|transfer)", re.IGNORECASE
+)
+_IRREVERSIBLE_KO = re.compile(r"(결제|구매|주문|삭제|제거|탈퇴|해지|취소하기|환불|발행|게시|공유|업로드|설치|송금|이체|출금)")
+_IRREVERSIBLE_KO_VERB = re.compile(r"(결제|구매|주문|삭제|제거|탈퇴|해지|취소|환불|발행|게시|공유|업로드|설치|송금|이체|출금)\s?하")
+_NEUTRAL_NOUNS = ("게시물", "게시판", "게시글", "결제 내역", "결제내역", "주문 내역", "주문내역", "주문 목록", "주문목록", "구매 내역", "구매내역")
+_BUTTON_LINE_MAX = 30
+
+
+def irreversible_word(raw_name: str) -> str:
+    """누르면 되돌릴 수 없는 단추로 보이면 걸린 낱말, 아니면 빈 문자열(위 ①~④)."""
+    text = str(raw_name or "")[:2000]
+    hit = _IRREVERSIBLE_EN.search(text)
+    if hit:
+        return hit.group(1)
+    for line in text.splitlines() or [text]:
+        core = " ".join(line.split())
+        for noun in _NEUTRAL_NOUNS:
+            core = core.replace(noun, " ")
+        core = core.strip()
+        if not core:
+            continue
+        found = (_IRREVERSIBLE_KO if len(core) <= _BUTTON_LINE_MAX else _IRREVERSIBLE_KO_VERB).search(core)
+        if found:
+            return found.group(0)
+    return ""
+
+
 # 읽기 전용 모드에서 막는 것 = 둘 다.
 _RISKY_ACTION = re.compile(
     f"({_SUBMIT_ACTION.pattern}|{_IRREVERSIBLE_ACTION.pattern})", re.IGNORECASE
-)
-
-_TECHNICAL_SEARCH = re.compile(
-    r"(github|gitlab|playwright|selenium|puppeteer|api|sdk|mcp|docker|kubernetes|"
-    r"python|javascript|typescript|react|rust|npm|pypi|arxiv|stack\s*overflow|"
-    r"깃허브|플레이라이트|셀레니움|공식\s*문서|개발\s*문서|기술\s*문서)",
-    re.IGNORECASE,
 )
 
 # SmartEditor ONE selectors, kept together so a markup change is one edit.
@@ -661,7 +1003,9 @@ _TECHNICAL_SEARCH = re.compile(
 #   subtree intercepts pointer events
 _SE_POPUP = ".se-popup, [data-group='popupLayer']"
 _SE_POPUP_DIM = ".se-popup-dim"
-_SE_POPUP_BUTTON = "button, a[role='button'], .se-popup-button, [class*='se-popup-button']"
+_SE_POPUP_BUTTON = "button, [role='button'], input[type='button'], .se-popup-button, [class*='se-popup-button']"
+#: 창 하나에서 살펴볼 단추 수. 8이던 것을 12-01 CGV 광고 창(닫기가 9번째 뒤)에서 넓혔다.
+_POPUP_BUTTON_SCAN = 40
 # Only ever press a NEGATIVE button automatically. The usual popup here is the
 # draft-restore confirm ("이전에 작성 중이던 글이 있습니다"), whose positive button
 # loads a previous draft on top of the post we just wrote. A dismisser that
@@ -681,7 +1025,32 @@ _SE_DISMISS_LABELS = (
     "괜찮", "안 할래", "cancel", "close", "reject", "decline", "deny",
     "dismiss", "not now", "no thanks", "skip", "later",
 )
-_SE_ACK_LABELS = ("확인", "ok")
+_OFFER_LAYER = re.compile(
+    r"광고|이벤트|프로모션|알림\s*(?:받기|설정|허용|켜기)|앱\s*설치|구독|쿠키|개인정보\s*동의|"
+    r"\b(?:advertisement|promotion|special offer|notifications?|subscribe|install (?:our |the )?app|cookies?|consent)\b", re.I)
+_NEGATIVE_BUTTON = re.compile(
+    r"오늘\s*(?:하루|은)?\s*(?:다시\s*)?(?:안\s*(?:보기|봄)|보지\s*않기|그만\s*보기)|다시\s*보지\s*않기|"
+    r"(?:팝업|창|광고)\s*닫기|(?:모두|전체)\s*(?:거부|거절)|필수\s*(?:(?:항목|쿠키)\s*)?만|"
+    r"(?:허용|사용)\s*안\s*(?:함|하기)|동의하지\s*않(?:음|기)|괜찮아요|아니요|x|no|"
+    r"reject all(?: cookies)?|(?:necessary|essential) only|only (?:necessary|essential)(?: cookies)?|"
+    r"close (?:dialog|popup|ad)", re.I)
+_AD_TITLE = re.compile(r"(?:광고|advertisement|sponsored ad)(?:\s*[-|:·].*)?", re.I)
+_PERMISSION_BUTTON = re.compile(
+    r"(?:동의|허용|수락|구독|알림(?:을)?\s*(?:받기|켜기|활성화|신청))"
+    r"(?:하기|합니다|함|할게요|하고\s*(?:닫기|계속|진행)|\s*후\s*계속)?[.!\s]*$|"
+    r"^(?:(?:i\s+)?(?:agree|accept)|(?:always\s+)?allow|subscribe|opt[ -]in|autoriser|accepter)\b|"
+    r"^(?:enable|turn on|get|receive)\s+(?:push\s+)?notifications?\b", re.I)
+_PERMISSION_PROMPT = re.compile(
+    r"(?:알림|동의|허용|구독|권한).{0,60}?(?:[?？]|하시겠|하실래|할까요|받으시|해\s*주세요|하세요|요청)|"
+    r"\b(?:stay in the loop|(?:allow|enable|receive|get)\s+(?:push\s+)?notifications?|opt[ -]in)\b|"
+    r"\b(?:consent|permissions?|notifications?|subscribe)\b.{0,60}\?", re.I | re.S)
+_NOTICE_ACK = {"확인", "ok", "닫기", "close", "x", "×", "✕", "✖", "⨯"}
+_NOTICE_CHOICES = ("button, [role=button], a[href], [role=link], input:not([type=hidden]), "
+                   "select, textarea, [role=checkbox], [role=radio], [role=switch], [tabindex='0']")
+_NOTICE_PROMPT = re.compile(
+    r"[?？]|동의|허용|수락|구독|알림\s*(?:을\s*)?(?:받|켜)|겠습니까|할까요|하시겠|"
+    r"(?:확인|ok)\s*(?:을|를)?\s*(?:누르|눌러|클릭)|"
+    r"\b(?:allow|accept|agree|subscribe|enable|opt[ -]in|would you|do you want|press ok to|click ok to)\b", re.I)
 _SE_CONFIRM_CLASS = "se-popup-alert-confirm"
 
 # Attribute the probe below stamps on whatever it decides is a modal, so Python
@@ -1106,7 +1475,6 @@ _MAX_MARKS = 60
 # `site:blog.naver.com 크몽 후기` 처럼 보내는 일이 잦다(2026-08-06 실측). 구글에서
 # 배운 습관인데 **네이버는 이 연산자를 모른다** — 조용히 빈손으로 돌아오고, 모델은
 # 그걸 "그 사이트에는 자료가 없다"로 읽어 멀쩡한 검색을 포기한다.
-_SITE_OPERATOR = re.compile(r"\bsite:\s*([^\s]+)", re.IGNORECASE)
 
 #: 조사 결과에서 뺄 **영상** 주소(2026-09-24 제품 결정: 「브라우저 조사할 때 유튜브 같은 영상은 빼라」).
 #: 영상은 본문을 읽을 수 없어 근거가 안 되고, 열면 소리·광고로 사람을 놀라게 한다.
@@ -1604,6 +1972,9 @@ _EXTRACT_MAIN_JS = """
     try {
       const lined = (separated(bestEl).textContent || '').trim();
       if (lined) best.text = lined;
+      if (bestEl.querySelector('th,[role="rowheader"],[role="columnheader"]')) {
+        best.table_snapshot = (__TABLE_SNAPSHOT__)(bestEl);
+      }
     } catch (e) { /* 줄 나누기는 거들 뿐 — 실패하면 예전 글 그대로 */ }
   }
   // ★ **사이트 레시피가 읽을 자리를 알려 줬으면 그 자리들을 읽는다** (2026-10-04 실전 판 e055235f · 사람인 → 엑셀).
@@ -1706,14 +2077,19 @@ _CHROME_LINKS_JS = """
 
 # 이 페이지의 링크 전부. 앵커 글자와 함께 — 주소만으로는 무엇인지 모른다.
 _COLLECT_LINKS_JS = """
-() => {
+(includeNearby) => {
   const out = [];
   for (const a of document.querySelectorAll('a[href]')) {
     const href = a.href;
     if (!href || href.startsWith('javascript:')) continue;
     const rect = a.getBoundingClientRect();
     if (!rect.width && !rect.height) continue;
-    out.push({ href, text: (a.innerText || a.title || a.getAttribute('aria-label') || '').trim() });
+    const row = { href, text: (a.innerText || a.title || a.getAttribute('aria-label') || '').trim() };
+    if (includeNearby) {
+      const group = a.closest('li, tr, article') || a.parentElement;
+      if (group && group.childElementCount <= 8) row.nearby = (group.innerText || '').slice(0, 240);
+    }
+    out.push(row);
     if (out.length >= 400) break;
   }
   return out;
@@ -1729,9 +2105,10 @@ _CONSENT_ACCEPT = re.compile(
 _CONSENT_STEER_JS = r"""
 (el) => {
   const ctxRe = /쿠키|cookie|개인정보|consent|privacy|추적|tracking/i;
-  const noRe = /(모두\s*거부|거부|거절|필수만|필수\s*쿠키만|필수\s*항목만|reject|decline|deny|refuse|necessary\s*only|only\s*necessary|essential\s*only|only\s*essential)/i;
+  const noRe = /^(?:(?:(?:모두|전체)\s*)?(?:거부|거절)|필수\s*(?:(?:쿠키|항목)\s*)?만|(?:reject|decline|deny|refuse)(?: all)?(?: cookies)?|(?:necessary|essential)\s*only|only\s*(?:necessary|essential)(?: cookies)?)$/i;
   const closeRe = /^(×|✕|✖|닫기|close)$/i;
   const label = (c) => ((c.innerText || c.value || c.getAttribute('aria-label') || c.title || '') + '').trim();
+  el.ownerDocument.querySelectorAll('[data-jarvis-consent]').forEach(c => c.removeAttribute('data-jarvis-consent'));
   let box = el;
   for (let i = 0; i < 8 && box && box.parentElement; i++) {
     box = box.parentElement;
@@ -1881,7 +2258,7 @@ def _read_route_pattern(url: str) -> str:
     return re.sub(r"\d{4,}", "{n}", tail)[:160]
 
 
-_EXTRACT_MAIN_JS = _deep_js(_EXTRACT_MAIN_JS)
+_EXTRACT_MAIN_JS = _deep_js(_EXTRACT_MAIN_JS).replace("__TABLE_SNAPSHOT__", TABLE_SNAPSHOT)
 _CHROME_LINKS_JS = _deep_js(_CHROME_LINKS_JS)
 _COLLECT_LINKS_JS = _deep_js(_COLLECT_LINKS_JS)
 
@@ -2414,9 +2791,9 @@ nodes => {
       const tag = ((el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : (el.getAttribute('class') || ''))).toLowerCase();
       return CLOSE_WORD.test(name) || /(?:^|[\s_-])close(?:$|[\s_-]|btn|button|icon)/.test(tag);
     });
-    if (close) { (close.closest('button,[role=button],a') || close).click(); return true; }
+    if (close) return close.closest('button,[role=button],a') || close;
   }
-  return false;
+  return null;
 }
 """
 
@@ -2509,6 +2886,9 @@ class BrowserWorker:
     and isolates it from the API/job-runner threads.
     """
 
+    # 판을 시작하기 전에도 브라우저 동작과 검색 라우팅을 호출할 수 있다.
+    _browser_job_id = ""
+    _browser_task = ""
     _RECOVERY_WINDOW_SEC = 10 * 60
     _RECOVERY_LIMIT = 3
     _CIRCUIT_OPEN_SEC = 60
@@ -2541,8 +2921,15 @@ class BrowserWorker:
         #: 우리가 만들었거나 우리가 주소를 넣은 탭. 정리 대상은 여기 있는 것뿐이다 —
         #: 사람이 직접 연 탭(로그인 창 등)은 우리 것이 아니다.
         self._our_pages: list[int] = []
-        #: 우리 브라우저 동작이 **도는 중**이면 0 보다 크다. 그 사이에 생긴 탭은
-        #: 사이트가 우리 클릭 때문에 띄운 것이므로 우리 것으로 센다 (아래 주석 참고).
+        self._tab_job: object | None = None
+        self._job_addresses: set[str] = set()
+        self._fill_maps: dict[Any, Any] = {}
+        self._parked_browser_jobs: dict[str, tuple] = {}
+        self._resume_work_page = None
+        self._leaving_own_form = None
+        self._native_tab_visibility = False
+        self._tab_ledger = config.data_dir / "owned_browser_tabs.sqlite3"
+        #: 작업 중에는 시작 목록과 opener를 함께 대조할 수 있다.
         self._action_depth: int = 0
         #: pid → 「우리 크롬인가」. 감시 스레드가 0.02초마다 묻는다 — 캐시가 없으면 그때마다
         #: 프로세스 조회를 한다. 크롬을 새로 띄울 때 비운다.
@@ -2550,7 +2937,13 @@ class BrowserWorker:
         #: 탭 눈금. **동작 스레드가** 재서 남긴다 — API 스레드에서 Playwright 를 부르면
         #: 스레드 규칙에 걸려 늘 None 이 된다(그러면 눈금이 아니라 장식이다).
         self._tab_census: dict[str, Any] = {}
-        #: 동작을 시작할 때 열려 있던 탭들. 끝날 때 여기 없는 탭은 **그 동작이 띄운 것**이다.
+        self._idle_pages: set[int] = set()
+        self._popup_parents: dict[int, int] = {}
+        self._step_origin: Any = None
+        self._child_pages: set[int] = set()
+        self._ambiguous_pages: set[int] = set()
+        self._downloading: dict[int, int] = {}
+        #: 늦은 이벤트와 기존 탭을 구분할 걸음 시작 목록.
         self._pages_before_action: set[int] = set()
         #: 붙어 쓰는 크롬이 **우리 프로필**의 것인가. 앞 판이 남긴 우리 크롬을 남의 창으로
         #: 읽으면 창도 안 내리고 탭도 안 닫는다(2026-09-16 실측).
@@ -2659,6 +3052,9 @@ class BrowserWorker:
         # 방문 이력이 있어야 같은 글을 두 번 열지 않는다 — 뒤로가기로 목록에 돌아오면
         # 화면은 처음과 똑같아서, 기록이 없으면 모델은 늘 1번부터 다시 고른다.
         self._last_results: list[dict[str, Any]] = []
+        self._search_scope: SearchScope | None = None
+        self._scoped_sources: set[str] = set()
+        self._scoped_links: set[str] = set()
         # 사이트의 성질(섀도 DOM·좌표 필요·봇 검사·구조화 데이터…) — 본 것을 세어 두고 다시 올 때 알린다(site_traits.py).
         try:
             self._site_traits = SiteTraits(Path(config.data_dir) / "site_traits.json")
@@ -2826,6 +3222,7 @@ class BrowserWorker:
                     operation_id = self._operation_seq
                     epoch = self._epoch
                     started_at = time.time()
+                    self._active_browser_clock = stage_timing.browser.current.get()
                     self._active_operation = {
                         "id": operation_id,
                         "name": operation,
@@ -2852,7 +3249,8 @@ class BrowserWorker:
                 )
 
             if should_wait_for_background:
-                time.sleep(0.01)
+                with stage_timing.browser.phase("background_yield"):
+                    time.sleep(0.01)
                 continue
 
             # ★ timeout이 나기 **전부터** executor는 이미 하나뿐이다 (2026-08-17
@@ -2885,7 +3283,22 @@ class BrowserWorker:
                 raise RuntimeError("browser_stale_epoch_result_discarded")
             return value
 
-        future = self._executor.submit(guarded)
+        request_rules = browser_input.rules.get() or ()
+        selection = form_selection.current.get()
+        worker_selection = selection.for_worker() if selection is not None else None
+
+        timeline = stage_timing.browser.current.get()
+        caller_phase = stage_timing.browser.switch("worker_queue")
+
+        def run_in_request():
+            with (stage_timing.browser.bind(timeline), stage_timing.browser.phase("worker_other"),
+                  browser_input.scope(request_rules), form_selection.scope(worker_selection)):
+                try:
+                    return guarded()
+                finally:
+                    form_selection.finish(worker_selection)
+
+        future = self._executor.submit(run_in_request)
 
         def completed(_future: Any) -> None:
             with self._lock:
@@ -2902,6 +3315,8 @@ class BrowserWorker:
         future.add_done_callback(completed)
         try:
             value = future.result(timeout=wait_limit)
+            if selection is not None:
+                selection.accept(worker_selection)
             # done callback과 API 요청 스레드의 경합에 기대지 않는다. 이 함수가 성공을
             # 반환하는 순간에는 다음 전면 작업이 반드시 자리를 잡을 수 있어야 한다.
             with self._lock:
@@ -2961,6 +3376,10 @@ class BrowserWorker:
                 " 다시 실행하기 전에 화면을 확인하세요."
                 + (f" (멈춘 구간: {where})" if where else "")
             ) from exc
+
+        finally:
+            if caller_phase is not None and future.done():
+                stage_timing.browser.switch(caller_phase)
 
     # 심장박동 한 번이 도는 시간 / 사이 간격(ms). 붙어 있는 동안만 돈다.
     _PUMP_MS = 250
@@ -3181,11 +3600,17 @@ class BrowserWorker:
                 #   상한을 같이 보내는 이유는 하나다 — 숫자 하나만 보면 그것이 많은지 알 수 없다.
                 #   잰 **시각**도 보낸다. 캐시를 「지금」으로 읽으면 그게 곧 거짓말이다.
                 "tabs": self._tab_census.get("tabs"),
-                "max_tabs": int(getattr(self.config, "browser_max_tabs", 0) or 0),
+                "max_tabs": self._tab_census.get("max_tabs", getattr(self.config, "browser_max_tabs", None)),
+                "popups_closed_total": self._tab_census.get("popups_closed_total", 0),
+                "tab_budget_reason": self._tab_census.get("budget_reason"),
+                "available_mib": self._tab_census.get("available_mib"),
+                "tab_mib": self._tab_census.get("tab_mib"),
                 "ours_of_tabs": self._tab_census.get("ours"),
                 "tabs_closed_total": self._tab_census.get("closed_total", 0),
+                "last_closed_tabs": self._tab_census.get("last_closed_tabs", []),
                 "tabs_wanted_to_close": self._tab_census.get("wanted_to_close"),
                 "tabs_refused_to_close": self._tab_census.get("refused_to_close"),
+                "tabs_kept_by_reason": self._tab_census.get("kept_by_reason", {}),
                 "tabs_error": self._tab_census.get("error"),
                 "tabs_measured_at": self._tab_census.get("at"),
                 "yielded_to_user": getattr(self, "_yielded_front", 0),
@@ -3513,6 +3938,7 @@ class BrowserWorker:
             "화면·로그인 상태가 바뀌었을 수 있으니 이어 가기 전에 지금 화면을 먼저 다시 보세요."
         )}
 
+    @stage_timing.browser_call
     def execute(self, action: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
         self._wait_while_human_controls()
         return self._with_takeover_note(self._execute_entry(action, arguments))
@@ -3527,6 +3953,13 @@ class BrowserWorker:
         # executor 밖에서 부른다 — 레시피가 다시 worker.execute* 를 부르므로 전용
         # 스레드 안에서 부르면 자기 자신 뒤에 줄을 서는 교착이 된다.
         delegate = self._site_search_delegate
+        if action == "browser_search" and getattr(self, "external_search", None) is not None:
+            from .external_search import private_material, public_material, request_text
+            user_text = request_text.get()
+            private_text = private_material.get()
+            public_text = public_material.get()
+            return self._submit(lambda: self._route_search(arguments, user_text, private_text, public_text), self.config.browser_task_timeout_sec,
+                                operation=action, mutating=action in self._MUTATING_ACTIONS)
         if action == "browser_site_search" and callable(delegate):
             current_url = self._submit(
                 lambda: str(getattr(self._current_page(), "url", "") or ""),
@@ -3546,6 +3979,48 @@ class BrowserWorker:
             operation=action,
             mutating=action in self._MUTATING_ACTIONS,
         )
+
+    def _route_search(self, arguments, user_text, private_text=None, public_text=""):
+        from .external_search import requested_engine
+        provider, rows, route = self.external_search.lookup(arguments, user_text=user_text, private_text=private_text,
+                                                            public_text=public_text)
+        if rows:
+            self.remember_job_links({"results": rows})
+            self._search_scope = None
+            self._scoped_sources.clear()
+            self._scoped_links.clear()
+            self._last_results = rows
+            self._external_links = {str(row.get("url") or "") for row in rows}
+            self._results_origin_host = self._results_origin_url = self._results_departed_to = ""
+            self._results_origin_links = frozenset()
+            self._searches_without_read = self._searches_without_read + 1 if self._searched_before and not self._reads_since_search else 0
+            self._searched_before = True
+            self._reads_since_search = 0
+            return {"search_note": "바깥 검색 사용", "action": "searched", "engine": provider, "search_route": route,
+                    "results": rows, "query": arguments["query"], "result_count": len(rows),
+                    "instruction": self._search_instruction(rows, repeated=False, skipped=self._searches_without_read)}
+        note = "바깥 검색이 막혀서 크롬 검색" if route in {"chrome_blocked", "chrome_unavailable"} else "크롬 검색 (바깥 검색 꺼짐)"
+        engine = requested_engine(user_text or self._browser_task, arguments.get("engine"))
+        if engine:
+            arguments = {**arguments, "engine": engine, "_single_search_engine": True, "_requested_engine": engine}
+        elif user_text or self._browser_job_id:
+            arguments = {**arguments, "engine": "google"}
+        if route == "chrome_private_or_scoped":
+            note = "크롬 검색 (사용자 지정 검색엔진)" if engine else "크롬 검색 (검색어 또는 출처 보호)"
+        elif route == "chrome_empty":
+            note = "크롬 검색 (바깥 검색 결과 없음)"
+        elif route == "chrome_needs_key":
+            note = "크롬 검색 (검색 키 필요)"
+        if route in {"chrome_blocked", "chrome_empty", "chrome_unavailable"}:
+            arguments = {**arguments, "_single_search_engine": True}
+        self.external_search.check_secrets(_clean(arguments.get("query"), 1000))
+        try:
+            result = self._execute("browser_search", arguments)
+        except Exception as exc:
+            if route == "chrome":
+                raise
+            raise RuntimeError(f"{note} ({route}): {exc}") from exc
+        return {"search_note": note, **result, "search_route": route}
 
     def reviewed_search_recipe(self) -> str:
         """지금 사이트에 검토된 검색 길이 있으면 그 호출 이름을 돌려준다."""
@@ -3579,6 +4054,81 @@ class BrowserWorker:
                 operation="browser_reviewed_search_results",
             )
         )
+
+    # ★ 레시피 목록 읽기(2026-11-26 · site_recipes `read_list`). 셀렉터는 사람이 실제 화면에서 맞춘 것만 온다(레시피 `lists`).
+    #   페이지 안 querySelector 로 한 번에 읽는다 — 줄 수만큼 Playwright 를 오가면 50줄 목록이 수 초 걸린다.
+    _READ_LIST_JS = """
+([item, fields, link, limit]) => {
+  const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim().slice(0, 300);
+  const errors = {};
+  let nodes;
+  try { nodes = Array.from(document.querySelectorAll(item)); }
+  catch (e) { return {total: 0, rows: [], errors: {[item]: String(e && e.message || e).slice(0, 80)}}; }
+  const pick = (el, sels) => {
+    for (const s of sels) {
+      if (s === ':self') return el;
+      try { const t = el.querySelector(s); if (t) return t; }
+      catch (e) { errors[s] = String(e && e.message || e).slice(0, 80); }
+    }
+    return null;
+  };
+  const rows = [];
+  for (const el of nodes) {
+    if (rows.length >= limit) break;
+    const row = {};
+    for (const [name, sels] of Object.entries(fields)) {
+      const t = pick(el, sels);
+      row[name] = t ? clean(t.innerText || t.textContent) : '';
+    }
+    let a = link && link.length ? pick(el, link) : null;
+    if (!a) a = el.matches('a[href]') ? el : el.querySelector('a[href]');
+    row._href = a && a.href ? String(a.href).slice(0, 500) : '';
+    rows.push(row);
+  }
+  return {total: nodes.length, rows, errors};
+}
+"""
+
+    def read_list_rows(
+        self,
+        item: str,
+        fields: dict[str, list[str]],
+        *,
+        link: list[str] | None = None,
+        limit: int = 30,
+        min_rows: int = 1,
+        wait_ms: int = 8000,
+    ) -> dict[str, Any]:
+        """지금 화면의 목록을 줄마다 칸 글자 · 주소로. 줄이 `min_rows` 에 닿을 때까지(최대 `wait_ms`) 0.5초마다 센다 — 늦게 그려지는 목록."""
+        bounded = max(1, min(int(limit), 60))
+        clean_fields = {str(k): [str(s) for s in v if str(s).strip()] for k, v in (fields or {}).items()}
+        clean_link = [str(s) for s in link or [] if str(s).strip()]
+        return dict(
+            self._submit(
+                lambda: self._read_list_rows(str(item), clean_fields, clean_link, bounded, max(1, int(min_rows)), max(0, int(wait_ms))),
+                self.config.browser_task_timeout_sec,
+                operation="browser_read_list",
+            )
+        )
+
+    def _read_list_rows(
+        self, item: str, fields: dict[str, list[str]], link: list[str], limit: int, min_rows: int, wait_ms: int
+    ) -> dict[str, Any]:
+        page = self._current_page()
+        count_js = "(s) => { try { return document.querySelectorAll(s).length; } catch (e) { return -1; } }"
+        started = time.monotonic()
+        while True:
+            try:
+                count = int(page.evaluate(count_js, item))
+            except Exception:  # noqa: BLE001 — 화면이 바뀌는 중이면 한 번 더 센다
+                count = 0
+            if count < 0 or count >= min_rows or (time.monotonic() - started) * 1000 >= wait_ms:
+                break
+            page.wait_for_timeout(500)
+        found = dict(page.evaluate(self._READ_LIST_JS, [item, fields, link, limit]) or {})
+        found["url"] = str(getattr(page, "url", "") or "")
+        found["waited_ms"] = int((time.monotonic() - started) * 1000)
+        return found
 
     def _collect_reviewed_search_results(
         self, markers: list[str], *, limit: int
@@ -3689,6 +4239,54 @@ class BrowserWorker:
         trimmed = selected[: max(1, limit)]
         return [{**item, "rank": index} for index, item in enumerate(trimmed, 1)]
 
+    def begin_browser_job(self, job_id: str, task: str) -> None:
+        if job_id and self._browser_job_id != job_id:
+            self._browser_task = task
+            self._last_results = []
+            self._external_links = set()
+            self._job_addresses = set()
+            self._last_observed_doc = None
+            self._fill_maps = {}
+            parked = self._parked_browser_jobs.pop(job_id, None)
+            if parked:
+                (self._resume_work_page, self._browser_task, self._job_addresses,
+                 self._fill_maps, self._last_results) = parked
+            self._browser_job_id = job_id
+
+    def park_browser_job(self, job_id: str) -> None:
+        if job_id and self._browser_job_id == job_id:
+            self._parked_browser_jobs[job_id] = (self._page, self._browser_task, self._job_addresses,
+                                                  self._fill_maps, self._last_results)
+            self._browser_job_id = self._browser_task = ""
+            self._job_addresses = set()
+            self._fill_maps = {}
+
+    def finish_browser_job(self, job_id: str) -> None:
+        if not job_id or self._browser_job_id != job_id:
+            return
+        if self._context is None:
+            self._finish_job_tabs(job_id)
+            return
+        self._submit(lambda: self._finish_job_tabs(job_id), self.config.browser_task_timeout_sec,
+                     operation="browser_finish_job", mutating=True)
+
+    def _finish_job_tabs(self, job_id: str) -> None:
+        if self._browser_job_id != job_id:
+            return
+        try:
+            if self._context is not None:
+                self._prune_tabs(finished_job=job_id)
+        finally:
+            for handle in self._fill_maps.values():
+                try:
+                    handle.dispose()
+                except Exception:
+                    pass
+            self._fill_maps.clear()
+            self._browser_job_id = self._browser_task = ""
+            self._job_addresses.clear()
+            self._last_observed_doc = self._resume_work_page = None
+
     def forget_results(self) -> None:
         """지난 판의 검색 순위를 버린다. **판이 바뀔 때 부른다.**
 
@@ -3715,6 +4313,9 @@ class BrowserWorker:
         """
         self._last_results = []
         self._results_departed_to = ""
+        self._search_scope = None
+        self._scoped_sources = set()
+        self._scoped_links = set()
         self._results_origin_links = frozenset()
         self._reads_since_search = 0
         self._searches_without_read = 0
@@ -3724,6 +4325,7 @@ class BrowserWorker:
         self._named_addresses = ()
         self._named_request = ""
         self._tabs_before_job = []
+        self._tab_job = object()
         # 이 탭의 주인 기록도 판의 것이다 — 앞 판이 간 화면을 이 판이 간 곳으로 치지 않는다(첫 걸음의 화면이 새 출발점이다).
         self._own_page_keys = set()
         self._own_pages = []
@@ -4157,6 +4759,7 @@ class BrowserWorker:
             ),
         }
 
+    @stage_timing.browser_call
     def execute_trusted(self, action: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
         """사람이 쓰고 검토한 호출자만 쓰는 문 — 레시피가 이리로 들어온다.
 
@@ -4190,6 +4793,59 @@ class BrowserWorker:
             if screenshot
             else "browser_click_confirmed:proof_recheck",
         )
+
+    def capture_publish_proof(self, selectors: list[str], *, screenshot: bool) -> dict[str, Any]:
+        """레시피 발행 단추(`site_publish`)의 증거 — 레시피 셀렉터로 찾은 단추 + 그 단추가 든 대화창 + 화면 전체 사진 (2026-11-26).
+
+        `capture_confirmed_click_proof` 와 다른 점 둘: ① 지문에 ref(번호표)를 넣지 않는다 — 사이트가 단추를 다시 그리면
+        같은 화면도 새 번호를 받는다. 대신 맞은 셀렉터 · 단추 속성 · **대화창 글 해시**로 「그 단추 · 그 화면」을 잡는다.
+        ② 사진은 단추 둘레가 아니라 화면 전체 — 사람이 완성 글 · 그림을 보고 고른다.
+        """
+        wanted = [str(s) for s in (selectors or []) if str(s).strip()]
+        return self._submit(
+            lambda: self._publish_proof(wanted, screenshot=screenshot),
+            min(20, self.config.browser_task_timeout_sec),
+            operation="site_publish:proof_before" if screenshot else "site_publish:proof_recheck",
+        )
+
+    def _publish_proof(self, selectors: list[str], *, screenshot: bool) -> dict[str, Any]:
+        page = self._current_page()
+        found = self._find_selector(page, {"selectors": selectors, "visible": True})
+        ref = str(found.get("ref") or "")
+        locator = self._ref_locator(page, ref)
+        seen = locator.evaluate(
+            """el => {
+              const box = el.closest('[role=dialog], dialog, form');
+              return {
+                tag: (el.tagName || '').toLowerCase(),
+                type: el.getAttribute('type') || '',
+                role: el.getAttribute('role') || '',
+                name: (el.getAttribute('aria-label') || el.innerText || el.value ||
+                       el.getAttribute('title') || '').trim().slice(0, 300),
+                disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'),
+                scope: box ? (box.innerText || '').slice(0, 20000) : ''
+              };
+            }"""
+        ) or {}
+        scope = str(seen.pop("scope", "") or "")
+        url = str(getattr(page, "url", "") or "").split("#", 1)[0]
+        material = {
+            "url": url,
+            "selector": str(found.get("selector") or ""),
+            "target": dict(seen),
+            "scope_sha": hashlib.sha256(scope.encode("utf-8")).hexdigest()[:24] if scope else "",
+        }
+        fingerprint = hashlib.sha256(
+            json.dumps(material, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        proof = {**material, "ref": ref, "fingerprint": fingerprint}
+        if screenshot:
+            try:
+                shot = self._screenshot(page, {"label": "publish_before"})
+                proof["screenshot"] = str(shot.get("path") or "")
+            except Exception as exc:  # noqa: BLE001 — 사진이 없어도 지문은 남긴다(카드는 단추 이름 · 사이트로 뜬다)
+                proof["screenshot_error"] = _clean(exc, 200)
+        return proof
 
     def capture_confirmed_click_after(
         self, arguments: dict[str, Any], result: Any
@@ -4275,25 +4931,23 @@ class BrowserWorker:
             self.config.browser_download_dir.mkdir(parents=True, exist_ok=True)
             self._playwright = sync_playwright().start()
             self._context = self._connect_context()
+            self._idle_pages.clear()
+            self._child_pages.clear()
+            self._ambiguous_pages.clear()
+            self._step_origin = None
+            self._popup_parents.clear()
+            self._our_pages.clear()
+            self._downloading = {}
             self._context.set_default_timeout(self.config.browser_action_timeout_sec * 1000)
             self._context.set_default_navigation_timeout(
                 self.config.browser_navigation_timeout_sec * 1000
             )
             self._context.on("close", lambda *_: self._mark_disconnected())
             self._context.on("page", self._watch_page)
-            self._context.on("page", self._claim_if_we_caused_it)
             pages = [page for page in self._context.pages if not page.is_closed()]
-            # ★ 2026-09-16 실측: 탭 26장이 상한 6을 넘겼는데도 **한 장도 안 닫혔다**. 눈금을 붙여
-            #   보니 `wanted_to_close: 0` — 26장 전부가 「동작 시작 전부터 있던 탭」이었다.
-            #   크롬을 강제로 죽이면 다음 기동 때 **세션 복원**으로 그 무더기가 되살아나고,
-            #   그 탭들은 우리가 만들지도 주소를 넣지도 않았으니 아무도 적지 않아 **영구 면역**이 됐다.
-            #
-            #   우리가 띄운 크롬이 방금 떴다면 거기 있는 탭은 **우리 지난 판의 잔여물**이다 —
-            #   사람은 아직 이 창을 만진 적이 없다. 그러니 우리 것으로 적는다. 붙어 쓰는
-            #   크롬(attached)은 사람의 창이라 건드리지 않는다.
-            if self._browser_is_ours():
-                for leftover in pages:
-                    self._claim_page(leftover)
+            # 연결 전부터 열린 탭은 복원·다운로드 상태가 불명이다.
+            self._idle_pages.update(id(item) for item in pages)
+            self._restore_owned_tabs(pages)
             reattached = [
                 page
                 for page in pages
@@ -4315,6 +4969,7 @@ class BrowserWorker:
             self._reattach_url = ""
             for page in self._context.pages:
                 self._watch_page(page)
+            self._tab_limit(len(self._context.pages))
             if self._connect_mode in ("attached", "spawned"):
                 # 붙어 쓰는 크롬은 받는 곳이 크롬 설정을 따른다(Playwright 의
                 # `downloads_path` 는 자기가 띄운 브라우저에만 걸린다).
@@ -4335,6 +4990,9 @@ class BrowserWorker:
                 self._connected = True
             # 붙었으면 심장박동을 돌린다. 이게 없으면 **사람이 연 팝업이 갇힌다**
             # (`_pump_loop` 참고 — 2026-08-16 라이브로 증명한 자리다).
+            # 기동 중 늦게 복원되는 창은 지난 판의 탭이다. 대기 중인 사람 탭 감시는
+            # 초기화가 끝나고 작업 스레드가 이벤트를 계속 펌프하는 시점부터 한다.
+            self._context.on("page", self._claim_if_we_caused_it)
             self._start_pump()
             return self._evidence(
                 "browser_started",
@@ -4474,7 +5132,21 @@ class BrowserWorker:
             #   그 크롬을 남의 창으로 읽어서 창도 안 내리고(3.4초 뺏김) 탭도 안 닫았다(26장 그대로).
             #   프로필로 정한다 — `_kill_profile_chromes`·`_is_our_chrome_pid` 가 쓰는 것과 같은 규칙.
             self._attached_is_ours = self._port_is_our_profile(port)
-        browser = self._playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+        connect = self._playwright.chromium.connect_over_cdp
+        endpoint = f"http://127.0.0.1:{port}"
+        self._native_tab_visibility = False
+        if self.config.browser_headless:
+            browser = connect(endpoint)
+        else:
+            # 기본 포커스 에뮬레이션은 배경 탭까지 visible로 만든다.
+            # 다운로드 경로와 이벤트는 연결 뒤 _apply_download_dir가 설정한다.
+            try:
+                browser = connect(endpoint, no_defaults=True)
+                self._native_tab_visibility = True
+            except TypeError as exc:
+                if "no_defaults" not in str(exc):
+                    raise
+                browser = connect(endpoint)
         contexts = list(browser.contexts)
         if self._connect_mode == "attached" and self._attached_is_ours:
             if sys.platform == "darwin" and not self.config.browser_headless and not self._may_take_foreground():
@@ -5271,7 +5943,7 @@ class BrowserWorker:
                     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
                     if hwnd and self._window_is_ours(hwnd, int(pid.value)):
                         if settled:
-                            self._give_focus_back(user32, hwnd, keep)
+                            self._watch_focus_restore(self._give_focus_back, user32, hwnd, keep)
                         else:
                             user32.ShowWindow(hwnd, 7)
                             self._sunk_hwnds.add(int(hwnd))
@@ -5472,6 +6144,15 @@ class BrowserWorker:
         except Exception:  # noqa: BLE001
             return ""
 
+    def _watch_focus_restore(self, restore, *args, **kwargs):
+        # Watch threads have their own context. Attribute the overlap to the active call only.
+        with self._lock:
+            clock = getattr(self, "_active_browser_clock", None) if self._active_operation else None
+        if clock is None:
+            return restore(*args, **kwargs)
+        with clock.parallel_phase("parallel_focus_restore"):
+            return restore(*args, **kwargs)
+
     def _start_park_rescue(self) -> None:
         """화면 밖에 펴 둔 우리 크롬을 **계속 화면 밖에 둔다.** 사람이 부를 때만 화면 안으로 데려온다.
 
@@ -5534,7 +6215,7 @@ class BrowserWorker:
                             if grabbed_at == 0.0:
                                 grabbed_at = time.time()
                             elif time.time() - grabbed_at >= 0.3:
-                                self._return_focus(user32, hwnd, last_other, move=False)
+                                self._watch_focus_restore(self._return_focus, user32, hwnd, last_other, move=False)
                                 grabbed_at = 0.0
                         continue
                     # 말풍선·대화 상자(주인이 있는 창)는 주 창을 따른다 — 판단은 주 창으로 한다.
@@ -5554,7 +6235,7 @@ class BrowserWorker:
                                 continue
                         if time.time() - grabbed_at >= 0.3:
                             # 크롬 혼자 앞을 쥐었다 — 돌려주고 화면 밖으로(화면 안에 나왔어도 사람이 부른 게 아니다).
-                            self._return_focus(user32, hwnd, last_other, main=main)
+                            self._watch_focus_restore(self._return_focus, user32, hwnd, last_other, main=main)
                             grabbed_at = 0.0
                         continue
                     # 앞창이 아닌데 화면 안에 나온 우리 크롬 — 사람이 부른 창이 아니면 도로 밖으로.
@@ -5591,6 +6272,7 @@ class BrowserWorker:
     _focus_return_logged = 0
 
     @classmethod
+    @stage_timing.browser.phase("restore_focus")
     def _return_focus(cls, user32: Any, hwnd: int, keep: int, *, main: int = 0, move: bool = True) -> None:
         """크롬이 혼자 쥔 앞창을 **원래 창에 돌려주고** 크롬은 화면 밖·맨 뒤에 둔다.
 
@@ -5970,6 +6652,7 @@ class BrowserWorker:
         user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
 
     @classmethod
+    @stage_timing.browser.phase("restore_focus")
     def _give_focus_back(cls, user32: Any, hwnd: int, keep: int) -> None:
         """우리 크롬이 **앞창(포커스)을 쥐었다** — 돌려주고, 창은 보이는 채로 맨 뒤에 둔다.
 
@@ -6234,6 +6917,7 @@ class BrowserWorker:
                 {
                     "behavior": "allow",
                     "downloadPath": str(self.config.browser_download_dir),
+                    "eventsEnabled": True,
                 },
             )
         except Exception:
@@ -6260,6 +6944,36 @@ class BrowserWorker:
         """창마다 거는 감시 둘 — 확인창, 그리고 페이지가 받아 온 JSON 응답(읽기만)."""
         self._watch_network(page)
         self._watch_dialogs(page)
+        # 동기 콜백에서 failure()를 기다리면 같은 이벤트의 expect_download까지
+        # 파일 완료 뒤로 밀린다. 기존 Playwright 루프에서 완료만 따로 관찰한다.
+        if not getattr(page, "_jarvis_download_watch", False):
+            active = self._downloading
+            key = id(page)
+
+            def watch_download(download: Any) -> None:
+                active[key] = active.get(key, 0) + 1
+                # 재접속 후에는 이미 진행 중인 다운로드의 완료를 관찰할 수 없다.
+                try:
+                    self._forget_owned_target(page)
+                except sqlite3.Error:
+                    pass
+                impl = getattr(download, "_impl_obj", None)
+                if impl is None or not hasattr(impl, "failure"):
+                    return  # 완료를 관찰할 수 없는 버전은 탭을 보호한다.
+
+                def finished(task: Any) -> None:
+                    if task.cancelled() or task.exception() is not None:
+                        return
+                    if active.get(key) == 1:
+                        active.pop(key)
+                    elif key in active:
+                        active[key] -= 1
+
+                impl._loop.create_task(impl.failure()).add_done_callback(finished)
+
+            page.on("download", watch_download)
+            page.on("close", lambda *_: active.pop(key, None))
+            page._jarvis_download_watch = True
 
     #: 창마다 최근 JSON 응답 몇 개를 들고 있나. 오래된 것은 밀려난다.
     _NETWORK_KEEP = 40
@@ -6285,6 +6999,12 @@ class BrowserWorker:
                 #   지우지 않으면 같은 `id` 를 다시 받은 새 탭이 「이미 감시 중」으로 읽혀 감시가 빠지기도 한다.
                 if buffers.get(key) is buffer:
                     buffers.pop(key, None)
+                    self._idle_pages.discard(key)
+                    self._child_pages.discard(key)
+                    self._ambiguous_pages.discard(key)
+                    self._popup_parents.pop(key, None)
+                    if key in self._our_pages:
+                        self._our_pages.remove(key)
 
             page.on("close", on_close)
 
@@ -6302,11 +7022,27 @@ class BrowserWorker:
                 except Exception:
                     pass
 
+            def on_request(request: Any) -> None:
+                if request.is_navigation_request():
+                    try:
+                        main_document = request.frame is page.main_frame
+                    except Exception:
+                        main_document = True  # 새 문서에 아직 프레임이 없을 수 있다.
+                    if main_document:
+                        page._jarvis_pending_navigation = request
+
+            def clear_navigation(request: Any) -> None:
+                if getattr(page, "_jarvis_pending_navigation", None) is request:
+                    page._jarvis_pending_navigation = None
+
             def on_finished(request: Any) -> None:
+                clear_navigation(request)
                 for item in list(buffer):
                     if item.get("request") is request:
                         item["done"] = True
 
+            page.on("request", on_request)
+            page.on("requestfailed", clear_navigation)
             page.on("response", on_response)
             page.on("requestfinished", on_finished)
         except Exception:
@@ -6430,7 +7166,8 @@ class BrowserWorker:
             #   모델이 취소를 원하면 누르기 전에 browser_handle_dialog(accept=false) 로 정해 둔다 — 그 말이 먼저다.
             on_local = _is_local_page(page)
             auto_local = decision is None and on_local
-            accept = bool(decision.get("accept")) if decision else on_local
+            accept = bool(decision.get("accept")) if decision else (
+                on_local or (kind == "beforeunload" and page is getattr(self, "_leaving_own_form", None)))
             if accept and not on_local and _IRREVERSIBLE_ACTION.search(message):
                 # 읽기 전용을 꺼도 이건 취소한다. "정말 삭제하시겠습니까?"에 자동으로
                 # '확인'을 누르는 길은 어떤 모드에서도 열지 않는다 — 클릭과 같은 잣대다.
@@ -6451,6 +7188,7 @@ class BrowserWorker:
                 "accepted": accept,
                 "blocked_by_read_only": blocked,
                 "auto_accepted_local": bool(auto_local and accept),
+                "explicit_policy": decision is not None,
                 "at": time.time(),
             }
 
@@ -6533,14 +7271,29 @@ class BrowserWorker:
             self._connected = alive
         return alive
 
-    def _current_page(self) -> Any:
+    @stage_timing.browser.phase("current_page")
+    def _current_page(self, *, existing_only: bool = False) -> Any:
+        if self._resume_work_page is not None:
+            restore, self._resume_work_page = self._resume_work_page, None
+            if self._context is not None and restore in self._context.pages and not restore.is_closed():
+                self._page = restore
+        if existing_only:
+            if self._page is not None and not self._page.is_closed():
+                return self._page
+            pages = self._context.pages if self._context is not None else []
+            if not pages:
+                raise RuntimeError("row_query_needs_open_tab: 줄을 읽을 열린 탭이 없다.")
+            self._page = pages[-1]
+            return self._page
         if self._reconnect_pending and self._connect_mode in ("attached", "spawned"):
             self._reconnect_attached()
         if not self._context_alive():
             self._shutdown()
             self._ensure_started()
         pages = [page for page in self._context.pages if not page.is_closed()]
-        if self._page not in pages:
+        if self._browser_job_id and self._page is not None and any(self._page is job[0] for job in self._parked_browser_jobs.values()):
+            self._page = self._new_page(home=False)
+        elif self._page not in pages:
             if pages:
                 self._page = pages[-1]
             else:
@@ -6663,6 +7416,7 @@ class BrowserWorker:
     #: 태우면 브라우저 일꾼을 사실상 계속 쥐게 된다 — 그것이 이번에 고친 병의 약한 판이다.
     _QUIET_CAPTURE_BACKOFF_SEC = 20.0
 
+    @stage_timing.browser.phase("capture")
     def _capture(self, page: Any, *, quiet: bool, quality: int = 55) -> bytes | None:
         """사람이 PC 를 쓰는 중이면 **창을 안 올리고, 시간 제한을 걸고** 찍는다.
 
@@ -6847,6 +7601,7 @@ class BrowserWorker:
         except Exception:
             pass
 
+    @stage_timing.browser.phase("restore_focus")
     def _yield_new_window(self, page: Any) -> None:
         """방금 띄운 창을 **내려 둔다** — 사람이 쓰는 중일 때만.
 
@@ -7041,9 +7796,30 @@ class BrowserWorker:
             and time.time() - float(last.get("at") or 0) < 15
         )
 
+    def _leave_human_form(self, action: str, arguments: dict[str, Any], trusted: bool) -> dict[str, Any]:
+        left = str(getattr(self._page, "url", "") or "")
+        if self._page is not None:
+            self._page._jarvis_preserved_form = True
+        self._page = self._new_page(home=False)
+        result = self._execute_once(action, arguments, trusted=trusted)
+        if isinstance(result, dict):
+            result["opened_in_new_tab"] = True
+            result["instruction"] = (
+                f"[도구가 보낸 안내] 앞 탭({left[:100]})에는 저장 안 된 입력이 있어 사이트가 나가기를 막았다. "
+                "그 탭은 **그대로 두고 새 탭에서** 열었다(입력은 남아 있다). 그 폼으로 돌아가려면 browser_tabs 로 "
+                "목록을 보고 browser_switch_tab 을 써라. " + str(result.get("instruction") or "")
+            ).strip()
+        return result
+
     def _execute(
         self, action: str, arguments: dict[str, Any], *, trusted: bool = False
     ) -> dict[str, Any]:
+        if (self._browser_job_id and action in self._LEAVES_THE_PAGE and self._page is not None
+                and self._draft_state(self._page) == "human"):
+            self._remember_job_page(self._page)
+            return self._leave_human_form(action, arguments, trusted)
+        if action == "browser_find" and _clean(arguments.get("row_of"), 200):
+            return self._execute_once(action, arguments, trusted=trusted)
         try:
             return self._execute_once(action, arguments, trusted=trusted)
         except Exception as exc:
@@ -7053,19 +7829,17 @@ class BrowserWorker:
             #   모델에게는 이유가 안 갔고 그 탭에서 영영 못 나갔다. 「확인」으로 넘기면 사람이 쓰던 글이 날아간다.
             #   그래서 그 탭은 두고 **새 탭**에서 같은 동작을 한 번 더 한다. 무엇을 했는지 결과에 적는다.
             if action in self._LEAVES_THE_PAGE and self._leaving_was_refused(exc):
-                left = str(getattr(self._page, "url", "") or "")
-                self._page = self._new_page(home=False)
-                result = self._execute_once(action, arguments, trusted=trusted)
-                if isinstance(result, dict):
-                    result["opened_in_new_tab"] = True
-                    result["instruction"] = (
-                        f"[도구가 보낸 안내] 앞 탭({left[:100]})에는 저장 안 된 입력이 있어 사이트가 나가기를 막았다. "
-                        "그 탭은 **그대로 두고 새 탭에서** 열었다(입력은 남아 있다). 그 폼으로 돌아가려면 browser_tabs 로 "
-                        "목록을 보고 browser_switch_tab 을 써라. " + str(result.get("instruction") or "")
-                    ).strip()
-                return result
+                if not self._last_dialog.get("explicit_policy") and self._draft_state(self._page) == "ours":
+                    self._leaving_own_form = self._page
+                    try:
+                        return self._execute_once(action, arguments, trusted=trusted)
+                    finally:
+                        self._leaving_own_form = None
+                return self._leave_human_form(action, arguments, trusted)
             # `_current_page` 를 지나온 뒤에 브라우저가 죽는 창은 늘 남는다.
             # 읽기 동작이면 다시 띄우고 한 번만 더 해 본다 — 한 번만이다.
+            if action == "browser_search" and arguments.get("_single_search_engine"):
+                raise
             if action not in self._RETRY_ON_DEAD_BROWSER or not _DEAD_BROWSER.search(str(exc)):
                 raise
             self._shutdown()
@@ -7074,15 +7848,27 @@ class BrowserWorker:
     def _execute_once(
         self, action: str, arguments: dict[str, Any], *, trusted: bool = False
     ) -> dict[str, Any]:
-        self._settle_human_dialog()
+        row_query = action == "browser_find" and bool(_clean(arguments.get("row_of"), 200))
+        if row_query:
+            if self._human_dialog is not None:
+                raise RuntimeError("row_query_dialog_pending: 확인창에 답한 뒤 줄을 다시 읽어라.")
+        else:
+            self._settle_human_dialog()
         self._doing = "current_page"  # 크롬을 띄우거나 붙는 구간 — 첫 동작이 여기서 오래 걸릴 수 있다
         self._note_connection_weight()
-        page = self._current_page()
+        page = self._current_page(existing_only=True) if row_query else self._current_page()
         # 밑줄로 시작하는 인자는 **바깥에서 오면 안 되는 값**이다. 게이트웨이도
         # 여기도 인자를 스키마로 거르지 않고 그대로 넘기므로, 이걸 안 떨어내면
         # 호출자가 내부 표식을 지어내 붙일 수 있다 — `_approved` 하나로 결제·삭제의
         # L2 승인이 통째로 우회됐다. 승인 같은 것은 인자가 아니라 매개변수로 받는다.
+        from .closing_read import ObservedNavigation
+
+        observed = arguments.get("__closing_read")
         arguments = {key: value for key, value in arguments.items() if not key.startswith("_")}
+        if observed is not None and action in {"browser_click", "browser_open"}:
+            if not isinstance(observed, ObservedNavigation):
+                raise RuntimeError("closing_read_unverified_target")
+            arguments["__closing_read"] = observed
         if not trusted:
             # 한 곳에서 막는다 — click·press·fill·verify 가 전부 같은 expect 를 받는다.
             self._reject_untrusted_expect(arguments)
@@ -7146,38 +7932,62 @@ class BrowserWorker:
         handler = handlers.get(action)
         if handler is None:
             raise ValueError(f"unknown_browser_action:{action}")
-        self._action_depth += 1
-        if self._action_depth == 1:
+        if self._action_depth == 0:
             # ★ 2026-09-16 실측: `context.on("page")` 로 「우리 동작 중에 생긴 탭」을 잡으려 했는데
             #   24장 중 **2장**만 잡혔다. Playwright 동기 API 는 이벤트를 **다음 호출 때 펌프**하므로,
             #   콜백이 도는 시점엔 동작이 이미 끝나 있다(`_action_depth == 0`). 시점을 이벤트에
             #   맡기면 안 된다 — 동작을 **시작할 때 목록을 찍어** 두고, 끝날 때 차이를 본다.
+            # 대기 중 생긴 탭 이벤트부터 배송받아 사람 탭을 이번 동작에 넣지 않는다.
+            if self._context is not None:
+                try:
+                    page.wait_for_timeout(0)
+                except Exception:
+                    pass
             self._pages_before_action = self._page_ids()
+            self._step_origin = page
+            if id(page) in self._our_pages:
+                page._jarvis_tab_job = self._tab_job
+        self._action_depth += 1
+        result = None
         try:
             # `_doing` — 지금 어느 구간에 있나. 시간에 끊기면 오류 글에 실린다(`_submit`).
             self._doing = "show_visual"
-            self._show_visual(page, self._visual_label(action))
+            if not row_query:
+                self._show_visual(page, self._visual_label(action))
             self._doing = "handler"
             self._refuse_hand_on_another_site(action, page)
             self._hold_if_human_on_tab(action, page)
             started_at = time.time()
-            result = handler(page, arguments)
+            uncertain: list[str] = []
+            token = browser_input.notes.set(uncertain)
+            try:
+                before_url = str(getattr(page, "url", ""))
+                if self._browser_job_id and not row_query and self._last_observed_doc != (page, before_url):
+                    self._remember_job_page(page)
+                result = handler(page, arguments)
+                if self._browser_job_id and isinstance(result, dict):
+                    if self._page is not page or str(getattr(page, "url", "")) != before_url:
+                        self._remember_job_page(self._page)
+                    self.remember_job_links(result)
+            finally:
+                browser_input.notes.reset(token)
+            if uncertain:
+                result["prohibition_unconfirmed"] = uncertain
             self._note_job_navigated(action)
             self._note_own_page_after(action, arguments, started_at)
             result = self._with_human_on_tab_note(result)
+            if (action in _OWN_ADDRESS_HANDS | {"browser_click", "browser_press", "browser_back"}
+                    and not self._human_on_tab and self._page is not None):
+                popup = self._first_visible_popup(self._page)
+                if popup is not None and not self._human_turn_tab(self._page):
+                    result["popup_layer"] = self._dismiss_offer_layer(self._page, popup)
             self._doing = "show_visual_done"
-            self._show_visual(self._page, "작업 단계 완료", completed=True)
+            if not row_query:
+                self._show_visual(self._page, "작업 단계 완료", completed=True)
             with self._lock:
                 self._last_error = ""
             # 다 본 탭을 치운다. 여는 자리마다 붙이지 않고 **끝나는 한 자리**에서 한다 —
             # 그래야 어느 길로 열렸든 같은 규칙이 걸린다.
-            try:
-                self._prune_tabs()
-            except Exception as prune_error:  # noqa: BLE001
-                # ★ 삼키지 않는다. 2026-09-16 에 여기서 통째로 삼켜서, 탭이 25장인데도
-                #   「정리가 돌았고 닫을 것이 없었다」로 보였다. 정리 실패로 일을 죽일 이유는
-                #   없지만(탭 때문에 조사가 실패하면 안 된다) **왜 못 했는지는 남는다.**
-                self._tab_census["error"] = _clean(prune_error, 300)
             if self._close_after_action:
                 # 일이 끝났으니 창을 치운다. 여기서 닫는 이유는 위 마무리 표시가
                 # 살아 있는 페이지를 필요로 하기 때문이다.
@@ -7191,11 +8001,27 @@ class BrowserWorker:
             message = _clean(exc, 800)
             with self._lock:
                 self._last_error = message
-            if not any(marker in message for marker in _NO_EVIDENCE_ERRORS):
+            if not row_query and not any(marker in message for marker in _NO_EVIDENCE_ERRORS):
                 self._last_failure = self._capture_failure_evidence(action, message)
             raise
         finally:
+            if not row_query and self._action_depth == 1 and self._context is not None:
+                try:
+                    if self._page is not None and not self._page.is_closed():
+                        self._page.wait_for_timeout(0)
+                    self._prune_tabs(step_start=self._pages_before_action)
+                    closed_tabs = self._tab_census.get("last_closed_tabs", [])
+                    if closed_tabs and isinstance(result, dict):
+                        if action == "browser_tabs":
+                            result.update(self._tabs(self._page, {}))
+                        if action == "browser_switch_tab":
+                            result["index"] = self._context.pages.index(self._page)
+                        result["closed_tabs"] = closed_tabs
+                except Exception as prune_error:
+                    self._tab_census["error"] = _clean(prune_error, 300)
             self._action_depth = max(0, self._action_depth - 1)
+            if self._action_depth == 0:
+                self._step_origin = None
 
     @staticmethod
     def _visual_label(action: str) -> str:
@@ -7245,6 +8071,7 @@ class BrowserWorker:
             "naver_blog_click_publish": "블로그 발행 중",
         }.get(action, "손자리 작업 중")
 
+    @stage_timing.browser.phase("show_visual")
     def _show_visual(
         self,
         page: Any,
@@ -7435,7 +8262,7 @@ class BrowserWorker:
         return page
 
     def _new_page_background(self) -> Any:
-        """CDP 로 **뒤에** 탭을 만든다. 만들어진 Page 객체는 목록 차이로 찾는다."""
+        """CDP로 배경 탭을 만들고 Chrome이 반환한 targetId로 그 탭을 확인한다."""
         session = None
         try:
             anchor = next((page for page in self._context.pages if not page.is_closed()), None)
@@ -7443,12 +8270,19 @@ class BrowserWorker:
                 return None
             before = {id(page) for page in self._context.pages}
             session = self._context.new_cdp_session(anchor)
-            session.send("Target.createTarget", {"url": "about:blank", "background": True})
+            created = session.send("Target.createTarget", {"url": "about:blank", "background": True})
+            target_id = created["targetId"]
             for _ in range(20):
                 fresh = [page for page in self._context.pages
                          if id(page) not in before and not page.is_closed()]
-                if fresh:
-                    return fresh[-1]
+                for candidate in fresh:
+                    probe = self._context.new_cdp_session(candidate)
+                    try:
+                        info = probe.send("Target.getTargetInfo")["targetInfo"]
+                        if info["targetId"] == target_id:
+                            return candidate
+                    finally:
+                        probe.detach()
                 anchor.wait_for_timeout(100)
         except Exception:  # noqa: BLE001
             return None
@@ -7460,16 +8294,80 @@ class BrowserWorker:
                     pass
         return None
 
-    def _claim_page(self, page: Any) -> None:
-        """이 탭은 **우리가 쓴 것**이라고 적어 둔다. 정리할 때 이 목록만 본다."""
+    def _target_id(self, page: Any) -> str:
+        session = self._context.new_cdp_session(page)
         try:
-            key = id(page)
-        except Exception:  # noqa: BLE001
+            target = session.send("Target.getTargetInfo")["targetInfo"]["targetId"]
+            if not isinstance(target, str) or not target:
+                raise ValueError("missing target ID")
+            return target
+        finally:
+            session.detach()
+
+    def _restore_owned_tabs(self, pages: list[Any]) -> None:
+        """같은 주소로 열린 사람 탭은 건드리지 않고, 살아 있는 생성 기록만 복구한다."""
+        if not self._tab_ledger.is_file():
             return
+        try:
+            with closing(sqlite3.connect(self._tab_ledger, timeout=0.2)) as db:
+                records = db.execute("SELECT target, opener, adopted FROM tabs ORDER BY opened, rowid").fetchall()
+        except sqlite3.Error:
+            return
+        if not records:
+            return
+        by_target = {}
+        for page in pages:
+            try:
+                by_target[self._target_id(page)] = page
+            except Exception:
+                continue
+        for target, opener, adopted in records:
+            page = by_target.get(target)
+            if page is None:
+                continue
+            page._jarvis_owned_target = target
+            if opener is not None:
+                parent = by_target.get(opener)
+                if not adopted or parent is None:
+                    continue  # 이전 판의 미확인·모호한 팝업은 사람에게 남긴다.
+                self._child_pages.add(id(page))
+                self._popup_parents[id(page)] = id(parent)
+            self._idle_pages.discard(id(page))
+            self._our_pages.append(id(page))
+
+    def _forget_owned_target(self, page: Any) -> None:
+        target = getattr(page, "_jarvis_owned_target", None)
+        if target:
+            with closing(sqlite3.connect(self._tab_ledger, timeout=0.2)) as db, db:
+                db.execute("DELETE FROM tabs WHERE target = ?", (target,))
+            page._jarvis_owned_target = None
+
+    def _claim_page(self, page: Any, *, opener: Any = None) -> None:
+        """직접 생성했거나 opener를 확인한 탭만 소유 목록에 넣는다."""
+        key = id(page)
+        self._idle_pages.discard(key)
         if key in self._our_pages:
-            self._our_pages.remove(key)
+            return
         self._our_pages.append(key)
-        del self._our_pages[:-60]
+        page._jarvis_tab_job = self._tab_job
+        page._jarvis_created_for = self._browser_job_id
+        try:
+            target = self._target_id(page)
+            parent = self._target_id(opener) if opener is not None else None
+            # 직접 만든 탭은 보통 about:blank다. 웹 주소에는 자격 증명이나 검색어가 있을 수 있다.
+            parts = urlparse(page.url)
+            first_url = (parts.scheme + "://" + (parts.hostname or "") if parts.scheme in {"http", "https"}
+                         else "about:blank" if page.url == "about:blank" else parts.scheme + ":")
+            self._tab_ledger.parent.mkdir(parents=True, exist_ok=True)
+            with closing(sqlite3.connect(self._tab_ledger, timeout=0.2)) as db, db:
+                db.execute("CREATE TABLE IF NOT EXISTS tabs (target TEXT PRIMARY KEY, first_url TEXT, "
+                           "opened REAL, opener TEXT, adopted INTEGER NOT NULL)")
+                adopted = key in self._popup_parents and key not in self._ambiguous_pages
+                db.execute("INSERT OR IGNORE INTO tabs VALUES (?, ?, ?, ?, ?)",
+                           (target, first_url, time.time(), parent, adopted))
+            page._jarvis_owned_target = target
+        except Exception:
+            return  # CDP나 디스크가 없으면 이번 연결 안에서만 관리한다.
 
     def _page_ids(self) -> set[int]:
         """지금 열린 탭들의 손잡이. 못 물으면 빈 집합 — 그러면 아무것도 우리 것으로 늘지 않는다."""
@@ -7482,52 +8380,171 @@ class BrowserWorker:
             return set()
 
     def _claim_if_we_caused_it(self, page: Any) -> None:
-        """새 탭이 생겼다 — **우리 동작 중에 생긴 것만** 우리 것으로 적는다.
+        """늦은 이벤트는 걸음 끝에 시작 목록 및 opener와 다시 대조한다."""
+        if self._action_depth <= 0 or not self._claim_step_child(page, self._pages_before_action):
+            if id(page) not in self._our_pages:
+                self._idle_pages.add(id(page))
 
-        ★ 2026-09-16 (두 번째 지적: 「탭이 너무 많다」). `browser_max_tabs` 를 6 으로 넣고
-          동작이 끝날 때마다 `_prune_tabs` 를 불렀는데도 탭이 쌓였다. 정리가 `_our_pages`
-          에 적힌 탭만 닫기 때문이다 — 그 목록에는 우리가 `_new_page`·`_goto_checked` 로
-          만든 탭만 들어간다. **사이트가 스스로 띄운 탭**(`target="_blank"` 링크, 상세 팝업)은
-          아무도 안 적어서 상한을 넘어도 그대로 남았다. 상한이 있는데 분모가 비어 있던 것이다.
+    def _claim_step_child(self, page: Any, before: set[int]) -> bool:
+        origin = self._step_origin
+        key = id(page)
+        if origin is None or id(origin) not in before or key in before:
+            return False
+        try:
+            if page.opener() is not origin:
+                return False
+        except Exception:
+            return False
+        self._claim_page(page, opener=origin)
+        self._child_pages.add(key)
+        return True
 
-          그렇다고 창의 탭을 전부 우리 것으로 세면 안 된다 — 사람이 이 프로필에서 직접
-          로그인해 둔 탭(네이버 「로그인 상태 유지」)을 치우게 된다. 그래서 **시점**으로 가른다:
-          우리 동작이 도는 중에 생긴 탭은 우리가 띄운 것이고, 우리가 쉬는 동안 생긴 탭은
-          사람이 띄운 것이다.
-        """
-        if self._action_depth <= 0:
-            return
-        self._claim_page(page)
+    @staticmethod
+    def _available_tab_mib() -> int | None:
+        try:
+            import psutil
+        except ImportError:
+            return None
+        try:
+            return psutil.virtual_memory().available // 2**20
+        except (psutil.Error, OSError):
+            return None
 
-    def _prune_tabs(self) -> int:
-        """다 본 탭을 닫는다 — **오래된 것부터**, 지금 보는 탭은 남긴다.
+    def _chrome_rss_mib(self) -> int | None:
+        """우리 프로필 프로세스 트리만 센다. 일부만 읽은 합계는 사용하지 않는다."""
+        if not self._browser_is_ours():
+            return None
+        try:
+            import psutil
+        except ImportError:
+            return None
 
-        2026-09-16 사용자 지적 두 번: 조사 몇 판을 돌리면 탭이 18~26장이 된다.
+        profile = os.path.normcase(str(self._profile_dir))
+        try:
+            for proc in psutil.process_iter(["name"]):
+                if not proc.info["name"]:
+                    return None  # process_iter는 AccessDenied를 속성값 None으로도 표시한다.
+                name = proc.info["name"].lower()
+                if "chrom" not in name and name != self._exe_name:
+                    continue
+                try:
+                    args = proc.cmdline()
+                except psutil.NoSuchProcess:
+                    continue
+                if any(arg.startswith("--type=") for arg in args):
+                    continue
+                if any(arg.startswith("--user-data-dir=") and
+                       os.path.normcase(arg.partition("=")[2].strip('"')) == profile for arg in args):
+                    processes = [proc, *proc.children(recursive=True)]
+                    rss = sum(item.memory_info().rss for item in processes) // 2**20
+                    return rss if rss > 0 else None
+        except (psutil.Error, OSError):
+            return None
+        return None
 
-        ## 누구 탭인가 — 세 번 틀리고 실측이 고른 규칙
+    def _tab_limit(self, page_count: int) -> int | None:
+        # OS·다른 앱에 2 GiB를 남기고 나머지의 1/4만 탭에 쓴다. 가벼운 빈 탭 표본은 256 MiB로 올림.
+        cap = getattr(self.config, "browser_max_tabs", None)
+        free = rss = cost = None
+        reason = "user_setting"
+        if cap is None:
+            cap = 3
+            free = self._available_tab_mib()
+            rss = self._chrome_rss_mib()
+            reason = "ram_unknown"
+            if free is not None and rss and page_count:
+                cost = max(256, rss // page_count)
+                cap = max(1, min(3, (free - 2048) // (4 * cost)))
+                reason = "low_available_ram" if free < 2048 else "ram_budget"
+        self._tab_census.update(max_tabs=cap, budget_reason=reason, available_mib=free,
+                                chrome_rss_mib=rss, sampled_tabs=page_count, tab_mib=cost)
+        return cap
 
-        처음엔 「우리가 `_new_page`·`_goto_checked` 로 만진 탭만」이었다. 상한 6 인데 26장이
-        남았고, 눈금을 붙여 보니 `wanted_to_close: 0` 이었다. 빠져나간 길이 셋이었다:
+    def _human_turn_tab(self, page: Any) -> bool:
+        # 다음 응답이 오기 전까지 이전 문서의 readyState는 여전히 complete이다.
+        if getattr(page, "_jarvis_pending_navigation", None) is not None:
+            return True
+        url = str(getattr(page, "url", "") or "")
+        if urlparse(url).scheme not in {"http", "https", "file"}:
+            return True
+        try:
+            if page.evaluate("() => document.readyState") != "complete":
+                return True
+        except Exception:
+            return True
+        if re.search(r"(?:^|[./_-])(?:log[-_]?in|sign[-_]?in|oauth2?|authorize|auth|captcha|challenge|"
+                     r"checkout|payment|verify)(?:[./_?#:-]|$)", url, re.I):
+            return True
+        if callable(getattr(page, "title", None)):
+            try:
+                if re.search(r"(?:로그인|본인\s*확인|사람\s*확인|결제|sign[ -]?in|log[ -]?in|"
+                             r"checkout|choose an account|\b(?:pass|qr|oauth)\b|verify (?:your identity|you are human))", page.title(), re.I):
+                    return True
+            except Exception:
+                return True
+        frames = self._frames_of(page)
+        if not frames:
+            return True
+        for frame in frames:
+            if self._frame_is_payment(frame):
+                return True
+            try:
+                if frame.get_by_text(re.compile(
+                        r"^(?:choose an account|select an account|계정 선택|pass|qr(?:\s*(?:code|결제|인증))?|"
+                        r"본인\s*인증|scan (?:the |this )?qr code)$", re.I)).first.is_visible():
+                    return True
+                if frame.locator("input[type=password]:visible, input[autocomplete=one-time-code]:visible, "
+                                 + _VISIBLE_CAPTCHA_SELECTOR).count():
+                    return True
+            except Exception:
+                return True  # 이동 중인 문서는 다음 걸음에서 다시 본다.
+        return getattr(page, "_jarvis_pending_navigation", None) is not None
 
-        1. **사이트가 스스로 띄운 탭** (`target="_blank"`, 상세 팝업) — 아무도 안 적었다.
-        2. `context.on("page")` 로 「우리 동작 중에 생긴 탭」을 잡으려 했더니 **24장 중 2장**만
-           잡혔다. Playwright 동기 API 는 이벤트를 다음 호출 때 펌프하므로, 콜백이 도는
-           시점엔 동작이 이미 끝나 있다(`_action_depth == 0`).
-        3. 기동 때 있던 탭을 적게 했더니 **3장**만 적혔다. 크롬을 강제 종료하면 다음 기동 때
-           **세션 복원**으로 무더기가 되살아나는데, 우리가 붙는 순간엔 복원이 아직 안 끝나
-           몇 장만 보인다. 나머지는 위 2번 길로 와서 또 빠진다.
+    def _native_tab_state(self, page: Any) -> tuple[int, str] | None:
+        """창과 표시 상태를 읽는다. 사이트가 바꾼 document 속성은 사용하지 않는다."""
+        try:
+            session = self._context.new_cdp_session(page)
+            try:
+                window = session.send("Browser.getWindowForTarget")
+                if window["bounds"]["windowState"] not in {"normal", "maximized", "fullscreen"}:
+                    return None
+                frame = session.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
+                world = session.send("Page.createIsolatedWorld", {"frameId": frame, "worldName": "tab-visibility"})
+                result = session.send("Runtime.evaluate", {"expression": "document.visibilityState",
+                                      "contextId": world["executionContextId"], "timeout": 500})
+                return window["windowId"], result["result"]["value"]
+            finally:
+                session.detach()
+        except Exception:
+            return None
 
-        그래서 **우리가 띄운 크롬(`launched`·`spawned`)의 탭은 우리 것**으로 본다. 시점이나
-        경로로 가르려는 시도는 세 번 다 구멍이 났다 — 그 창은 우리가 띄웠고 우리 프로필이다.
+    def _background_tab(self, page: Any, pages: list[Any], visible_by_window: dict[int, Any]) -> bool:
+        if self.config.browser_headless and self._connect_mode in {"spawned", "launched"}:
+            return True
+        if not self._native_tab_visibility or self._connect_mode not in {"spawned", "attached"}:
+            try:
+                return page.evaluate("() => document.visibilityState") == "hidden"
+            except Exception:
+                return False
+        state = self._native_tab_state(page)
+        if not state or state[1] != "hidden":
+            return False
+        # 가려진 창 전체가 hidden이어도 선택된 탭은 보존한다.
+        window_id = state[0]
+        shown = (window_id, "visible")
+        if window_id not in visible_by_window:
+            visible_by_window[window_id] = next(
+                (other for other in pages if other is not page and self._native_tab_state(other) == shown),
+                None,
+            )
+        front = visible_by_window[window_id]
+        return (front is not None and front is not page and self._native_tab_state(front) == shown
+                and self._native_tab_state(page) == state)
 
-        ## 남기는 것
-
-        - **지금 보는 탭**은 안 닫는다(일하던 자리다).
-        - **붙어 쓰는 크롬(attached)** 은 사람의 창이므로 예전 규칙대로 **우리가 적은 탭만** 닫는다.
-        - 그 프로필에서 사람이 직접 로그인해 둔 탭은 닫힐 수 있다. 다만 **로그인 자체는
-          프로필(쿠키)에 남으므로** 다시 열면 그대로다 — 잃는 것은 창 하나다.
-        """
-        cap = int(getattr(self.config, "browser_max_tabs", 6) or 0)
+    def _prune_tabs(self, *, step_start: set[int] | None = None, finished_job: str = "") -> int:
+        """직접 만든 탭과 출처가 확인된 자식만 정리한다. 미채택 자식은 용도까지 확인한다."""
+        closed_tabs: list[str] = []
+        self._tab_census["last_closed_tabs"] = closed_tabs
         if self._context is None:
             return 0
         try:
@@ -7536,40 +8553,134 @@ class BrowserWorker:
             return 0
         # ★ 재는 것은 상한과 상관없이 한다. 상한이 0(정리 끔)일 때도 몇 장인지는 보여야 한다 —
         #   눈금을 기능 안쪽에 두면 기능을 끄는 순간 눈이 같이 감긴다.
-        ours_is_all = self._browser_is_ours()
+        if step_start:
+            for page in pages:
+                if id(page) not in step_start:
+                    self._claim_step_child(page, step_start)
+        cap = self._tab_limit(len(pages))
+        live = {id(page) for page in pages}
+        self._idle_pages.intersection_update(live)
+        self._popup_parents = {child: parent for child, parent in self._popup_parents.items()
+                               if child in live and parent in live}
+        current = id(self._page)
+        ancestors = {current}
+        parent = self._popup_parents.get(current)
+        while parent is not None and parent not in ancestors:
+            ancestors.add(parent)
+            parent = self._popup_parents.get(parent)
+        if finished_job and current in self._popup_parents and not self._human_turn_tab(self._page):
+            ancestors = {current}
+        self._our_pages[:] = [key for key in self._our_pages if key in live]
+        order = {key: index for index, key in enumerate(self._our_pages)}
+        mine = [page for page in pages if id(page) in order
+                and id(page) not in self._idle_pages]
         self._tab_census.update({"tabs": len(pages), "at": time.time(),
-                                 "ours": len(pages) if ours_is_all else len(self._our_pages)})
-        if cap <= 0 or len(pages) <= cap:
-            return 0
-        current = self._page
-        if ours_is_all:
-            # `context.pages` 는 만들어진 순서다 — 그대로가 「오래된 것부터」다.
-            mine = [page for page in pages if page is not current]
-        else:
-            order = {key: index for index, key in enumerate(self._our_pages)}
-            mine = sorted(
-                (page for page in pages if page is not current and id(page) in order),
-                key=lambda page: order[id(page)],
-            )
+                                 "ours": len(mine)})
+        reasons = {}
+        for page in mine:
+            key = id(page)
+            if (key in ancestors or key not in self._child_pages or key in self._popup_parents
+                    or getattr(page, "_jarvis_pending_navigation", None) is not None):
+                continue
+            try:
+                if _AD_TITLE.fullmatch(page.title().strip()):
+                    reasons[key] = "작업 화면 미채택"
+            except Exception:
+                continue
+        reasons.update({child: "원래 탭으로 복귀" for child, parent in self._popup_parents.items() if parent == current})
+        if finished_job:
+            for p in mine:
+                if getattr(p, "_jarvis_created_for", None) == finished_job and (
+                        id(p) not in self._child_pages or id(p) in self._popup_parents):
+                    reasons.setdefault(id(p), "판 종료")
+        mine.sort(key=lambda page: order[id(page)])
+        mine.sort(key=lambda page: id(page) not in reasons)  # 불필요한 팝업부터, 그 뒤 오래된 탭
+        previous = {id(page) for page in mine if getattr(page, "_jarvis_tab_job", None) is not self._tab_job}
+        visible_by_window: dict[int, Any] = {}
+        kept: Counter[str] = Counter()
         closed = 0
         refused = 0
-        wanted = mine[: len(pages) - cap]
-        for page in wanted:
+        popups = 0
+        quota_attempts = 0
+        for page in mine:
+            key = id(page)
+            reason = reasons.get(key)
+            if finished_job and (getattr(page, "_jarvis_created_for", None) != finished_job or not reason):
+                continue
+            if not reason and (not cap or cap < 0 or len(pages) - popups - quota_attempts <= cap):
+                break
+            if (key in ancestors or getattr(page, "_jarvis_created_for", None) in self._parked_browser_jobs
+                    or any(page is job[0] for job in self._parked_browser_jobs.values())):
+                kept["working_tab_or_parent"] += 1
+                continue
+            if key in self._ambiguous_pages:
+                kept["ambiguous_popup"] += 1
+                continue
+            if key in self._downloading or getattr(page, "_jarvis_pending_navigation", None) is not None:
+                kept["download_or_navigation"] += 1
+                continue
+            if not reason and key in self._child_pages and key not in self._popup_parents:
+                kept["unadopted_child"] += 1
+                continue
+            if not reason and key in previous and len(previous) <= cap:
+                kept["previous_job_at_cap"] += 1
+                continue
+            try:
+                title = _clean(page.title(), 60)
+            except Exception:
+                kept["unreadable_title"] += 1
+                continue
+            blank = False
+            if (finished_job and key not in self._child_pages and page.url == "about:blank"):
+                try:
+                    blank = page.evaluate("() => document.readyState === 'complete' && !document.body?.childNodes.length"
+                                          " && !document.scripts.length && frames.length === 0") is True
+                except Exception:
+                    pass
+            if (not blank and self._human_turn_tab(page)) or key in self._downloading:
+                kept["human_turn_or_unreadable"] += 1
+                continue
+            if (finished_job or getattr(page, "_jarvis_preserved_form", False)) and self._draft_state(page) not in {"empty", "ours"}:
+                page._jarvis_preserved_form = True
+                kept["human_form"] += 1
+                continue
+            # 사람의 앞 탭은 작업 탭과 다를 수 있다. 표시 여부를 확인할 수 없어도 보호한다.
+            if not self._background_tab(page, pages, visible_by_window):
+                kept["foreground_or_unknown"] += 1
+                continue
+            if key in self._downloading or getattr(page, "_jarvis_pending_navigation", None) is not None:
+                kept["download_or_navigation"] += 1
+                continue
+            if not reason:
+                quota_attempts += 1
             try:
                 page.close()
                 closed += 1
+                previous.discard(key)
+                try:
+                    self._forget_owned_target(page)
+                except sqlite3.Error:
+                    pass
+                if reason and reason != "판 종료":
+                    popups += 1
+                closed_tabs.append(f"탭 {pages.index(page)} {title or '(제목 없음)'} 닫음 · {reason or '램·설정 상한 초과'}")
+                if self.config.browser_max_tabs is None:
+                    cap = self._tab_limit(len(pages) - closed)
             except Exception:  # noqa: BLE001
                 refused += 1
                 continue
         # 「닫을 것이 없었다」와 「닫으려 했는데 못 했다」는 다른 말이다.
-        self._tab_census["wanted_to_close"] = len(wanted)
+        self._tab_census["wanted_to_close"] = closed + refused
+        self._tab_census["kept_by_reason"] = dict(kept)
+        self._tab_census["popups_closed_total"] = self._tab_census.get("popups_closed_total", 0) + popups
         self._tab_census["refused_to_close"] = refused
         self._tab_census["tabs"] = len(pages) - closed
+        self._tab_census["ours"] = len(mine) - closed
         self._tab_census["closed_total"] = int(self._tab_census.get("closed_total", 0)) + closed
         return closed
 
+    @stage_timing.browser.phase("navigate")
     def _goto_checked(self, page: Any, url: str) -> None:
-        self._claim_page(page)
         """이동하고, 문전박대면 몇 번 더 해 보고, 그래도 막히면 **막혔다고 한다.**
 
         막힌 화면에서 사람이 새로고침을 누르는 것과 같은 일이다. 다만 횟수를 묶는다
@@ -7745,6 +8856,57 @@ class BrowserWorker:
             ready_polls=ready["polls"], instruction=note,
         )
 
+    def remember_job_links(self, evidence: dict[str, Any]) -> None:
+        if not self._browser_job_id:
+            return
+        for key in ("results", "links"):
+            rows = evidence.get(key)
+            if isinstance(rows, list):
+                for row in rows:
+                    if isinstance(row, dict):
+                        self._remember_job_url(row.get("url") or row.get("href"))
+        self._remember_job_url(evidence.get("url"))
+
+    def _remember_job_url(self, url: Any) -> None:
+        if (isinstance(url, str) and len(url) <= 4096 and url.startswith(("http://", "https://"))
+                and len(self._job_addresses) < 50000):
+            self._job_addresses.add(url)
+
+    def _remember_job_page(self, page: Any) -> None:
+        if not self._browser_job_id:
+            return
+        try:
+            urls = page.evaluate("(limit) => Array.from(document.links).slice(0,limit).map(a => a.href)",
+                                 self._ORIGIN_LINKS_MAX)
+            self._last_observed_doc = (page, str(page.url))
+            self._remember_job_url(page.url)
+            if isinstance(urls, list):
+                for url in urls:
+                    self._remember_job_url(url)
+        except Exception:
+            pass
+
+    def _task_search(self, page: Any) -> dict[str, Any]:
+        from .external_search import private_query, requested_engine
+        task = self._browser_task.strip()[:500]
+        task = re.sub(r"https?://\S+|\S+@\S+|\S*[/\\]\S*", " ", task)
+        if private_query(task, getattr(getattr(self, "external_search", None), "known", None)):
+            raise ValueError("search_query_has_secret")
+        terms = re.findall(r"[가-힣a-zA-Z][가-힣a-zA-Z0-9-]*", task)
+        query = " ".join(w for w in terms[:12] if w not in {"찾아줘", "검색해", "정리해줘", "알려줘"})[:140]
+        if not query:
+            from .external_search import public_page
+            from .search_provider import public_link
+            for match in _WRITTEN_ADDRESS.finditer(self._browser_task):
+                if public_link(match[0]) and public_page(match[0]):
+                    query = urlparse(match[0]).hostname or ""
+                    break
+        if not query:
+            raise ValueError("search_terms_required")
+        if getattr(self, "external_search", None) is not None:
+            self.external_search.check_secrets(query)
+        return self._search(page, {"query": query, "engine": requested_engine(task, None) or "google"})
+
     def _open(self, page: Any, arguments: dict[str, Any], *, trusted: bool = False) -> dict[str, Any]:
         """`trusted` 는 **인자가 아니라 매개변수**다 — `_click(approved=...)` 과 같은 이유.
 
@@ -7752,30 +8914,60 @@ class BrowserWorker:
         모델이 `{"trusted": true}` 를 얹어도 여기까지 오지 않는다.
         """
         raw = str(arguments.get("url") or "").strip()
+        scoped = not trusted and getattr(self, "_search_scope", None) and raw in self._scoped_links
+        if marker := arguments.get("__closing_read"):
+            from .closing_read import _same_origin
+
+            target = marker.get("target") or {}
+            if (target.get("tag") != "a" or target.get("href") != raw or marker.get("url") != page.url
+                    or not _same_origin(page.url, raw)):
+                raise RuntimeError("closing_read_target_changed")
+            # 검색을 다시 하거나 날짜를 보정하면 관측한 링크의 다른 필터를 잃는다.
+            self._goto_checked(page, self._validate_url(raw))
+            ready = self._wait_until_operable(page)
+            if page.url != raw:
+                self._leave_wrong_page(page)
+                raise RuntimeError("closing_read_target_changed")
+            self._mark_visited(raw)
+            return self._evidence("opened", element_count=ready["count"], ready_ms=ready["ms"],
+                                  ready_polls=ready["polls"])
         if raw.lower().startswith("javascript:"):
             return self._follow_js_link(page, raw)
         url = self._validate_url(raw)
-        if not trusted:
-            # 여러 항목을 쌓아 보여 주는 주소면 그 항목 하나만 보는 주소로 연다(`single_item_view` 주석). 검토된 절차의 주소는 그대로.
-            url = single_item_view(url)
-        # ★ 검색 주소를 조립해 왔으면 **사람 방식으로 먼저 해 본다** (2026-08-13).
-        #   단, 검토된 절차의 주소는 손대지 않는다 — 그건 지어낸 것이 아니다.
-        self._doing = "open:search_like_a_person"
-        handed = None if trusted else self._search_like_a_person(page, url)
-        if handed is not None:
-            return handed
-        # ★ 글 번호를 지어낸 주소면, **지금 보는 목록에 있는 같은 제목의 진짜 주소**로 바꿔 연다 (`real_link_for` 주석).
-        #   엉뚱한 글(운영 기록에서는 성인 게시판)을 한 번도 띄우지 않고 간다. 못 찾으면 그대로 가고, 가서 틀리면
-        #   아래 `wrong_item_redirect` 가 되돌린다.
-        self._doing = "open:listed_address"
-        repaired = "" if trusted else self._listed_address_for(page, url)
+        observed = False
+        parts = urlparse(url)
+        needs_observed_url = bool(self._browser_job_id and not trusted and not scoped and
+                                  (parts.path not in {"", "/"} or parts.query or parts.fragment or parts.params))
+        if needs_observed_url:
+            written = set()
+            for match in re.finditer(r"""(?<![\w@/])(?:https?://|(?:[\w-]+\.)+[a-zA-Z]{2,}/)[^\s<>"'「」『』()\[\]]*""", self._browser_task):
+                address = match.group().rstrip(".,;:!?")
+                written.add(address if "://" in address else "https://" + address)
+            self._remember_job_page(page)
+            observed = (url in written or url in self._job_addresses
+                        or any(row.get("url") == url for row in self._last_results))
         asked_url = url
-        if repaired:
-            url = repaired
+        repaired = ""
+        if not trusted and not scoped and not observed:
+            self._doing = "open:listed_address"
+            repaired = self._listed_address_for(page, url)
+            if repaired:
+                url = repaired
+            elif needs_observed_url:
+                return self._task_search(page)
+            else:
+                url = single_item_view(url)
+                self._doing = "open:search_like_a_person"
+                handed = self._search_like_a_person(page, url)
+                if handed is not None:
+                    return handed
         rewrite: DateRewrite | None = None
         try:
             self._doing = "open:goto"
-            rewrite = self._goto_with_dates(page, url)
+            if scoped:
+                self._goto_checked(page, url)
+            else:
+                rewrite = self._goto_with_dates(page, url)
         except Exception as exc:
             # ★ 없는 주소로 갔다 = 주소를 **지어냈다.**
             #
@@ -7808,6 +9000,8 @@ class BrowserWorker:
             )
         self._doing = "open:wait_until_operable"
         ready = self._wait_until_operable(page)
+        if scoped:
+            self._check_scoped_landing(page, url)
         self._mark_visited(url)
         # 몇 개가 잡혔는지 증거에 남긴다. 0이면 정말로 조작할 게 없는 페이지이거나
         # (오류·차단 화면) 기다려도 안 그려진 것이고, 둘 다 사람이 알아야 한다.
@@ -8172,8 +9366,10 @@ class BrowserWorker:
         if not found:
             return False
         try:
-            page.locator("[data-jarvis-searchopen='1']").first.click(timeout=3000)
+            browser_input.click(page.locator("[data-jarvis-searchopen='1']").first, timeout=3000)
             return True
+        except browser_input.Prohibited:
+            raise
         except Exception:
             return False
         finally:
@@ -8322,6 +9518,77 @@ class BrowserWorker:
     #: 글을 적는 칸이 이만큼 있으면 그 화면은 **입력 폼**이다(`_SITE_SEARCH_JS` 의 pageIsForm 과 같은 값).
     _ENTRY_FORM_FIELDS = 12
 
+    def _record_job_fill(self, locator: Any, expected: str) -> None:
+        if not self._browser_job_id:
+            return
+        element = None
+        try:
+            element = locator.element_handle(timeout=1000)
+            frame = element.owner_frame()
+            marks = self._fill_maps.get(frame)
+            if marks is not None:
+                try:
+                    frame.evaluate("map => map instanceof WeakMap", marks)
+                except Exception:
+                    marks.dispose()
+                    marks = None
+            if marks is None:
+                marks = self._fill_maps[frame] = frame.evaluate_handle("() => new WeakMap()")
+            element.evaluate("""(el, [map, expected]) => {
+                if ((el.value ?? el.textContent) !== expected) return;
+                map.set(el, expected);
+                el.addEventListener('input', () => map.delete(el), {once:true});
+            }""", [marks, expected])
+        except Exception:
+            pass
+        finally:
+            if element is not None:
+                element.dispose()
+
+    def _draft_state(self, page: Any) -> str:
+        """입력값은 문서 안에서만 비교한다. 읽을 수 없는 칸은 사람에게 남긴다."""
+        own = False
+        try:
+            if not page.frames:
+                return "unknown"
+            for frame in page.frames:
+                script = """map => {
+                    let own = false;
+                    const roots = [document];
+                    for (const root of roots) {
+                        for (const el of root.querySelectorAll('*')) {
+                            if (el.shadowRoot) roots.push(el.shadowRoot);
+                            if (!el.matches('input,textarea,select,[contenteditable]')) continue;
+                            if (el.hasAttribute('contenteditable') && !el.isContentEditable) continue;
+                            if (el.matches('input[type=hidden],input[type=button],input[type=submit],input[type=reset],input[type=image]')) continue;
+                            if (el.matches('input[type=radio],input[type=checkbox]')) {
+                                if (el.checked !== el.defaultChecked) return 'human';
+                                continue;
+                            }
+                            if (el.matches('select') && !Array.from(el.options).some((o,i) =>
+                                o.selected !== (o.defaultSelected || (!el.multiple && i===0 && !el.querySelector('option[selected]'))))) continue;
+                            const value = el.value ?? el.textContent;
+                            if (map && map.has(el) && map.get(el) === value) own = true;
+                            else if (value !== (el.defaultValue ?? '') || el.matches('select')) return 'human';
+                        }
+                    }
+                    return own ? 'ours' : 'empty';
+                }"""
+                marks = self._fill_maps.get(frame)
+                try:
+                    state = frame.evaluate(script, marks)
+                except Exception:
+                    if marks is None:
+                        return "unknown"
+                    # 이동한 프레임에서는 옛 문서의 칸이 새 칸의 출처가 될 수 없다.
+                    state = frame.evaluate(script, None)
+                if state not in {"ours", "empty"}:
+                    return "human"
+                own |= state == "ours"
+        except Exception:
+            return "unknown"
+        return "ours" if own else "empty"
+
     def _is_entry_form(self, page: Any) -> bool:
         try:
             return int(page.evaluate(
@@ -8337,15 +9604,25 @@ class BrowserWorker:
           안내 「손으로 하려면 browser_fill 로 채워라」를 따라 모델이 **학교 이름 칸에** 회사 이름을 넣고 Enter 를 쳤다.
           틀린 안내는 벽보다 나쁘다. 폼 화면의 칸은 검색칸이 아니고, 사람도 이럴 때 새 탭을 연다 — 도구가 그렇게 한다.
         """
-        try:
-            return self._site_search_here(page, arguments)
-        except RuntimeError as exc:
-            if "site_search_box_not_found" not in str(exc) or not self._is_entry_form(page):
-                raise
+        draft = self._draft_state(page) if self._browser_job_id else "unknown"
+        if draft != "human":
+            try:
+                return self._site_search_here(page, arguments)
+            except RuntimeError as exc:
+                if "site_search_box_not_found" not in str(exc) or not self._is_entry_form(page):
+                    raise
         left = str(getattr(page, "url", "") or "")
         parsed = urlparse(left)
+        if draft in {"empty", "ours"}:
+            self._leaving_own_form = page if draft == "ours" else None
+            try:
+                page.goto(f"{parsed.scheme}://{parsed.netloc}/", wait_until="domcontentloaded", timeout=20000)
+            finally:
+                self._leaving_own_form = None
+            return self._site_search_here(page, arguments)
         fresh = None
         try:
+            page._jarvis_preserved_form = True
             fresh = self._new_page(home=False)
             fresh.goto(f"{parsed.scheme}://{parsed.netloc}/", wait_until="domcontentloaded", timeout=20000)
             self._page = fresh
@@ -8354,7 +9631,10 @@ class BrowserWorker:
             self._page = page
             if fresh is not None:
                 try:
-                    fresh.close()
+                    if (id(fresh) not in self._downloading and not self._human_turn_tab(fresh)
+                            and self._draft_state(fresh) in {"ours", "empty"}
+                            and self._background_tab(fresh, self._context.pages, {})):
+                        fresh.close()
                 except Exception:  # noqa: BLE001
                     pass
             raise RuntimeError(
@@ -8468,11 +9748,19 @@ class BrowserWorker:
         # 그래도 먼저 눌러 보는 이유: 눌러야 검색 UI 가 펼쳐지는 사이트가 있다.
         # 짧게 시도하고, 막히면 그냥 채운다.
         try:
-            box.click(timeout=2500)
+            browser_input.click(box, timeout=2500)
+        except browser_input.Prohibited:
+            raise
         except Exception:
             pass
         box.fill(query)
-        box.press("Enter")
+        self._record_job_fill(box, query)
+        selection = form_selection.before(box, key="enter", search=True)
+        if selection and selection.hold:
+            browser_input.check(box, "Enter")
+            return self._evidence("not_pressed", **selection.warning())
+        browser_input.press(box, "Enter")
+        form_selection.submitted(selection)
         # 사이트 검색은 이동일 수도, 그 자리에서 그리는 것일 수도 있다. 둘 다 기다린다.
         try:
             page.wait_for_load_state("domcontentloaded", timeout=15000)
@@ -8723,8 +10011,10 @@ class BrowserWorker:
         if not found:
             return False
         try:
-            page.locator("[data-jarvis-more='1']").first.click(timeout=5000)
+            browser_input.click(page.locator("[data-jarvis-more='1']").first, timeout=5000)
             return True
+        except browser_input.Prohibited:
+            raise
         except Exception:
             return False
         finally:
@@ -8752,19 +10042,23 @@ class BrowserWorker:
         if not query:
             raise ValueError("query_required")
         requested = str(arguments.get("engine") or "auto").lower()
+        if self._browser_job_id:
+            from .external_search import requested_engine
+            requested = requested_engine(self._browser_task, requested) or "google"
         tab = str(arguments.get("tab") or "all").lower()
         period = str(arguments.get("period") or "").lower()
         period = period if period in self._NAVER_PERIOD else ""
         limit = max(1, min(int(arguments.get("limit") or 12), 30))
         # 검색어에 site: 를 섞어 보내는 일이 잦다(실측). 네이버는 그 연산자를 모르므로
         # 조용히 빈손으로 돌아오고, 모델은 "그 사이트에는 없다"로 잘못 읽는다.
-        # 여기서 떼고, 대신 tab 을 쓰라고 알려 준다.
-        stripped = _SITE_OPERATOR.sub("", query).strip()
-        site_hint = ""
-        if stripped and stripped != query:
-            site_hint = _SITE_OPERATOR.search(query).group(1)  # type: ignore[union-attr]
-            query = stripped
+        # 네이버 검색창에서만 떼고, 후보와 도착지의 도메인 조건은 남긴다.
         fingerprint = f"{requested}|{tab}|{period}|{query}"
+        scope = SearchScope.parse(query)
+        if scope or self._search_scope:
+            self._last_results = []
+        self._search_scope = scope
+        self._scoped_sources.clear()
+        self._scoped_links.clear()
         repeated = fingerprint in self._recent_queries
         self._recent_queries.append(fingerprint)
         del self._recent_queries[:-12]
@@ -8782,7 +10076,11 @@ class BrowserWorker:
         self._searched_before = True
         self._reads_since_search = 0
         preferred = self._search_engines(query, requested)
-        engines, cooling = self._engine_order(preferred)
+        single = bool(arguments.get("_single_search_engine"))
+        allowed = preferred if not single or preferred[0] == "google" else preferred[:1]
+        engines, cooling = self._engine_order(allowed)
+        if single and preferred[0] != "google":
+            engines = engines[:1]
         # 건너뛴 것도 시도 기록이다. 안 적으면 "빙을 왜 안 썼는지"가 사라진다.
         attempts: list[dict[str, str]] = [
             {"engine": engine, "status": "skipped", "seen": "cooldown"} for engine in cooling
@@ -8790,9 +10088,13 @@ class BrowserWorker:
         # 0건으로 돌아온 엔진의 보고. 다음 엔진도 못 주면 이것을 돌려준다.
         came_back_empty: dict[str, Any] | None = None
         for engine in engines:
+            engine_query = (scope.terms or scope.domain) if scope and engine == "naver" else query
+            from .external_search import SearchSecretError, private_query
+            if private_query(engine_query, getattr(getattr(self, "external_search", None), "known", None)):
+                raise SearchSecretError()
             self._goto_page(
                 page,
-                self._search_url(engine, query, tab, period),
+                self._search_url(engine, engine_query, tab, period),
                 wait_until="domcontentloaded",
             )
             # 검색 결과도 스크립트가 그린다. `domcontentloaded` 직후에 세면 0개가
@@ -8803,7 +10105,7 @@ class BrowserWorker:
                 attempts.append({"engine": engine, "status": "blocked", "seen": "immediately"})
                 continue
             # 검색창·탭이 아니라 **결과**가 그려지기를 기다린다.
-            settled = self._wait_for_results(page, limit=limit)
+            settled = self._wait_for_results(page, limit=30 if scope else limit)
             if settled["blocked"]:
                 # ★ 늦게 온 봇 검사. 위 검사를 통과했다고 안심하면 안 된다 —
                 # 실측(2026-08-07)에서 검사 화면은 문서보다 **4초 뒤**에 왔고,
@@ -8816,6 +10118,10 @@ class BrowserWorker:
             self._blocked_engines.pop(engine, None)
             attempts.append({"engine": engine, "status": "ok"})
             results = _without_videos(settled["results"], query, tab)
+            if scope:
+                self._scoped_sources.add(str(page.url))
+                results = [dict(row, rank=i) for i, row in enumerate(scope.ranked(results)[:limit], 1)]
+                self._scoped_links.update(row["url"] for row in results)
             # ★ 빈 결과로 **쓸 수 있던 결과를 덮지 않는다.**
             #
             # 실측(2026-08-10): 4건짜리 결과를 받아 둔 뒤 질의를 바꿔 가며 8번을
@@ -8829,7 +10135,7 @@ class BrowserWorker:
             #   그걸 답 상자로 집어, 검색 두 번이 「근거 2개 실제로 읽음」이 됐다 — 읽기가 끝난 줄 안 계획이 파일 단계로 넘어가
             #   기사를 열려던 걸음을 두 번 막았고, 본문 0개로 문서를 썼다.
             try:
-                answer_box = _clean_answer_box(page.evaluate(_SERP_ANSWER_BOX_JS)) if tab == "all" else ""
+                answer_box = _clean_answer_box(page.evaluate(_SERP_ANSWER_BOX_JS)) if tab == "all" and not scope else ""
             except Exception:  # noqa: BLE001 — 답 상자는 거들 뿐이다
                 answer_box = ""
             found = self._evidence(
@@ -8843,11 +10149,12 @@ class BrowserWorker:
                 # 전부 리다이렉트 래퍼였다(빙). 고를 정보가 화면에 없었다.
                 results=results,
                 result_count=len(results),
-                query=query,
+                query=scope.terms if scope and engine == "naver" else query,
                 engine=engine,
                 tab=tab,
                 **({"period": period} if period else {}),
-                **({"site_operator_removed": site_hint} if site_hint else {}),
+                **({"site_domain": scope.domain} if scope else {}),
+                **({"site_operator_removed": scope.domain} if scope and engine == "naver" else {}),
                 requested_engine=requested,
                 # 쿨다운으로 순서를 바꾼 뒤의 첫째가 아니라 **원래 1순위**와 견준다.
                 # 빙을 건너뛰고 네이버로 갔으면 그건 분명히 폴백이다 — 재정렬한
@@ -8876,7 +10183,7 @@ class BrowserWorker:
             #   129번 중 68번이 그랬고(마우스 이름 33번 중 28번 · 화면은 다 그려져 있었다), 「결과가 없다」를 받은 모델은 77번 중
             #   41번을 다시 검색했다. 흔한 상품 이름에 「결과가 없다」는 사실이 아니다. 다음 엔진이 있으면 거기서 한 번 더 본다.
             #   탭(블로그 · 뉴스 …)은 그 엔진의 것이라 넘기지 않는다 — 시킨 것과 다른 것을 찾아 오게 된다.
-            if results or tab != "all" or engine == engines[-1] or answer_box:
+            if results or single or tab != "all" or engine == engines[-1] or answer_box:
                 return found
             attempts[-1] = {"engine": engine, "status": "empty"}
             came_back_empty = found
@@ -8917,7 +10224,7 @@ class BrowserWorker:
         if not results:
             return (
                 "결과가 없다. 같은 질의를 다시 보내지 말고 낱말을 바꾸거나 "
-                "tab(blog·cafe·news·kin)·engine 을 지정해라. site: 연산자는 쓰지 마라."
+                "tab(blog·cafe·news·kin)·engine 을 지정해라. 요청한 도메인 조건은 유지해라."
             )
         unread = [item["rank"] for item in results if not item.get("visited")]
         base = (
@@ -9013,27 +10320,8 @@ class BrowserWorker:
 
     @staticmethod
     def _search_engines(query: str, requested: str) -> list[str]:
-        """어느 엔진으로 갈 것인가.
-
-        ★ 2026-08-12 실측으로 전제가 뒤집혔다. 예전 지식은 "빙·구글은 상시 차단"이라
-        국내는 네이버, 해외는 빙이었다. 그런데 그 차단은 **Playwright 가 띄운 크롬**
-        (자동화 모드)에서 잰 것이었다. 진짜 크롬에 붙기 시작하자 같은 질의로:
-
-            구글   ok · 결과 8건 · 폴백 없음   (langchain.com 등 영어권 원문)
-            빙     여전히 막힘 → 네이버 폴백
-            네이버 ok
-
-        쿠팡과 정확히 같은 이야기다 — 사이트가 아니라 우리가 문제였다.
-
-        그래서 **기본은 구글**, 국내 정보는 네이버다. 갈림은 질의의 성격으로 본다:
-        한국어이면서 기술어가 아니면 국내 이야기(후기·업체·지역·제도)일 가능성이
-        높고, 그건 네이버가 낫다. 빙은 아직 막히므로 폴백 맨 뒤로 보낸다.
-        """
-        if requested in {"naver", "bing", "google"}:
-            primary = requested
-        else:
-            has_korean = bool(re.search(r"[가-힣]", query))
-            primary = "naver" if has_korean and not _TECHNICAL_SEARCH.search(query) else "google"
+        """사람이 정한 엔진을 먼저 쓰고, 기본은 구글 다음 네이버다."""
+        primary = requested if requested in {"naver", "bing", "google"} else "google"
         fallbacks = {
             "naver": ["naver", "google"],
             "google": ["google", "naver"],
@@ -9863,6 +11151,16 @@ class BrowserWorker:
             match["url"] = landed
             self._mark_visited(landed)
 
+    def _check_scoped_landing(self, page, url):
+        try:
+            valid = self._search_scope.landed(url, str(page.url), page.title())
+        except Exception:
+            valid = False
+        if not valid:
+            self._leave_wrong_page(page)
+            raise RuntimeError("search_target_changed — 검색 조건과 도착 페이지를 대조할 수 없습니다.")
+        self._scoped_sources.add(str(page.url))
+
     def _open_result(self, page: Any, arguments: dict[str, Any]) -> dict[str, Any]:
         """마지막 검색 결과의 N번째로 들어간다.
 
@@ -9871,6 +11169,7 @@ class BrowserWorker:
         번호도 달라진다. 순위는 검색 한 번 동안 변하지 않는다.
         """
         rank = int(arguments.get("rank") or 0)
+        scope = getattr(self, "_search_scope", None)
         if self._results_are_someone_elses(page):
             # 남의 순위다. 조용히 쓰면 지목한 사이트를 두고 딴 데를 연다.
             self._last_results = []
@@ -9899,6 +11198,9 @@ class BrowserWorker:
             #
             # 도구가 사람처럼 다닌 것을 벌준 셈이다. 화면을 보면 되는 일이다.
             recovered = self._recover_results_for_open(page, limit=15)
+            if scope and urldefrag(str(page.url))[0] in {urldefrag(s)[0] for s in self._scoped_sources}:
+                recovered = [dict(row, rank=i) for i, row in enumerate(scope.ranked(recovered), 1)]
+                self._scoped_links.update(row["url"] for row in recovered)
             if recovered:
                 self._last_results = recovered
                 self._remember_results_origin(page)
@@ -9945,8 +11247,25 @@ class BrowserWorker:
         #
         # ★ 날짜도 여기서 갈아 끼운다. 목록이 준 상세 주소는 **목록을 그린 날**의
         #   날짜를 달고 있어서(야놀자 `checkInDate`), 그대로 열면 엉뚱한 밤을 읽는다.
-        rewrite = self._goto_with_dates(page, url)
+        if scope and raw_url in self._scoped_links:
+            url = self._validate_url(raw_url)
+            self._goto_checked(page, url)
+            rewrite = None
+        else:
+            rewrite = self._goto_with_dates(page, url)
         ready = self._wait_until_operable(page)
+        if scope and raw_url in self._scoped_links:
+            self._check_scoped_landing(page, url)
+        elif raw_url in getattr(self, "_external_links", ()):
+            # 바깥 검색이 준 주소도 크롬 검색 결과처럼 열되, 다른 사이트 · 로그인 화면으로 넘어가면 읽은 자료로 세지 않는다(11-30 검토 #2).
+            try:
+                landed = SearchScope.for_url(raw_url).landed(raw_url, str(page.url), page.title())
+            except Exception:
+                landed = False
+            if not landed:
+                self._leave_wrong_page(page)
+                raise RuntimeError("external_result_redirected — 바깥 검색 결과가 다른 곳(다른 사이트 · 로그인 화면)으로 넘어갔다. "
+                                   "다른 결과를 열어라.")
         self._mark_visited(url)
         match["visited"] = True
         self._remember_where_it_landed(page, match, raw_url)
@@ -10117,7 +11436,7 @@ class BrowserWorker:
         # ⚠ 여기만 올리면 아무것도 안 바뀐다. `agent._bounded_transcript` 가 도구
         # 결과 하나를 따로 자른다(`_TOOL_RESULT_MAX_CHARS`). 두 값은 같이 움직여야
         # 한다 — 오늘만 세 번째로 만나는 "상한이 여러 군데" 자리다.
-        max_chars = max(500, min(int(arguments.get("max_chars") or 20000), 30000))
+        max_chars = max(500, min(int(arguments.get("max_chars") or EXTRACT_DEFAULT_CHARS), 30000))
         # ★ 유튜브 영상 페이지는 「뽑기」로 와도 자막을 준다 (2026-10-31 · 판 7aebb25a: 뽑기 세 번이 2만 자 상한에 22분에서 끊김).
         if _is_youtube_watch(str(getattr(page, "url", "") or "")):
             terms = arguments.get("find") if isinstance(arguments.get("find"), list) else None
@@ -10175,6 +11494,9 @@ class BrowserWorker:
             if not found.get("text"):
                 continue
             found["frame"] = label
+            if found.get("table_snapshot") and index and not self._table_frame_visible(frame):
+                found.pop("table_snapshot")
+            found["table_frame"] = index
             if best is None or int(found.get("score") or 0) > int(best.get("score") or 0):
                 best = found
             if index == 0:
@@ -10221,16 +11543,18 @@ class BrowserWorker:
         if best is None:
             # 본문을 못 고르면 조용히 빈 값을 주지 않는다 — 그러면 "글이 없는 페이지"로
             # 읽혀 모델이 엉뚱한 결론을 낸다. 보이는 글 전체로 물러서고 그렇다고 말한다.
-            fallback = self._read(page, {"max_chars": max_chars})
+            fallback = self._read(page, {"max_chars": max_chars, "offset": arguments.get("offset", 0)})
             image_body = self._image_body_note(str(fallback.get("text") or ""), big_images, tall_images)
             return self._evidence(
                 "extracted",
                 text=fallback.get("text", ""),
                 char_count=int(fallback.get("char_count") or 0),
+                **{key: fallback[key] for key in ("has_more", "next_offset", "offset") if key in fallback},
                 **({"image_body": True, "big_images": big_images, "tall_images": tall_images, "image_body_note": image_body} if image_body else {}),
                 selector="",
                 fell_back=True,
-                note="본문 영역을 특정하지 못해 보이는 글 전체를 돌려준다 — 메뉴·추천글이 섞여 있다.",
+                note="본문 영역을 특정하지 못해 보이는 글 전체를 돌려준다 — 메뉴·추천글이 섞여 있다."
+                     + (" " + fallback["note"] if fallback.get("note") else ""),
             )
 
         # 먼저 다듬고 **그다음에** 자른다. 반대로 하면 "얼마나 남았나"를 셀 수가 없다
@@ -10287,6 +11611,8 @@ class BrowserWorker:
             ),
             selector=_clean(best.get("selector"), 120),
             frame=best.get("frame", ""),
+            **({"_table_snapshot": best["table_snapshot"], "table_frame": best["table_frame"]}
+               if best.get("table_snapshot") and not merged_from else {}),
             link_ratio=best.get("link_ratio", 0),
             fell_back=False,
             read_so_far=self._reads_since_search,
@@ -10565,6 +11891,9 @@ class BrowserWorker:
         limit = max(1, min(int(arguments.get("limit") or 30), 100))
         contains = _clean(arguments.get("contains"), 100).lower()
         scope = str(arguments.get("same_site") or "any").lower()
+        search_scope = getattr(self, "_search_scope", None)
+        if search_scope and str(page.url) not in self._scoped_sources:
+            search_scope = None
         try:
             here = _host_of_url(str(page.url or ""))
         except Exception:
@@ -10573,7 +11902,7 @@ class BrowserWorker:
         seen: dict[str, dict[str, Any]] = {}
         for index, frame in enumerate(self._frames_of(page)):
             try:
-                rows = frame.evaluate(_COLLECT_LINKS_JS)
+                rows = frame.evaluate(_COLLECT_LINKS_JS, True) if search_scope else frame.evaluate(_COLLECT_LINKS_JS)
             except Exception:
                 continue
             for row in rows or []:
@@ -10581,6 +11910,8 @@ class BrowserWorker:
                 if not url.startswith(("http://", "https://")):
                     continue
                 text = _clean(row.get("text"), 160)
+                if search_scope and not search_scope.accepts(url, text):
+                    continue
                 if contains and contains not in text.lower() and contains not in url.lower():
                     continue
                 host = _host_of_url(url)
@@ -10596,16 +11927,20 @@ class BrowserWorker:
                     "url": url,
                     "domain": host,
                     "text": text or url,
+                    **({"nearby": _clean(row.get("nearby"), 240)} if search_scope else {}),
                     "inside": inside,
                     **({"visited": True} if key in self._visited else {}),
                     **({"frame": self._frame_label(frame, index)} if index else {}),
                 }
-                if len(seen) >= limit:
+                if not search_scope and len(seen) >= limit:
                     break
-            if len(seen) >= limit:
+            if not search_scope and len(seen) >= limit:
                 break
 
         links = list(seen.values())
+        if search_scope:
+            links = search_scope.ranked(links)[:limit]
+            self._scoped_links.update(row["url"] for row in links)
         if not links:
             # 링크 0개는 "갈 데가 없다"와 "아직 안 그려졌다"와 "차단"을 뭉갠다.
             return self._evidence("links", links=[], link_count=0, same_site=scope,
@@ -10621,12 +11956,37 @@ class BrowserWorker:
             ),
         )
 
+    @stage_timing.browser.phase("find_element")
+    def _find_rows(
+        self, page: Any, text: str, *, limit: int = 0, member_ref: str = "",
+    ) -> list[dict[str, Any]]:
+        """명시적 질의는 전체 줄, 자동 첨부는 누를 것이 있는 줄만 지정한 수까지 읽는다."""
+        groups = []
+        for index, frame in enumerate(self._frames_of(page)):
+            found = self._frame_elements_fast(
+                frame, frame_label=self._frame_label(frame, index), frame_index=index,
+                budget=_MAX_SCAN, start=0, include_box=False, row_of=text,
+                row_limit=limit - len(groups) if limit else 0, member_ref=member_ref,
+            )
+            if found is None:
+                if limit:  # 없어진 프레임 때문에 원래 클릭이나 찾기 결과를 잃지 않는다.
+                    continue
+                raise RuntimeError("row_query_scan_failed")
+            groups.extend(found)
+            if limit and len(groups) >= limit:
+                break
+        return groups
+
     def _find(self, page: Any, arguments: dict[str, Any]) -> dict[str, Any]:
         """스냅샷에서 글자로 찾는다 — 200개를 다 읽지 않고.
 
         전체 스냅샷은 요소 100~200개짜리 덤프라, 버튼 하나를 찾으려고 그걸 통째로
         컨텍스트에 넣으면 정작 읽어야 할 본문이 밀려난다. 여기서는 걸린 것만 준다.
         """
+        row_of = _clean(arguments.get("row_of"), 200)
+        if row_of:
+            groups = self._find_rows(page, row_of)
+            return self._evidence("found_in_row" if groups else "not_found", row_of=row_of, rows=groups)
         query = _clean(arguments.get("query"), 200)
         if not query:
             raise ValueError("query_required")
@@ -10683,6 +12043,10 @@ class BrowserWorker:
         # 그런데 훑은 것이 0개면 그건 "이 이름으로는 없다"조차 아니다 — 아직 안
         # 그려졌거나 차단 화면이다. 그 셋을 `_why_empty` 가 가른다.
         why = self._why_empty(page, scanned=len(rows))
+        if not use_regex and why["empty_reason"] == "absent":
+            groups = self._find_rows(page, query, limit=min(5, limit))
+            if groups:
+                return self._evidence("found_in_row", query=query, rows=groups)
         near = [] if use_regex else _near_find_candidates(query, rows)
         if near and why["empty_reason"] == "absent":
             listed = " · ".join(f"{row.get('ref')} 「{_clean(row.get('name'), 40)}」({row.get('tag') or '요소'})" for row in near)
@@ -10925,6 +12289,9 @@ class BrowserWorker:
         stamp_refs: bool = True,
         group_cap: int = 0,
         on_screen: bool = False,
+        row_of: str = "",
+        row_limit: int = 0,
+        member_ref: str = "",
     ) -> list[dict[str, Any]] | None:
         """프레임 하나를 **브라우저 안에서 한 번에** 훑는다. 못 하면 None.
 
@@ -10934,8 +12301,11 @@ class BrowserWorker:
         """
         script = """
         (args) => {
-          const { selector, maxScan, maxDeepScan, budget, start, includeBox, stamp, stampRefs, groupCap, withScreen,
+          const { selector, start, includeBox, stampRefs, groupCap, withScreen,
                   floor, isMain } = args;
+          const maxScan = args.rowOf ? Infinity : args.maxScan;
+          const maxDeepScan = args.rowOf ? Infinity : args.maxDeepScan;
+          const budget = args.rowOf ? Infinity : args.budget;
           const clean = (value, max) => {
             const text = (value == null ? "" : String(value)).replace(/\\s+/g, " ").trim();
             return text.length > max ? text.slice(0, max) : text;
@@ -10960,7 +12330,8 @@ class BrowserWorker:
           // 내준 ref 가 그 자리에서 어긋난다. 오늘 그것 때문에 두 번 깨졌다
           // (invalid_element_ref, 그리고 옵션 표식이 스냅샷 번호를 덮어쓴 것).
           // 번호는 **사람·모델에게 목록을 내줄 때만** 새로 매긴다.
-          const mark = "__jarvis_" + stamp;   // 호출마다 새 표식 (지난 표식과 안 섞이게)
+          /* ROW_TEXT */
+          const picked = new WeakSet();
           // ★ 새로 번호를 매기기 전에 **옛 번호표를 전부 뗀다** (2026-08-11).
           //
           // 붙이기만 하고 안 뗐더니 같은 번호가 여러 노드에 남았다. 화면이 다시
@@ -10981,8 +12352,8 @@ class BrowserWorker:
           // 새 문서(이동·새로 고침)는 1부터 다시 센다. 번호가 문서 순서와 어긋날 수 있다 — 목록은 여전히 문서 순서로 준다.
           let high = Number(floor) || 0;
           const usedRefs = new Set();
+          const firstLook = !document.__jarvisRefDoc;
           if (stampRefs) {
-            const firstLook = !document.__jarvisRefDoc;
             document.__jarvisRefDoc = true;
             if (firstLook && isMain) high = 0;
             for (const old of document.querySelectorAll("[data-jarvis-ref]")) {
@@ -10993,7 +12364,7 @@ class BrowserWorker:
             }
           }
           // 담은 것을 **품고 있는** 조상에 표시해 둔다 — 「이미 담은 것을 품었나」를 담은 것 수만큼 되묻지 않게.
-          const holds = mark + "_holds";
+          const holds = new WeakSet();
           // ★ 칸의 이름은 **그 칸에 붙은 라벨**이다 (2026-10-07 폼 벤치 둘째 판).
           //
           // `<label for>` 를 한 번도 읽지 않았다. 라벨이 붙은 빈 칸은 속성에도 안에도 글이 없으니 부모의 글을 빌렸고,
@@ -11042,7 +12413,7 @@ class BrowserWorker:
           };
           const ancestorPicked = (el) => {
             for (let p = el.parentElement, i = 0; p && i < 30; p = p.parentElement, i++) {
-              if (p[mark]) return true;
+              if (picked.has(p)) return true;
             }
             return false;
           };
@@ -11091,8 +12462,8 @@ class BrowserWorker:
               }
               usedRefs.add(ref);
             }
-            el[mark] = true;
-            for (let p = el.parentElement; p && !p[holds]; p = p.parentElement) p[holds] = true;
+            picked.add(el);
+            for (let p = el.parentElement; p && !holds.has(p); p = p.parentElement) holds.add(p);
             const tag = el.tagName.toLowerCase();
             // ★ 이름이 없으면 모델은 그 요소를 **고를 수가 없다.** 목록에 담아 놓고
             // 이름을 안 주면 "(이름없음)" 스물일곱 개가 되고, 그건 안 담은 것과 같다.
@@ -11116,10 +12487,11 @@ class BrowserWorker:
             // 값(value)이 이름인 것은 누르는 단추뿐이다(<input type=submit value="검색">). 글을 넣는 칸의 값은 **내용**이라 이름이 아니다 —
             // 서버가 값을 채워 내려보낸 라벨 없는 폼에서 칸 이름이 「010-0000-0101」이 됐고, 같은 이름의 칸을 가려 줄 수도 없었다(2026-10-07).
             if (!clean(name, 10)) name = el.innerText || (writable ? "" : el.getAttribute("value")) || "";
+            let borrowedText = "";
             if (!clean(name, 10)) {
               for (let p = el.parentElement, i = 0; p && i < 4; p = p.parentElement, i++) {
                 const near = clean(p.innerText, 60);
-                if (near) { name = near + " 안의 " + tag; break; }
+                if (near) { borrowedText = near; name = near + " 안의 " + tag; break; }
               }
             }
             const item = {
@@ -11134,6 +12506,7 @@ class BrowserWorker:
                 !!el.closest("fieldset[disabled]"),
             };
             if (capped) item.capped = true;
+            if (stampRefs && borrowedText) item._borrowed = borrowedText;
             // 같은 줄의 다른 것(라디오·단추·직접 만든 드롭다운)에는 줄 머리를 문맥으로 붙인다 — 「어느 줄의 삭제인가」.
             if (rowHead && item.name !== rowHead) item.row = rowHead;
             // 라벨이 이름이 됐으면 칸 안의 흐린 글(placeholder)은 따로 준다 — 그 글로 찾는 일이 계속 되게.
@@ -11174,6 +12547,16 @@ class BrowserWorker:
               if (["date", "datetime-local", "month", "time", "week"].includes(kind)) item.format = {
                 "date": "YYYY-MM-DD", "datetime-local": "YYYY-MM-DDTHH:MM", "month": "YYYY-MM", "time": "HH:MM", "week": "YYYY-Www",
               }[kind];
+            } else if (el.isContentEditable && !(el.parentElement && el.parentElement.isContentEditable)) {
+              // ★ 글 쓰는 칸(contenteditable)의 값도 준다 — **그 칸 자신의 글만** (2026-11-26 인스타 캡션).
+              //   예전엔 input · textarea 만 값을 줬다. 캡션 칸은 이름(「캡션 추가...」)뿐이라 모델이 browser_read 로 화면 글을 읽었고,
+              //   캡션 밑에 열린 해시태그 추천 목록(#클로드코드 · #클로드스튜디오 …)까지 캡션 끝으로 읽었다.
+              //   길면 앞 · 뒤를 다 보이게 자른다 — 「끝이 무엇인가」를 확인하는 일이 많다.
+              const own = clean(el.innerText, 100000);
+              if (own && clean(own, 180) !== item.name) {
+                item.value = own.length > 160 ? own.slice(0, 80) + " … " + own.slice(-76) : own;
+                if (own.length > 160) item.value_length = own.length;
+              }
             }
             const href = el.getAttribute("href");
             if (href) {
@@ -11240,9 +12623,9 @@ class BrowserWorker:
             const all = Array.from(document.querySelectorAll("body *")).slice(0, maxDeepScan);
             for (const el of all) {
               if (out.length >= budget) break;
-              if (el[mark] || ancestorPicked(el)) continue;
+              if (picked.has(el) || ancestorPicked(el)) continue;
               // 이미 담은 것을 품고 있으면 그건 껍데기다 — 안쪽 것이 진짜 대상이다.
-              if (el[holds]) continue;
+              if (holds.has(el)) continue;
               if (!visible(el) || !looksClickable(el) || !worthShowing(el)) continue;
               take(el, overGroupCap(el));
             }
@@ -11256,6 +12639,15 @@ class BrowserWorker:
           //     ② 가지가 그 칸의 줄 하나뿐이면(제목과 줄들이 나란히 놓인 폼), 앞쪽 형제 가운데 칸을 품지 않은 가장 가까운 글이다.
           //   같은 이름의 칸들이 전부 같은 묶음 이름을 받으면 가려 주는 것이 없으니 붙이지 않는다.
           const FIELDS = "input, textarea, select";
+          const branchBelow = (el, stop) => {
+            let branch = el;
+            for (let parent = __parentOf(el); parent; parent = __parentOf(parent)) {
+              if (stop(parent, branch)) return branch;
+              branch = parent;
+            }
+            return null;
+          };
+          /* ROW_QUERY */
           const plainField = (item) => (item.tag === "textarea" || item.tag === "select" ||
             (item.tag === "input" && !["submit", "button", "reset", "image", "hidden", "file"].includes(item.type || "text")));
           const firstLine = (el) => {
@@ -11275,9 +12667,8 @@ class BrowserWorker:
             const labels = group.map((i) => {
               const el = outEls[i];
               const others = group.filter((o) => o !== i).map((o) => outEls[o]);
-              let branch = el, common = el.parentElement;
-              while (common && !others.some((o) => common.contains(o))) { branch = common; common = common.parentElement; }
-              if (!common) return "";
+              const branch = branchBelow(el, parent => others.some(o => parent.contains(o)));
+              if (!branch) return "";
               const own = clean(String(out[i].name).split(" 안의 ")[0], 40);
               if (branch !== el && branch.querySelectorAll(FIELDS).length > 1) {
                 const head = firstLine(branch);
@@ -11293,12 +12684,59 @@ class BrowserWorker:
             if (new Set(labels).size < 2) continue;
             group.forEach((i, n) => { if (labels[n]) out[i].group = labels[n]; });
           }
+          // ★ **이름을 빌려 온 단추 · 링크도 같은 이름이 여럿이면 그 줄의 이름을 붙인다** (2026-12-01 대표 CGV 판).
+          //   CGV 극장 찾기: 줄마다 이름 없는 화살표(>)가 있고 가장 가까운 글이 「운영중」 배지라, 극장 20개의 화살표가 전부
+          //   「운영중 안의 button」이었다 — 모델은 여수웅천 줄의 것을 고를 근거가 없었고 「극장 상세로 못 갔다」로 끝났다.
+          //   위 칸 장치와 같은 구조(갈라지는 가지)로 찾되, 묶음 이름은 가지의 첫 줄이 아니라 **그 가지에만 있는 첫 글**이다 —
+          //   줄마다 맨 앞에 같은 숨은 글(별 단추의 「즐겨찾기」)이 있어 첫 줄은 스무 줄이 다 같았다.
+          //   글은 화면 줄이 아니라 **글 조각(텍스트 노드)** 단위로 본다 — 별 단추 글과 극장 이름이 한 줄에 붙으면 「즐겨찾기광양」이 된다.
+          const linesOf = (el) => {
+            const parts = [];
+            const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            for (let node = walker.nextNode(); node && parts.length < 80; node = walker.nextNode()) {
+              const host = node.parentElement;
+              if (!host || !host.getClientRects().length) continue;
+              const t = clean(node.textContent, 40);
+              if (t) parts.push(t);
+            }
+            return parts;
+          };
+          const borrowed = new Map();
+          out.forEach((item, i) => {
+            if (plainField(item) || !String(item.name || "").includes(" 안의 ")) return;
+            const key = item.tag + "|" + item.name;
+            if (!borrowed.has(key)) borrowed.set(key, []);
+            borrowed.get(key).push(i);
+          });
+          for (const group of borrowed.values()) {
+            // 61개부터는 건너뛴다 — 묶음마다 n² 가지 찾기(아스트라 12-01: 1,000개에 441ms).
+            if (group.length < 2 || group.length > 60) continue;
+            const branches = group.map((i) => {
+              const el = outEls[i];
+              const others = group.filter((o) => o !== i).map((o) => outEls[o]);
+              const branch = branchBelow(el, parent => others.some(o => parent.contains(o)));
+              return branch !== el ? branch : null;
+            });
+            const sets = branches.map((b) => new Set(b ? linesOf(b) : []));
+            const counts = new Map();
+            for (const lines of sets) {
+              for (const line of lines) counts.set(line, (counts.get(line) || 0) + 1);
+            }
+            const labels = sets.map((lines) => {
+              for (const line of lines) if (counts.get(line) === 1) return line;
+              return "";
+            });
+            if (new Set(labels).size < 2) continue;
+            group.forEach((i, n) => { if (labels[n]) out[i].group = labels[n]; });
+          }
           return { rows: out, high };
         }
         """
         # 번호의 최댓값은 **페이지 단위로** 이어 간다 — 프레임마다 따로 세면 두 프레임에 같은 번호가 생긴다.
         highs = self.__dict__.setdefault("_ref_high", {})
         page_key = id(getattr(frame, "page", None) or frame)
+        if row_of:
+            script = script.replace("/* ROW_TEXT */", _ROW_TEXT_JS).replace("/* ROW_QUERY */", _ROW_QUERY_JS)
         try:
             raw = frame.evaluate(
                 _deep_js(script),
@@ -11309,19 +12747,21 @@ class BrowserWorker:
                     "budget": budget,
                     "start": start,
                     "includeBox": include_box,
-                    # 표식이 호출마다 달라야 한다. 같은 노드에 지난 표식이 남아 있으면
-                    # 두 번째 스냅샷이 "이미 담았다"고 오판한다.
-                    "stamp": f"{int(time.time() * 1000)}_{start}",
                     "stampRefs": bool(stamp_refs),
                     "groupCap": max(0, int(group_cap)),
                     "withScreen": bool(on_screen),
                     "floor": int(highs.get(page_key, 0)),
                     "isMain": frame_index == 0,
+                    "rowOf": row_of,
+                    "rowLimit": row_limit,
+                    "memberRef": member_ref,
                 },
             )
         except Exception:
             return None
         if isinstance(raw, dict):
+            if row_of and frame_index == 0 and raw.get("firstLook"):
+                self._ref_memory.clear()
             if stamp_refs:
                 try:
                     highs[page_key] = int(raw.get("high") or 0)
@@ -11335,6 +12775,15 @@ class BrowserWorker:
         for item in raw:
             item["frame"] = frame_label
             item["frame_index"] = frame_index
+            if row_of:
+                if not isinstance(item.get("found_in_row"), list):
+                    return None
+                for control in item["found_in_row"]:
+                    anchor = control.pop("_borrowed", "")
+                    if anchor:
+                        self._ref_memory.setdefault(control["ref"], {})["row_anchor"] = row_of
+                    elif control["ref"] in self._ref_memory:
+                        self._ref_memory[control["ref"]].pop("row_anchor", None)
         return raw
 
     @staticmethod
@@ -11463,7 +12912,22 @@ class BrowserWorker:
         `find` 가 있으면(「뽑기」로 왔을 때) 그 낱말이 든 줄과 앞뒤 두 줄만. 길면 `offset` 으로 이어 읽는다.
         """
         try:
-            pairs = page.evaluate(_YOUTUBE_TRANSCRIPT_JS) or []
+            opened = False
+            previous = None
+            with ExitStack() as handles:
+                for _ in range(2):
+                    handle = page.evaluate_handle(_TRANSCRIPT_OPENER_JS)
+                    handles.callback(handle.dispose)
+                    button = handle.as_element()
+                    if not button or previous and button.evaluate("(b, prev) => b === prev", previous):
+                        break
+                    browser_input.click(button, timeout=1500)
+                    opened = True
+                    previous = button
+                    page.wait_for_timeout(240)
+            pairs = page.evaluate(_YOUTUBE_TRANSCRIPT_JS, opened) or []
+        except browser_input.Prohibited:
+            raise
         except Exception:  # noqa: BLE001 — 자막을 못 열면 예전 길로
             return None
         if not pairs:
@@ -11522,6 +12986,7 @@ class BrowserWorker:
                 return found
         frames = self._frames_of(page)
         parts: list[str] = []
+        schedule_rows = []
         used = 0
         for index, frame in enumerate(frames):
             if used >= gather:
@@ -11530,7 +12995,14 @@ class BrowserWorker:
                 locator = frame.locator(selector).first if selector else frame.locator("body")
                 if selector and int(frame.locator(selector).count()) == 0:
                     continue
-                text = _clean(locator.inner_text(), gather - used)
+                raw = locator.inner_text()
+                text = _clean(raw, gather - used)
+                if index == 0 and not offset:
+                    from .schedule_evidence import labeled_schedule_rows
+
+                    # _clean 전의 한 줄만 쓴다. 읽기 끝에서 잘린 줄은 근거가 아니다.
+                    whole = raw if len(raw) <= max_chars else raw[:max_chars].rpartition("\n")[0]
+                    schedule_rows = labeled_schedule_rows(whole)
             except Exception:
                 continue
             if not text:
@@ -11554,9 +13026,20 @@ class BrowserWorker:
             paging.update(has_more=True, next_offset=offset + max_chars,
                           note=(f"뒤에 글이 더 있다 — 이어 읽으려면 browser_read 를 offset={offset + max_chars} 로 다시 불러라. "
                                 "스크롤은 소용없다(읽기는 늘 페이지 처음부터 센다)."))
+        # ★ 칸에 든 값은 칸 자신에서 따로 읽어 맨 앞에 붙인다(`_FIELD_VALUES_JS` · 2026-11-26 인스타 캡션). 첫 조각에만.
+        fields: list[dict[str, Any]] = []
+        if not offset and not selector:
+            try:
+                fields = [dict(row) for row in (page.evaluate(_FIELD_VALUES_JS, 600) or []) if isinstance(row, dict)]
+            except Exception:
+                fields = []
+        block = _field_values_block(fields)
+        if block:
+            text = block + "\n\n" + text
         return self._evidence(
             "read", text=text, char_count=len(text), frame_count=len(frames),
-            **({"shadow_dom": True} if shadow else {}), **paging,
+            **({"schedule_rows": schedule_rows} if schedule_rows and not shadow else {}),
+            **({"shadow_dom": True} if shadow else {}), **({"fields": fields} if fields else {}), **paging,
         )
 
     #: 누를 수 있는 것으로 보는 접근성 역할.
@@ -11633,6 +13116,8 @@ class BrowserWorker:
                         target["role"] = role
                         if name:
                             target["name"] = name
+                            if browser_input.rules.get():
+                                target["own_name"] = name
                 if not target["name"]:
                     for node in reversed(tree):
                         name = _clean(((node.get("name") or {}).get("value")), 300)
@@ -11666,7 +13151,7 @@ class BrowserWorker:
         if self.config.browser_read_only and _read_only_blocks(name, element_type):
             raise RuntimeError(f"read_only_action_blocked:{name or element_type}")
         if not _is_local_page(page) and (
-            _IRREVERSIBLE_ACTION.search(name) or (element_type == "submit" and not _read_only_submit(name))
+            irreversible_word(target.get("raw_name") or name) or (element_type == "submit" and not _read_only_submit(name))
         ):
             # 좌표 누르기에는 승인 문(confirmed)이 없다 — 되돌릴 수 없는 것은 ref 길로만 간다.
             raise RuntimeError(
@@ -11679,16 +13164,35 @@ class BrowserWorker:
         """좌표를 누른다 — 목록이 못 읽는 화면 전용(`_why_empty` 의 unreadable_structure)."""
         x, y, target = self._checked_point(page, arguments)
         before = str(getattr(page, "url", "") or "")
-        page.mouse.click(x, y)
+        selection = form_selection.before(page, name=target.get("name", ""), point=[x, y])
+        if selection and selection.hold:
+            return self._evidence("not_clicked", x=x, y=y, **selection.warning())
+        known = list(self._context.pages) if self._context else []
+        blocked = self._popup_permission_block(page, point=(x, y))
+        if blocked:
+            return self._evidence("not_clicked", x=x, y=y, popup_choice=False, instruction=blocked)
+        followed = False
+        if self._browser_job_id and target.get("role") == "link" and not browser_input.checks_target():
+            handle = page.evaluate_handle("([x,y]) => document.elementFromPoint(x,y)", [x, y])
+            try:
+                if handle.as_element() is not None:
+                    followed = self._follow_work_link(page, handle.as_element())
+            finally:
+                handle.dispose()
+        if not followed:
+            browser_input.click_point(page, x, y, target)
+        form_selection.submitted(selection)
         try:
             page.wait_for_timeout(700)
         except Exception:
             pass
-        after = str(getattr(page, "url", "") or "")
+        opened = self._adopt_new_window(known) if known else None
+        after = str(getattr(self._page if opened else page, "url", "") or "")
         if after != before:
             self._mark_visited(after)
         self._note_trait(page, "needs_coordinates", url=before)
-        return self._evidence("clicked_at", x=x, y=y, target=target, navigated=after != before)
+        return self._evidence("clicked_at", x=x, y=y, target=target, navigated=after != before,
+                              **({"opened_window": opened} if opened else {}))
 
     def _local_test_secret_ok(self, page: Any, value: str) -> bool:
         """이 PC 개발 주소의 시험 앱에, 맡긴 글에 글자 그대로 적힌 값인가(human_gate.allows_local_test_secret)."""
@@ -11708,7 +13212,7 @@ class BrowserWorker:
         submit = bool(arguments.get("submit"))
         if submit and self.config.browser_read_only:
             raise RuntimeError("read_only_enter_blocked")
-        page.mouse.click(x, y)
+        browser_input.click_point(page, x, y, target, submit=submit)
         page.keyboard.type(text, delay=20)
         # ★ 2026-09-29 밤 한방 도전 W1: 가계부 예산 칸에 좌표로 **14번** 쳤다. 이 도구는 친 뒤 확인 없이 「성공」을 돌려줬고,
         #   모델은 화면을 다시 찍어 빈 칸을 보고 또 쳤다 — 762초 판의 약 8분이 여기였다(대표: 「느린 건 거의 클릭이 안 돼서」).
@@ -11731,8 +13235,16 @@ class BrowserWorker:
                     "browser_snapshot 으로 그 칸의 ref 를 찾아 browser_fill 로 채우고, 그것도 안 되면 사용자에게 "
                     "「이 칸은 자동 입력이 안 됩니다 — 직접 넣어 주시겠어요?」라고 넘겨라."
                 )
+        if self._browser_job_id and not password_like:
+            self._record_job_fill(page.locator(":focus"), text)
         if submit:
-            page.keyboard.press("Enter")
+            selection = form_selection.before(page, active=True, key="enter")
+            if selection and selection.hold:
+                warning = selection.warning()
+                warning["instruction"] += " 글은 이미 입력됐습니다. 그대로 진행하려면 이 칸에서 Enter만 누르세요."
+                return self._evidence("not_pressed", x=x, y=y, chars=len(text), **warning)
+            browser_input.press_active(page, page.keyboard)
+            form_selection.submitted(selection)
             try:
                 page.wait_for_load_state("domcontentloaded", timeout=15000)
             except Exception:
@@ -11826,6 +13338,13 @@ class BrowserWorker:
         if isinstance(result, dict) and self._page_is_machine_translated(page):
             result = {**result, "machine_translated": True,
                       "instruction": (self._MACHINE_TRANSLATED_NOTE + " " + str(result.get("instruction") or "")).strip()}
+        if isinstance(result, dict):
+            try:
+                snapshot = page.evaluate(PRICE_CARDS)
+            except Exception:
+                snapshot = None
+            if isinstance(snapshot, dict) and snapshot.get("url") == result.get("url"):
+                result = {**result, "price_snapshot": snapshot}
         summary = self._structured_data(page)
         if not summary:
             return result
@@ -11843,8 +13362,51 @@ class BrowserWorker:
 
     def _extract_with_data(self, page: Any, arguments: dict[str, Any]) -> dict[str, Any]:
         """본문 + 구조화 데이터. 에이전트가 부르는 `browser_extract` 는 이 길로 온다(2026-09-18)."""
+        if "table" in arguments:
+            return self._extract_table(page, arguments)
         result = self._attach_listing(page, self._attach_post_stats(page, self._attach_structured(page, self._extract(page, arguments))))
-        return self._attach_found(page, arguments, result)
+        result = self._attach_found(page, arguments, result)
+        snapshot = result.pop("_table_snapshot", None) if isinstance(result, dict) else None
+        if snapshot:
+            try:
+                data = table_page(snapshot)
+            except ImportError:
+                return result
+            if "error" not in data:
+                result = {"source_table": data, **result}
+        return result
+
+    @staticmethod
+    def _table_frame_visible(frame: Any) -> bool:
+        try:
+            while getattr(frame, "parent_frame", None) is not None:
+                if not frame.frame_element().is_visible():
+                    return False
+                frame = frame.parent_frame
+        except Exception:
+            return False
+        return True
+
+    def _extract_table(self, page: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+        number = int(arguments["table"])
+        offset = int(arguments.get("table_offset", 0))
+        target_frame = int(arguments.get("table_frame", 0))
+        frames = self._frames_of(page)
+        if not 0 <= target_frame < len(frames):
+            raise ValueError("table_frame_missing")
+        frame = frames[target_frame]
+        if not self._table_frame_visible(frame):
+            raise ValueError("table_frame_hidden")
+        try:
+            snapshot = frame.evaluate(TABLE_SNAPSHOT, number)
+        except Exception as exc:
+            raise ValueError("table_frame_unavailable") from exc
+        if number == 0:
+            return self._evidence("table_list", tables=snapshot["tables"], table_frame=target_frame)
+        data = table_page(snapshot, offset=offset, version=str(arguments.get("table_version") or ""))
+        if "error" in data:
+            raise ValueError(data["error"])
+        return self._evidence("table_read", source_table=data, table_frame=target_frame)
 
     def _attach_found(self, page: Any, arguments: dict[str, Any], result: Any) -> Any:
         """찾을 칸(`find`)이 있으면 페이지 전체 글(옆 칸 포함)에서 그 말이 든 줄을 본문 **맨 앞**에 붙인다(`found_block`).
@@ -11974,8 +13536,12 @@ class BrowserWorker:
             return ""
         return _clean(found.get("text"), 10_000_000) if found.get("text") else ""
 
-    def _ref_locator(self, page: Any, ref: str) -> Any:
+    @stage_timing.browser.phase("find_element")
+    def _ref_locator(self, page: Any, ref: str, *, hidden_file_ok: bool = False) -> Any:
         """Resolve a snapshot ref in whichever frame it was stamped in.
+
+        `hidden_file_ok`: 파일 올리기 문(`_file_upload`)만 켠다 — 숨은 **파일 칸**(`input[type=file]`)은 받는다(2026-11-26 실측:
+        인스타 · 스레드의 파일 칸은 늘 숨어 있어 레시피가 찾은 번호를 「기억에 없다」로 버렸다). 다른 숨은 요소는 그대로 안 받는다.
 
         Searching every frame rather than remembering which one is deliberate:
         a frame list is reordered by lazy loading, so a stored index goes stale
@@ -11990,6 +13556,9 @@ class BrowserWorker:
             try:
                 locator = frame.locator(f'[data-jarvis-ref="{ref}"]').first
                 if int(locator.count()) > 0 and locator.is_visible():
+                    return locator
+                if hidden_file_ok and int(locator.count()) > 0 and bool(locator.evaluate(
+                        "el => el.tagName === 'INPUT' && (el.getAttribute('type') || '').toLowerCase() === 'file'")):
                     return locator
             except Exception:
                 continue
@@ -12072,44 +13641,34 @@ class BrowserWorker:
         # 다시 찍으면 기억도 새로 덮인다. 쓰기 전에 떠 놓는다.
         want_name = str(remembered.get("name") or "")
         want_tag = str(remembered.get("tag") or "")
-        seen: list[str] = []
-        found_but_hidden = 0
-        for item in self._snapshot_elements(page):
-            name = str(item.get("name") or "")
-            # 이름이 **자라는** 경우가 있다. 칸을 채우면 그 줄의 글이 늘어나고,
-            # 이름을 그 줄에서 빌려 오므로 `경험 *` 이 `경험 * 1년 미만` 이 된다.
-            # 정확일치만 보면 방금 그 칸을 못 알아본다(위시켓 실측). 한쪽이 다른
-            # 쪽을 품고 있으면 같은 것으로 본다 — 다만 **태그가 같을 때만**이고,
-            # 짧은 쪽이 너무 짧으면(두 글자 미만) 아무 데나 걸리므로 안 쓴다.
-            if want_tag and str(item.get("tag") or "") != want_tag:
+        # 줄 이름(`group`)을 기억했으면 같은 줄의 것만 되살린다 — 「북쪽」 줄이 사라지면 「남쪽」을 돌려주던 것(아스트라 12-01).
+        want_group = remembered.get("group")
+        rows = self._snapshot_elements(page)
+        exact = []
+        expanded = []
+        for item in rows:
+            name = str(item.get("name") or "").strip()
+            if not name or item.get("tag") != want_tag or (want_group and item.get("group") != want_group):
                 continue
-            if name != want_name:
-                if len(want_name) < 2:
-                    continue
-                if want_name not in name and name not in want_name:
-                    continue
-            fresh = str(item.get("ref") or "")
+            if name == want_name:
+                exact.append(item)
+            elif len(want_name) >= 2 and name.startswith(want_name + " "):
+                expanded.append(item)
+
+        # 채운 뒤 라벨 뒤에 값이 붙기도 한다. 동명이면 DOM 순서로 대신 고르지 않는다.
+        matches = exact or expanded
+        if len(matches) == 1:
+            item = matches[0]
             for index, frame in enumerate(self._frames_of(page)):
-                try:
-                    locator = frame.locator(f'[data-jarvis-ref="{fresh}"]').first
-                    count = int(locator.count())
-                    if count == 0:
-                        seen.append(f"{fresh}@f{index}:요소없음")
-                        continue
-                    if not locator.is_visible():
-                        seen.append(f"{fresh}@f{index}:안보임")
-                        found_but_hidden += 1
-                        continue
-                    return locator
-                except Exception as exc:
-                    seen.append(f"{fresh}@f{index}:예외 {str(exc)[:40]}")
+                if item.get("frame_index", index) != index:
                     continue
-        if seen:
-            self._recover_why = f"이름은 맞았다 → {'; '.join(seen[:4])}"
-        else:
-            self._recover_why = (
-                f"‘{want_name[:30]}’({want_tag}) 와 맞는 이름이 지금 화면에 없다"
-            )
+                try:
+                    locator = frame.locator(f'[data-jarvis-ref="{item["ref"]}"]').first
+                    if locator.count() and locator.is_visible():
+                        return locator
+                except Exception:
+                    continue
+        self._recover_why = f"‘{want_name[:30]}’({want_tag}) 복구 후보 {len(matches)}개"
         return None
 
     def _hover(self, page: Any, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -12263,13 +13822,20 @@ class BrowserWorker:
                     "본문은 browser_read/browser_extract 로 읽고, 창이 내용을 가려 일을 못 하면 사람에게 넘겨라."
                 ),
             )
+        handle = locator.element_handle(timeout=1200)
         try:
-            page.locator('[data-jarvis-consent="1"]').first.click(timeout=5000)
+            frame = handle.owner_frame()
+        finally:
+            handle.dispose()
+        candidate = frame.locator('[data-jarvis-consent="1"]')
+        try:
+            if self._click_dismiss_button(candidate) is not True:
+                return self._evidence("not_clicked", consent_steered="none")
         finally:
             try:
-                page.evaluate("() => document.querySelectorAll('[data-jarvis-consent]').forEach(e => e.removeAttribute('data-jarvis-consent'))")
+                frame.evaluate("() => document.querySelectorAll('[data-jarvis-consent]').forEach(e => e.removeAttribute('data-jarvis-consent'))")
             except Exception:
-                pass
+                pass  # 닫힌 프레임에는 지울 표식도 없다.
         page.wait_for_timeout(300)
         return self._evidence(
             "clicked", consent_steered=kind, pressed=label,
@@ -12291,12 +13857,14 @@ class BrowserWorker:
         """
         ref = str(arguments.get("ref") or "")
         locator = self._ref_locator(page, ref)
-        name = _clean(
+        raw_name = str(
             locator.get_attribute("aria-label")
             or locator.get_attribute("title")
-            or locator.inner_text(timeout=1000),
-            300,
+            or locator.inner_text(timeout=1000)
+            or ""
         )
+        browser_input.check(locator)
+        name = _clean(raw_name, 300)
         tag = _clean(locator.evaluate("el => el.tagName.toLowerCase()"), 20)
         # 누르기 **전에** 적는다 — 누르고 나면 다른 화면으로 넘어가 요소가 사라질 수 있다.
         durable = self._durable_selectors(locator)
@@ -12310,7 +13878,7 @@ class BrowserWorker:
         # 승인 없이 실제 제출까지 해 버렸다. 요소 타입은 모델의 표현과 무관한
         # 구조적 사실이므로 무조건 승인 경로로 보낸다.
         if not approved and not _is_local_page(page) and (
-            _IRREVERSIBLE_ACTION.search(name)
+            irreversible_word(raw_name)
             or (element_type == "submit" and not _read_only_submit(name))
         ):
             raise RuntimeError(
@@ -12318,6 +13886,26 @@ class BrowserWorker:
                 " — 되돌릴 수 없는 동작입니다. browser_click_confirmed 로 요청하면"
                 " 화면 승인 뒤에 눌립니다."
             )
+        # ★ 2026-11-26 밤 사고(실험대 · 스레드): 답글 칸에 글을 채운 뒤 **글자 없는 화살표 아이콘**(제출 단추)을 「칸 닫기」로 보고 눌러
+        #   시험 답글이 실제로 올라갔다. 이름 검사는 이름이 없으면 그냥 지나간다. 채운 글을 보내는 단추는 거의 늘 이름 없는 아이콘이다 —
+        #   이 화면에서 칸을 채운 뒤 **제 이름이 없는**(aria-label · title · 글자 · 안의 아이콘 이름 모두 없음) 것을 누르면 승인 길로 보낸다.
+        #   아이콘에 이름이 있으면(「이모티콘」 · 「게시」) 그 이름으로 위와 같이 판정한다. 채우기 전 · 이 PC 안 페이지는 그대로.
+        if not approved and not _is_local_page(page) and not name and self._filled_here(str(getattr(page, "url", "") or "")):
+            try:
+                icon_name = _clean(locator.evaluate(
+                    "el => { const s = el.querySelector('svg[aria-label], img[alt], [title]');"
+                    " return s ? (s.getAttribute('aria-label') || s.getAttribute('alt') || s.getAttribute('title') || '') : ''; }"
+                ) or "", 60)
+            except Exception:  # noqa: BLE001
+                icon_name = ""
+            if not isinstance(icon_name, str):
+                icon_name = ""
+            if not icon_name or irreversible_word(icon_name):
+                raise RuntimeError(
+                    f"irreversible_click_needs_approval:{icon_name or '이름 없는 단추(칸을 채운 뒤)'}"
+                    " — 칸을 채운 뒤 이름 없는 단추는 채운 글을 보내는 단추일 수 있다. 보내려는 것이면 browser_click_confirmed 로"
+                    " 화면 승인을 받아라. 검색처럼 보내도 되는 칸이면 browser_press 로 Enter 를 눌러라. 닫으려는 것이면 이름 있는 「취소 · 닫기」를 찾아라."
+                )
         # ★ 쿠키·동의 창의 「모두 허용」은 대신 누르지 않는다 (2026-10-02 공개 전 필수 ②).
         #   가격 비교 판에서 모델이 Perplexity 쿠키 창의 「모두 허용」을 눌렀다 — 대표의 **실제 크롬**에서 광고·분석 쿠키까지
         #   동의한 것이다. 안내문은 안 먹으니(사고 R) 도구가 같은 창의 거부·필수만을 대신 누르고, 없으면 닫기, 그것도 없으면 안 누른다.
@@ -12367,15 +13955,36 @@ class BrowserWorker:
         #   눌렀고 도구는 매번 `clicked` 만 돌려줬다 — 화면은 그대로였다. 무엇이 일어났는지 모르는 모델은 같은 스냅샷을
         #   여섯 번 뜨다가 「진입할까요?」로 되물었다. 판정은 안 한다(포커스만 옮기는 클릭도 있다) — 사실만 준다.
         plain = not watch
-        before = self._observe(page, expect) if expect else None
+        row_anchor = self._ref_memory.get(ref, {}).get("row_anchor") if not name else None
+        sampled_text = None
+        with stage_timing.browser.phase("observe_before"):
+            if expect.get("kind") in {"text_appears", "text_disappears"}:
+                # 10-07: text already present before a click cannot prove it worked.
+                # Take one fresh before-sample for both the expectation and the fingerprint.
+                sampled_text = self._read(page, {"max_chars": 20000}).get("text", "")
+                before = _clean(expect.get("value"), 300) in sampled_text
+            else:
+                before = self._observe(page, expect) if expect else None
+                if row_anchor:
+                    sampled_text = self._click_hint_text(page)
         # 기대와 별개로 화면 전체의 지문을 떠 둔다. 기대가 빗나갔을 때 "안 눌렸다"와
         # "눌렸는데 다른 일이 일어났다"를 가르는 근거가 이것뿐이다 — 누른 뒤에는
         # 이전 화면을 다시 잴 수 없다.
-        signals_before = self._page_signals(page) if (watch or plain) else None
+        with stage_timing.browser.phase("signals_before"):
+            signals_before = (self._page_signals(page) if sampled_text is None
+                              else self._page_signals(page, text=sampled_text))
         # 누르기 전의 창 목록. 누른 뒤에 늘어났으면 그게 일이 옮겨 간 곳이다.
         windows_before = list(self._context.pages) if self._context else []
+        link_target = ""
+        if tag == "a":
+            try:
+                link_target = locator.evaluate("el => el.href") or ""
+            except Exception:
+                pass
         self._show_visual(page, f"‘{name or ref}’ 선택", locator=locator)
-        page.wait_for_timeout(220)
+        if getattr(self.config, "browser_visual_overlay", True):
+            with stage_timing.browser.phase("visual_pause"):
+                page.wait_for_timeout(220)
         # Recovering from an interception is not a Naver concern -- cookie
         # banners, consent sheets and "계속하려면 확인" dialogs do the same thing
         # on every site, and a bare click timeout there is indistinguishable
@@ -12388,9 +13997,46 @@ class BrowserWorker:
         self.__dict__.pop("_auto_closed", None)
         native_check = tag == "input" and element_type.lower() in {"checkbox", "radio"}
         checked_before = self._is_checked(locator) if native_check else None
+        selection = form_selection.before(locator, name=name)
+        if selection and selection.hold:
+            return self._evidence("not_clicked", ref=ref, **selection.warning())
         try:
-            self._guarded_click(locator, what=name or ref, page=page, prefix="browser")
+            if marker := arguments.get("__closing_read"):
+                # 다시 그린 요소로 갈아타거나 가림막을 닫으면 읽기 예외의 범위를 벗어난다.
+                handle = locator.element_handle(timeout=1000)
+                if not handle:
+                    raise RuntimeError("closing_read_target_changed")
+                try:
+                    valid = handle.evaluate("""(el, target) => {
+                        if (!el.isConnected || el.closest('form') || el.form ||
+                            el.hasAttribute('download') || el.isContentEditable) return false;
+                        const name = el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || '';
+                        if (name.trim() !== target.name || el.tagName.toLowerCase() !== target.tag) return false;
+                        if (target.role === 'tab') {
+                            const panel = el.ownerDocument.getElementById(el.getAttribute('aria-controls'));
+                            return el.getAttribute('role') === 'tab' && !!el.closest('[role="tablist"]') &&
+                                panel?.getAttribute('role') === 'tabpanel' &&
+                                (!el.href || (el.origin === location.origin && el.pathname === location.pathname));
+                        }
+                        return el.tagName === 'A' && el.href === target.href &&
+                            el.origin === location.origin && !el.hasAttribute('onclick');
+                    }""", marker["target"])
+                    if str(page.url) != marker["url"] or not valid:
+                        raise RuntimeError("closing_read_target_changed")
+                    browser_input.click(handle, timeout=self.config.browser_action_timeout_sec * 1000)
+                finally:
+                    handle.dispose()
+            else:
+                blocked = self._popup_permission_block(page, locator)
+                if blocked:
+                    return self._evidence("not_clicked", ref=ref, popup_choice=False, instruction=blocked)
+                if not self._follow_work_link(page, locator):
+                    self._guarded_click(locator, what=name or ref, page=page, prefix="browser")
         except Exception as exc:
+            if browser_input.checks_target():
+                raise
+            if arguments.get("__closing_read"):
+                raise RuntimeError("closing_read_click_unconfirmed") from exc
             # ★ 누르기가 막힌 **이동용 javascript: 링크**는 그 함수로 따라간다 (2026-10-02 K-Startup 4차 판 70a447c4).
             #   목록의 공고 `<a href="javascript:go_view(176076)">` 를 눌렀더니 겹친 요소에 막혀 8초 시간 초과 — 새벽에 넣은
             #   javascript 링크 따라가기는 browser_open 에만 있어서 클릭 길에서는 안 돌았다. 이동처럼 보이는 함수만
@@ -12405,18 +14051,21 @@ class BrowserWorker:
             if not (js and _JS_LINK_NAVIGATES.search(js.group(1)) and not _JS_LINK_ACTS.search(js.group(1))):
                 raise
             followed = self._follow_js_link(page, href)
+            form_selection.submitted(selection)
             followed["clicked_via_js_link"] = True
             followed["instruction"] = (
                 f"★ 누르기가 막혀({str(exc)[:60]}) 그 링크의 함수({js.group(1)})로 대신 따라갔다. "
                 + str(followed.get("instruction") or "")
             ).strip()
             return followed
+        form_selection.submitted(selection)
         self._show_visual(page, f"‘{name or ref}’ 선택", locator=locator, pulse=True)
         try:
-            page.wait_for_load_state("domcontentloaded", timeout=3000)
+            with stage_timing.browser.phase("wait_for_load_state"):
+                page.wait_for_load_state("domcontentloaded", timeout=3000)
         except Exception:
             pass
-        opened = self._adopt_new_window(windows_before)
+        opened = self._adopt_new_window(windows_before, link_target)
         if opened:
             # 일이 저쪽으로 갔다. 이제부터 보는 것도 검증하는 것도 새 창이다.
             page = self._page
@@ -12512,7 +14161,23 @@ class BrowserWorker:
                 )
             elif checked_after and element_type.lower() == "radio":
                 result["instruction"] = "이 항목은 누르기 전부터 선택돼 있었고 지금도 선택돼 있다."
+        if row_anchor and not opened and signals_before.get("url") == str(page.url) and sampled_text is not None:
+            current_text = self._click_hint_text(page)
+            if current_text is not None and _small_text_change(sampled_text, current_text):
+                groups = self._find_rows(page, row_anchor, limit=1, member_ref=ref)
+                if groups:
+                    row = groups[0]
+                    result["found_in_row"] = row["found_in_row"]
+                    if "more" in row:
+                        result["more"] = row["more"]
+                    result.setdefault("instruction", "주소는 그대로이고 화면 글 변화는 작다.")
         return result
+
+    def _click_hint_text(self, page: Any) -> str | None:
+        try:
+            return self._read(page, {"max_chars": 20000}).get("text")
+        except Exception:
+            return None
 
     @staticmethod
     def _is_checked(locator: Any) -> bool | None:
@@ -12605,6 +14270,7 @@ class BrowserWorker:
     #: 기대 없는 클릭 뒤에 화면이 바뀌기를 기다리는 시간. 길면 포커스만 옮기는 클릭마다 그만큼 느려진다.
     _PLAIN_CLICK_SETTLE_MS = 1200
 
+    @stage_timing.browser.phase("await_any_change")
     def _await_any_change(
         self, page: Any, signals_before: dict[str, Any], timeout_ms: int
     ) -> list[str]:
@@ -12625,7 +14291,7 @@ class BrowserWorker:
                 return changes
             time.sleep(0.4)
 
-    def _page_signals(self, page: Any) -> dict[str, Any]:
+    def _page_signals(self, page: Any, *, text: str | None = None) -> dict[str, Any]:
         """지금 화면의 값싼 지문. 클릭 전후로 견주기 위한 것.
 
         기대(expect)와 독립적으로 잰다 — 기대는 한 가지만 보지만, 화면은 그 한 가지
@@ -12641,10 +14307,11 @@ class BrowserWorker:
         except Exception:
             pass
         signals["operable"] = self._operable_count(page)
-        try:
-            text = str(self._read(page, {"max_chars": 20000}).get("text") or "")
-        except Exception:
-            text = ""
+        if text is None:
+            try:
+                text = str(self._read(page, {"max_chars": 20000}).get("text") or "")
+            except Exception:
+                text = ""
         signals["text_len"] = len(text)
         signals["text_hash"] = hashlib.sha1(text.encode("utf-8", "ignore")).hexdigest()[:12]
         try:
@@ -12677,6 +14344,7 @@ class BrowserWorker:
             notes.append(f"화면 글이 바뀌었습니다(글자 {delta:+d})")
         return notes
 
+    @stage_timing.browser.phase("await_expected_change")
     def _await_change(
         self,
         page: Any,
@@ -12742,9 +14410,11 @@ class BrowserWorker:
         # These four kinds are absolute -- "is the toast there", not "did the
         # count go up" -- so the before-state is only a starting sample.
         signals_before = self._page_signals(page)
-        result = self._await_change(
-            page, expect, self._observe(page, expect), timeout, signals_before
-        )
+        # ★ 따로 부르는 확인은 「지금 있나」다 (2026-11-26 유튜브 업로드 창 실측). `text_appears` 의 「누르기 전부터 있던 글은 증거가
+        #   아니다」(10-07)는 **누르기 뒤** 규칙이다 — 여기엔 누르기가 없다. 그 규칙을 그대로 쓰는 바람에 이미 뜬 「파일 선택」이 「아님」이 됐다.
+        #   그래서 여기서만 시작값을 「없음」으로 둔다: 지금 있으면 맞고, 없으면 시간 안에 나타나기를 기다린다.
+        before = False if kind == "text_appears" else self._observe(page, expect)
+        result = self._await_change(page, expect, before, timeout, signals_before)
         return self._evidence(
             "verified",
             verification=result,
@@ -12837,6 +14507,7 @@ class BrowserWorker:
             locator.fill(value)
         except Exception as exc:
             raise RuntimeError(self._fill_failure_hint(locator, exc)) from exc
+        self._record_job_fill(locator, value)
         evidence = self._evidence("filled", ref=ref, value_length=len(value))
         durable = self._durable_selectors(locator)
         if durable:
@@ -12940,24 +14611,18 @@ class BrowserWorker:
         return f"fill_failed:{detail}"
 
     def _pick_suggestion(self, page: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-        """**타이핑해서 뜬 목록에서 고른다.** 자동완성 한 벌을 한 걸음으로 묶은 것.
+        from playwright.sync_api import Error as PlaywrightError
 
-        ★ 2026-08-11 사용자 지적. 위시켓 보유기술에서 자비스가 `Python` 을 치는
-        데까지는 했는데, 밑에 뜬 목록을 못 눌러 결국 사용자가 손으로 하셨다.
-        도구 하나하나는 다 있었다 — 채우기·스냅샷·클릭. 없던 것은 **순서**다:
+        try:
+            return self._pick_suggestion_once(page, arguments)
+        except (PlaywrightError, TimeoutError) as exc:
+            return self._evidence(
+                "suggestion_unconfirmed", verified=False, error=type(exc).__name__,
+                instruction="브라우저에서 선택 상태를 확인할 수 없다. 다시 누르기 전에 화면을 확인해라.",
+            )
 
-            채운다 → 목록이 뜰 때까지 기다린다 → **다시 찍는다** → 새로 생긴 것 중에서 고른다
-
-        모델에게 이 순서를 매번 알아서 하라고 두면 어제처럼 낡은 스냅샷의 저장
-        버튼을 누른다. 결정론으로 만들 수 있는 절차를 모델 판단에 맡기지 않는다.
-
-        **새로 생긴 것**만 후보로 본다. 그래야 이미 등록돼 있던 같은 이름의 줄
-        (위시켓에는 기존 기술 목록이 화면에 그대로 있다)을 잘못 누르지 않는다.
-        팝업 창을 따라갈 때 쓴 수법과 같다 — 전후를 비교해서 달라진 것을 잡는다.
-
-        못 고르면 **누르지 않고** 후보를 이름과 함께 돌려준다. 비슷한 걸 아무거나
-        누르는 것이 이 기능에서 제일 나쁜 실패다.
-        """
+    def _pick_suggestion_once(self, page: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+        """이 칸에 연결된 목록에서 한 행을 골라, 칸에 반영됐는지 따로 확인한다."""
         ref = str(arguments.get("ref") or "")
         text = str(arguments.get("text") or "").strip()
         choose = str(arguments.get("choose") or text).strip()
@@ -12987,169 +14652,293 @@ class BrowserWorker:
             result["routed_from"] = "browser_pick_suggestion"
             return result
 
-        # ★ 여기서 화면 목록을 미리 세면 안 된다(2026-08-11 실측 `invalid_element_ref`).
-        # 목록을 세는 일은 요소마다 ref 를 **다시 찍는 것**이라, 방금 받은 ref 가
-        # 그 자리에서 무효가 된다 — 진단하려던 코드가 본작업을 깨뜨린다.
-        # 후보 목록은 **못 찾았을 때만** 센다. 그때는 더 이상 원래 ref 를 안 쓴다.
         self._show_visual(page, f"‘{text or choose}’ 고르기", locator=locator)
-        # ★ **이미 열린 목록을 닫지 않는다** (2026-10-07 폼 벤치 과제 F · 3판 중 2판). 모델이 드롭다운을 먼저 눌러 열어 놓고 이 도구를
-        #   불렀더니, 여기서 그 단추를 한 번 더 눌러 **목록을 닫은 뒤** 선택지를 찾았다 — 「목록에 없다」. 누르는 드롭다운은 누를 때마다
-        #   열렸다 닫힌다. 칠 글이 없고(누르는 칸) 고를 것이 **목록 안에** 이미 보이면 칸을 다시 누르지 않고 그것을 고른다.
-        already_open = None if text else self._innermost_option(page, choose, in_list_only=True)
-        if already_open is None:
-            locator.click()
-        # ★ `text` 는 없어도 된다. 눌러야 목록이 뜨는 칸(커스텀 셀렉트)이 그렇다 —
-        # 위시켓의 숙련도·경험이 <select> 가 아니라 div 라 네이티브 셀렉트 도구가
-        # 안 먹는다. 치는 칸과 누르는 칸은 **고르는 방식이 같다**: 목록이 뜨고,
-        # 새로 생긴 것 중에서 고른다. 그래서 한 도구로 둘 다 한다.
-        if text:
-            try:
-                locator.fill("")
-            except Exception:
-                pass
-            # 진짜 키로 친다. `fill()` 은 값만 꽂으므로, keyup·debounce 로 검색하는
-            # 자동완성은 아예 뜨지 않는 사이트가 있다. 위시켓은 fill 로도 떴지만
-            # 그건 이 사이트 사정이고, 도구는 사이트를 가리면 안 된다.
-            try:
-                locator.press_sequentially(text, delay=45)
-            except AttributeError:  # 예전 playwright
-                locator.type(text, delay=45)
+        with ExitStack() as handles:
+            field = locator.element_handle(timeout=wait_ms)
+            if field is None:
+                raise RuntimeError("stale_element_ref:take_a_new_snapshot")
+            handles.callback(field.dispose)
+            identity = field.evaluate(self._SUGGESTION_IDENTITY_JS) if text else None
+            baseline = self._innermost_option(field, choose, capture=True) if text else None
+            if baseline is not None:
+                handles.callback(baseline.dispose)
 
-        deadline = time.monotonic() + wait_ms / 1000
-        fresh: list[dict[str, Any]] = []
-        chosen: dict[str, Any] | None = already_open
-        while chosen is None:
-            # ★ 목록에서 고를 때는 **제일 안쪽 글자**를 찾는다.
-            #
-            # 스냅샷 목록으로 고르려다 실패했다(2026-08-11 실측): 스냅샷은 바깥쪽
-            # 요소를 우선 담으므로 셀렉트를 열면 "숙련도 관심있음 초급 중급 고급 특급"
-            # 이라는 **껍데기 하나**만 후보로 오고, 정작 눌러야 할 '중급' 은 그 안에
-            # 있어서 목록에 없다. 껍데기를 누르면 아무 일도 안 일어난다.
-            chosen = self._innermost_option(page, choose)
-            if chosen:
-                break
-            if time.monotonic() >= deadline:
-                break
-            page.wait_for_timeout(250)
-        if chosen is None:
-            fresh = self._all_elements(page)
+            found = self._innermost_option(field, choose) if not text else {}
+            # 이미 열린 목록은 다시 누르면 닫힌다. 기다려야 하는 목록에도 같은 제한시간을 쓴다.
+            if not found.get("open"):
+                try:
+                    field.click(trial=True, timeout=wait_ms)
+                except Exception:
+                    # 기존 칸을 실제로 덮는 대화상자 안에서 같은 입력이 하나일 때만 이어 간다.
+                    replacement = field.evaluate_handle(self._SUGGESTION_INPUT_JS, [identity, True]) if text else None
+                    if replacement is not None:
+                        handles.callback(replacement.dispose)
+                    field = replacement.as_element() if replacement is not None else None
+                    if field is None:
+                        return self._evidence("suggestion_field_blocked", verified=False,
+                                              instruction="열린 창 안에서 입력할 칸을 다시 확인해라.")
+                browser_input.click(field, timeout=wait_ms)
+            if text:
+                active = field.evaluate_handle(self._SUGGESTION_INPUT_JS, [identity, False])
+                handles.callback(active.dispose)
+                field = active.as_element()
+                if field is None:
+                    raise RuntimeError("suggestion_field_changed:입력할 칸을 확인할 수 없습니다")
+                field.fill("", timeout=wait_ms)
+                field.type(text, delay=45, timeout=wait_ms + 45 * len(text))
+                self._record_job_fill(field, text)
+
+            # 같은 칸에서 두 번 찾은 행과 링크가 그대로여야 누른다. 검색어가 접두 일치여도
+            # 다시 그리는 사이에 다른 이름으로 바뀐 행을 대신 누르면 안 된다.
+            interval_ms = 160
+            deadline = time.monotonic() + wait_ms / 1000
+            previous = None
+            identity_wanted = None
+            detached_attempts = 0
+            clicked = False
+            candidates = handles.enter_context(ExitStack())
+            for probe in range(2 + wait_ms // interval_ms):
+                if probe or not found:
+                    found = self._innermost_option(field, choose, baseline=baseline, previous=previous)
+                candidates.close()
+                previous = None
+                target = found.get("target")
+                if target is not None:
+                    candidates.callback(target.dispose)
+                    link = found.get("link")
+                    if link is not None:
+                        candidates.callback(link.dispose)
+                    name = found["name"]
+                    option_key = (name, found["source"])
+                    if identity_wanted is None:
+                        identity_wanted = option_key
+                    if option_key == identity_wanted:
+                        previous = {"row": target, "link": link}
+                remaining_ms = int((deadline - time.monotonic()) * 1000)
+                if remaining_ms <= 0:
+                    break
+                if previous is not None and found.get("stable"):
+                    before = field.evaluate(self._SUGGESTION_STATE_JS)
+                    selected_before = target.get_attribute("aria-selected")
+                    try:
+                        browser_input.click(link if link is not None else target, timeout=remaining_ms)
+                        clicked = True
+                        break
+                    except browser_input.Prohibited:
+                        raise
+                    except Exception as exc:
+                        if not self._suggestion_detached_before_click(exc):
+                            return self._evidence(
+                                "suggestion_click_unconfirmed", typed=text, looking_for=name, verified=False,
+                                error=type(exc).__name__, instruction="클릭이 전달됐는지 알 수 없다. 다시 누르지 말고 화면을 확인해라.",
+                            )
+                        previous = None
+                        detached_attempts += 1
+                        if detached_attempts >= 3:
+                            break
+                page.wait_for_timeout(min(interval_ms, remaining_ms))
+            if not clicked:
+                return self._evidence(
+                    "suggestion_unstable" if identity_wanted else "suggestion_not_found",
+                    typed=text, looking_for=choose, candidates=found.get("names", []), verified=False,
+                    instruction="이 칸의 목록에서 같은 행이 안정된 상태로 확인되지 않아 항목을 누르지 않았다.",
+                )
+            verified = False
+            for delay in (0, 150, 350, 500, 600):
+                try:
+                    if delay:
+                        page.wait_for_timeout(delay)
+                    after = field.evaluate(self._SUGGESTION_STATE_JS)
+                    if not before or not after:
+                        break
+                    value = " ".join(after["value"].casefold().split())
+                    label = " ".join(name.casefold().split())
+                    reflects_row = value == label or value.startswith(label + " ") or value.startswith(label + ",")
+                    # 이미 같은 값을 친 경우에는 칸에 붙은 상태까지 바뀌어야 선택으로 본다.
+                    committed = before["data"] != after["data"] and not target.is_visible()
+                    field_changed = before["value"] != after["value"] or committed
+                    row_selected = selected_before != "true" and target.get_attribute("aria-selected") == "true"
+                    if (reflects_row and field_changed) or row_selected:
+                        verified = True
+                        break
+                except Exception:
+                    break
+            if verified:
+                self._resettle_fields(page, field)
             return self._evidence(
-                "suggestion_not_found",
-                typed=text,
-                looking_for=choose,
-                # 무엇이 떴는지는 보여 준다 — 사람이 보면 바로 아는 경우가 많다.
-                candidates=[str(i.get("name") or "")[:60] for i in fresh[:12]],
-                instruction=(
-                    f"‘{text}’ 를 쳤는데 ‘{choose}’ 와 맞는 항목이 목록에 없다. "
-                    "위 candidates 에서 고를 것이 보이면 choose 를 그 글자로 바꿔 다시 불러라. "
-                    "아무것도 없으면 그 사이트는 다른 방식일 수 있으니 화면을 사람에게 보여라. "
-                    "**비슷해 보이는 다른 것을 누르지 마라.**"
-                ),
+                "suggestion_picked", typed=text, picked=name[:80], matched=name.casefold()[:80],
+                list_source=found["source"], verified=verified,
+                instruction="선택이 반영됐다." if verified else "행을 눌렀지만 선택이 반영됐는지 확인하지 못했다.",
             )
 
-        target = chosen["locator"]
-        target.click()
-        page.wait_for_timeout(500)
-        # 고른 값이 칸의 새 기준이다 — 안 고치면 다음 누르기가 「값이 달라졌다」로 붙잡는다.
-        self._resettle_fields(page)
-        # ★ 고른 항목이 화면에서 사라졌는가 = 목록이 닫혔는가.
-        #
-        # 전체를 다시 훑어 비교하려다 두 번 데였다: 훑는 일이 ref 를 다시 찍어
-        # 남의 ref 를 깨뜨렸고(invalid_element_ref), 텍스트로 확인하려니 입력란의
-        # 값은 본문 글자가 아니라서 "안 들어갔다"고 오판했다. 방금 누른 그것만 본다.
-        # ★ 천천히 닫히는 목록 · 다음 칸으로 넘어가는 화면을 「안 골라짐」으로 읽지 않는다 (2026-10-30 · 판 eba156fb 에어비앤비 행선지).
-        #   0.5초에 한 번만 봤더니 verified=false 가 나왔고, 모델은 3걸음 만에 「화면을 직접 확인해 달라」며 사람에게 넘겼다.
-        #   1.5초까지 몇 번 더 보고, 그래도 보이면 **치던 칸의 값에 고른 이름이 들어갔는가**도 본다(본문 글자가 아니라 칸의 값이다).
-        settled = False
-        for _ in range(4):
-            try:
-                settled = not target.is_visible()
-            except Exception:
-                settled = True  # 요소 자체가 사라져 조회가 안 되면 닫힌 것이다
-            if settled:
-                break
-            page.wait_for_timeout(350)
-        if not settled and text:
-            try:
-                value = str(locator.input_value(timeout=500) or "")
-            except Exception:
-                value = ""
-            core = str(chosen.get("name") or "").split(",")[0].strip()[:40]
-            settled = bool(core) and core.casefold() in value.casefold()
-        return self._evidence(
-            "suggestion_picked",
-            typed=text,
-            picked=str(chosen.get("name") or "")[:80],
-            matched=str(chosen.get("matched") or "")[:80],
-            verified=bool(settled),
-            instruction=(
-                "골랐다. 목록이 닫혔다."
-                if settled
-                else "눌렀는데 목록이 그대로다 — 안 골라졌을 수 있으니 화면을 다시 확인해라."
-            ),
-        )
+    _SUGGESTION_STATE_JS = """el => el.isConnected ? {
+        value: String(el.value ?? el.innerText ?? ''),
+        data: JSON.stringify(Object.entries(el.dataset).filter(([key]) => !key.startsWith('jarvis')))
+    } : null"""
 
-    def _innermost_option(self, page: Any, choose: str, *, in_list_only: bool = False) -> dict[str, Any] | None:
-        """지금 화면에서 `choose` 에 해당하는 **제일 안쪽** 항목을 찾아 ref 를 찍는다.
+    _SUGGESTION_IDENTITY_JS = """el => ({
+        label: el.getAttribute('aria-label') || el.labels?.[0]?.textContent.trim() || '',
+        name: el.getAttribute('name') || '', placeholder: el.getAttribute('placeholder') || ''
+    })"""
 
-        목록에서 고르는 일은 스냅샷 목록으로 하면 안 된다. 스냅샷은 겹친 것 중
-        **바깥쪽**을 담는데(그래야 아이콘 버튼이 제대로 잡힌다), 셀렉트를 열면
-        바깥쪽은 "숙련도 관심있음 초급 중급 고급 특급" 같은 껍데기다. 눌러야 할
-        '중급' 은 그 안에 있고, 껍데기를 누르면 아무 일도 안 일어난다.
-
-        그래서 고를 때만은 반대로 본다 — **글자가 맞으면서 그 안에 다른 후보를
-        품고 있지 않은 것.** 사람이 목록에서 한 줄을 고르는 것과 같다.
-        """
-        script = """
-        (args) => {
-          const { want, stamp, listOnly } = args;
-          const norm = (s) => (s == null ? "" : String(s)).replace(/\\s+/g, " ").trim().toLowerCase();
-          const w = norm(want);
-          if (!w) return null;
-          const visible = (el) => {
-            if (!el.getClientRects().length) return false;
-            const st = window.getComputedStyle(el);
-            if (st.visibility === "hidden") return false;
-            return parseFloat(st.opacity) !== 0;
-          };
-          const hits = [];
-          // ★ 글자를 치는 칸은 후보가 아니다(2026-10-07 폼 벤치 과제 G · 3판 중 2판). 모델이 칸에 「…대학교」를 먼저 채우고 이 도구를
-          //   불렀더니, 값이 그 글자인 **칸 자신**이 「정확히 같은 후보」가 됐고 문서에서 목록보다 앞이라 그것이 뽑혔다. 칸을 눌렀으니
-          //   아무것도 안 골라졌고(「목록이 그대로다」), 칸을 떠나자 사이트가 값을 지웠다. 값으로 이름을 삼는 것은 누르는 단추뿐이다.
-          const typing = (el) => el.matches("textarea, select, [contenteditable=true]")
-            || (el.tagName === "INPUT" && !["button", "submit", "reset", "image"].includes((el.getAttribute("type") || "text").toLowerCase()));
-          for (const el of document.querySelectorAll("body *")) {
-            if (!visible(el) || typing(el)) continue;
-            // 「이미 열려 있나」를 볼 때는 목록 안의 것만 센다 — 닫힌 드롭다운에 적힌 지금 값·설명 글을 선택지로 잘못 집지 않게.
-            if (listOnly && !el.closest("[role=listbox],[role=option],[role=menu],[role=menuitem],ul,ol,datalist")) continue;
-            const t = norm(el.innerText || el.getAttribute("aria-label") || el.value);
-            if (!t) continue;
-            if (t === w || t.startsWith(w) || t.includes(w)) hits.push([t, el]);
-          }
-          if (!hits.length) return null;
-          // 다른 후보를 품고 있으면 그건 껍데기다.
-          const inner = hits.filter(([, el]) => !hits.some(([, o]) => o !== el && el.contains(o)));
-          const pool = inner.length ? inner : hits;
-          const rank = ([t]) => (t === w ? 0 : t.startsWith(w) ? 1 : 2);
-          pool.sort((a, b) => rank(a) - rank(b) || a[0].length - b[0].length);
-          const [text, el] = pool[0];
-          // ★ 스냅샷 ref(jNN)와 **다른 표식**을 쓴다. 스냅샷 번호를 덮어쓰면
-          // 다른 도구가 들고 있던 ref 가 그 자리에서 어긋난다(실측: invalid_element_ref).
-          el.setAttribute("data-jarvis-opt", stamp);
-          return { stamp, name: (el.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 120),
-                   tag: el.tagName.toLowerCase(), matched: text.slice(0, 120) };
+    # 포커스 중 갈아 끼운 칸은 같은 이름·같은 용도의 활성 칸이 하나일 때만 이어 친다.
+    _SUGGESTION_INPUT_JS = """(old, [identity, covered]) => {
+        const doc = old.ownerDocument;
+        let active = doc.activeElement;
+        while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+        const usable = el => el && (el.isContentEditable || el.matches(
+            'textarea,input:not([type]),input[type=text],input[type=search],input[type=email],input[type=tel],input[type=url]'))
+            && !el.disabled && !el.readOnly;
+        if (!covered && active === old && usable(old)) return old;
+        const identify = """ + _SUGGESTION_IDENTITY_JS + """;
+        const keys = Object.keys(identity).filter(key => identity[key]);
+        if (!keys.length) return null;
+        let scope;
+        if (covered) {
+            const rect = old.getBoundingClientRect();
+            const hit = doc.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+            scope = hit?.closest('[role=dialog],dialog,[aria-modal=true]');
+            if (!scope || scope.contains(old)) return null;
+        } else {
+            if (!usable(active)) return null;
+            scope = active.closest('[role=dialog],dialog,[aria-modal=true]') || active.getRootNode();
+            if (old.isConnected && scope === active.getRootNode() && !old.contains(active) &&
+                !old.parentElement?.contains(active)) return null;
         }
-        """
-        stamp = f"{int(time.time() * 1000)}"
-        for frame in self._frames_of(page):
-            try:
-                found = frame.evaluate(_deep_js(script), {"want": choose, "stamp": stamp, "listOnly": bool(in_list_only)})
-            except Exception:
-                continue
-            if isinstance(found, dict) and found.get("stamp"):
-                found["locator"] = frame.locator(f'[data-jarvis-opt="{stamp}"]')
-                return found
-        return None
+        const kind = el => el.matches('input:not([type]),input[type=text],input[type=search]') ? 'text' : el.type;
+        const matches = [...scope.querySelectorAll('input,textarea,[contenteditable]')].filter(el => {
+            if (!usable(el) || !el.getClientRects().length || (usable(old) && kind(old) !== kind(el))) return false;
+            const other = identify(el);
+            return keys.every(key => other[key] === identity[key]);
+        });
+        return matches.length === 1 && (covered || matches[0] === active) ? matches[0] : null;
+    }"""
+
+    @staticmethod
+    def _suggestion_detached_before_click(exc: Exception) -> bool:
+        # 실제 클릭 호출에서는 전달 전 단계만 기록된 분리 오류에 한해 다시 시도한다.
+        # 기록이 없거나 포인터 전달·탐색 단계가 섞였으면 어느 쪽인지 모른다.
+        message, separator, log = str(exc).partition("Call log:")
+        if not separator or message.strip() != "ElementHandle.click: Element is not attached to the DOM":
+            return False
+        steps = [line.strip().removeprefix("- ").strip() for line in log.splitlines() if line.strip()]
+        before_input = {
+            "attempting click action", "waiting for element to be visible, enabled and stable",
+            "element is visible, enabled and stable", "scrolling into view if needed", "done scrolling",
+        }
+        return bool(steps) and steps[0] == "attempting click action" and all(step in before_input for step in steps)
+
+    @staticmethod
+    def _innermost_option(field: Any, choose: str, *, baseline: Any = None, capture: bool = False,
+                          previous: dict[str, Any] | None = None) -> Any:
+        """연결된 목록 또는 좁은 형제 목록의 행만 비교한다. 원격 포털의 소유자는 짐작하지 않는다."""
+        script = r"""(field, {want, baseline, capture, previous}) => {
+          const visible = el => el.checkVisibility
+            ? el.checkVisibility({checkOpacity:true, checkVisibilityCSS:true}) && el.getClientRects().length > 0
+            : el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+          const norm = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+          const list = '[role=listbox],[role=menu],ul,ol';
+          const option = '[role=option],[role=menuitem]';
+          const roots = new Set();
+          const owner = field.closest('[role=combobox]');
+          const ids = [field, owner].filter(Boolean).flatMap(el =>
+            ['aria-controls','aria-owns'].flatMap(attr => (el.getAttribute(attr) || '').split(/\s+/))).filter(Boolean);
+          if (ids.length) {
+            for (const id of ids) {
+              const box = field.getRootNode().getElementById(id);
+              if (box) roots.add(box);
+            }
+          } else {
+            const editors = 'input:not([type=hidden]),textarea,[contenteditable=true]';
+            const nearby = el => {
+              if (!el || el === field || el.contains(field) || el.querySelector(editors)) return;
+              if (el.matches(list)) roots.add(el);
+              else if (el.matches('div,section')) {
+                const lists = [...el.children].filter(child => child.matches(list));
+                if (lists.length) lists.forEach(box => roots.add(box));
+                else if (!el.parentElement?.matches('body,html,main,form')) roots.add(el);
+              }
+            };
+            nearby(field.previousElementSibling);
+            nearby(field.nextElementSibling);
+            const parent = field.parentElement;
+            if (parent && parent.childElementCount <= 6 && !parent.matches('body,html,form,main,[role=dialog],dialog') &&
+                parent.querySelectorAll(editors).length <= 1 && !parent.querySelector('main,nav,form,article')) {
+              [...parent.children].forEach(nearby);
+              // 칸을 감싼 라벨·콤보 상자 바깥에 바로 붙은 목록도 흔하다.
+              if (parent.matches('label,[role=combobox]')) nearby(parent.nextElementSibling);
+            }
+          }
+          const snapshot = capture ? new WeakMap() : null;
+          const groups = [];
+          for (const box of roots) {
+            if (!visible(box) || box.contains(field)) continue;
+            const semantic = box.matches(list) || ids.length > 0;
+            let rows = [...box.querySelectorAll(option)].filter(el =>
+              !el.parentElement?.closest(option) && visible(el));
+            if (!rows.length) {
+              const children = [...box.children].filter(visible);
+              const repeated = children.length > 1 && children.every(el => el.tagName === children[0].tagName);
+              rows = children.filter(el => semantic ? el.matches('li,div,a[href],button,[role=button]') :
+                el.matches('div,li,[role=button]') && (repeated || typeof el.onclick === 'function' || el.tabIndex >= 0));
+            }
+            const entries = [];
+            for (const row of rows) {
+              if (row.querySelector('input,textarea,select,button') ||
+                  (row.matches('button') && row.form && row.type !== 'button') ||
+                  row.matches(':disabled,[aria-disabled=true]')) continue;
+              let name = (row.getAttribute('aria-label') || row.innerText || '').replace(/\s+/g,' ').trim();
+              if (!name) continue;
+              let link = row.closest('a[href]');
+              const nested = link ? [] : [...row.querySelectorAll('a[href]')];
+              if (!semantic && (link || nested.length)) continue;
+              if (nested.length) {
+                // 행의 앞글자를 담은 링크가 하나일 때만 고른다. 옆 동작의 글은 선택값에 섞지 않는다.
+                const leadingText = norm(row.innerText) || norm(name);
+                const labelled = nested.filter(visible).map(el => ({
+                  el, label: ((el.innerText || '').trim() || el.getAttribute('aria-label') || '').replace(/\s+/g,' ').trim()
+                }));
+                const primary = labelled.filter(({label}) => {
+                  const text = norm(label);
+                  if (!text) return false;
+                  if (nested.length === 1) return norm(name).startsWith(text) || text.startsWith(norm(name));
+                  return leadingText.startsWith(text);
+                });
+                if (primary.length !== 1) continue;
+                link = primary[0].el;
+                if (nested.length > 1) name = primary[0].label;
+              }
+              if (link && (!box.contains(link) || !visible(link) || link.matches('[aria-disabled=true]'))) continue;
+              if (capture) snapshot.set(row, name);
+              else if (semantic || !baseline || baseline.get(row) !== name) entries.push({row, link, name});
+            }
+            if (entries.length) groups.push(entries);
+          }
+          if (capture) return snapshot;
+          const entries = groups.flat();
+          const names = entries.slice(0,12).map(item => item.name.slice(0,100));
+          let hits = [];
+          if (groups.length === 1) {
+            hits = entries.filter(item => norm(item.name) === norm(want));
+            if (!hits.length) hits = entries.filter(item => norm(item.name).startsWith(norm(want)));
+          }
+          const hit = hits.length === 1 ? hits[0] : null;
+          const stable = !!(hit && previous && hit.row === previous.row && (hit.link || null) === previous.link);
+          return {row: hit?.row || null, link: hit?.link || null, name: hit?.name || '', names, open: Boolean(groups.length), stable,
+                  source: ids.length ? 'aria' : 'near_field'};
+        }"""
+        handle = field.evaluate_handle(script, {"want": choose, "baseline": baseline, "capture": capture, "previous": previous})
+        if capture:
+            return handle
+        try:
+            found = handle.evaluate("({name,names,open,source,link,stable}) => ({name,names,open,source,stable,hasLink:!!link})")
+            if found["name"]:
+                found["target"] = handle.get_property("row").as_element()
+                if found.pop("hasLink"):
+                    found["link"] = handle.get_property("link").as_element()
+            return found
+        finally:
+            handle.dispose()
 
     def _all_elements(self, page: Any) -> list[dict[str, Any]]:
         """지금 화면의 조작 가능한 것 전부 — **번호는 새로 찍지 않는다.**
@@ -13170,12 +14959,17 @@ class BrowserWorker:
 
     def _remember_refs(self, rows: list[dict[str, Any]]) -> None:
         """방금 번호표를 붙인 것 **전부**의 이름을 적어 둔다 — 스냅샷이 모델에게 내준 200개만이 아니라."""
-        self._ref_memory = {
-            str(i.get("ref")): {"name": str(i.get("name") or ""), "tag": str(i.get("tag") or ""),
-                                **({"group": str(i["group"])} if i.get("group") else {})}
-            for i in rows
-            if i.get("ref")
-        }
+        self._ref_memory = {}
+        for item in rows:
+            anchor = item.pop("_borrowed", "")
+            if not item.get("ref"):
+                continue
+            remembered = {"name": str(item.get("name") or ""), "tag": str(item.get("tag") or "")}
+            if item.get("group"):
+                remembered["group"] = str(item["group"])
+            if anchor and (item.get("tag") == "button" or item.get("role") == "button"):
+                remembered["row_anchor"] = remembered.get("group") or anchor
+            self._ref_memory[str(item["ref"])] = remembered
 
     def _scan_elements(self, page: Any, *, stamp_refs: bool) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
@@ -13257,7 +15051,8 @@ class BrowserWorker:
                     return item
         return None
 
-    def _adopt_new_window(self, known: list[Any], *, wait_ms: int = 2000) -> dict[str, Any] | None:
+    @stage_timing.browser.phase("new_window")
+    def _adopt_new_window(self, known: list[Any], link_target: str = "", *, wait_ms: int = 2000) -> dict[str, Any] | None:
         """클릭이 새 창을 열었으면 **그 창으로 옮겨 탄다.** 없으면 None.
 
         ★ 2026-08-10 사용자 지적("위시켓에서 구글로 로그인이 안 된다"). 실제로 가서
@@ -13274,43 +15069,66 @@ class BrowserWorker:
         새 창을 **앞으로 가져오는 것**도 여기서 같이 한다. 자비스만 따라가고 사람은
         못 보면, 화면과 자비스가 갈라지는 그 자리가 그대로 남는다.
         """
-        if self._context is None:
+        if self._context is None or not known:
             return None
+        origin = getattr(self, "_page", None)
+        if origin is None and len(known) == 1:
+            origin = known[0]
+        if origin is None:
+            return None
+
+        # 첫 창만 보고 일찍 결정하면, 그 뒤 리디렉션이나 쿠폰 이벤트가 도착한다.
+        # 같은 관찰 시간 동안 Playwright 이벤트를 돌린 뒤 후보를 한 번에 비교한다.
         deadline = time.monotonic() + max(0, wait_ms) / 1000
-        while True:
-            fresh = [
-                item
-                for item in self._context.pages
-                if not item.is_closed() and not any(item is seen for seen in known)
-            ]
-            if fresh:
-                # 여러 개면 마지막 것. 클릭 하나가 창을 둘 여는 경우는 광고뿐이고,
-                # 그때도 사람이 마지막으로 보게 되는 것이 마지막 창이다.
-                page = fresh[-1]
-                try:
-                    page.wait_for_load_state("domcontentloaded", timeout=5000)
-                except Exception:
-                    pass
-                # 사람도 봐야 한다. 자비스만 따라가면 화면과 자비스가 갈라진다 — 단 사람이 다른 일을 하는 중이면
-                # 앞으로 안 가져온다(작업 화면의 실시간 화면으로 본다).
-                self._bring_to_front(page)
-                self._page = page
-                self._maximize_window(page)
-                try:
-                    return {"url": page.url, "title": _clean(page.title(), 200)}
-                except Exception:
-                    return {"url": "", "title": ""}
-            if time.monotonic() >= deadline:
-                return None
-            # 팝업은 클릭 직후 바로 안 뜬다(리다이렉트가 한 번 더 도는 경우가 흔하다).
-            # ★ 기다리는 동안 **이벤트를 돌린다** (2026-10-07 대표 실사용). `time.sleep` 은 Playwright 이벤트를 안 돌려서,
-            #   그 사이 열린 새 탭이 `context.pages` 에 끝내 안 나타났다 — 「이력서 100% 완성」을 네 번 눌러 수정 탭이
-            #   넷 열렸는데 손자리는 원래 탭에 남아 「눌렀다」만 보고했다. 재현: sleep 0/3 · wait_for_timeout 3/3(0.1초).
-            pump = next((item for item in known if not item.is_closed()), None)
+        while time.monotonic() < deadline:
             try:
-                pump.wait_for_timeout(100)
-            except Exception:  # noqa: BLE001 — 돌릴 탭이 없거나 닫혔다
+                origin.wait_for_timeout(100)
+            except Exception:
+                if origin.is_closed():
+                    return None
                 time.sleep(0.1)
+        candidates = []
+        for item in self._context.pages:
+            if item.is_closed() or any(item is seen for seen in known):
+                continue
+            try:
+                if item.opener() is not origin:
+                    continue
+            except Exception:
+                continue
+            try:
+                item.wait_for_load_state("domcontentloaded", timeout=1500)
+                title = item.title().strip()
+            except Exception:
+                title = ""
+            if not _AD_TITLE.fullmatch(title):
+                candidates.append(item)
+        if not candidates:
+            return None
+        if len(candidates) > 1:
+            self._ambiguous_pages.update(id(item) for item in candidates)
+            matched = [item for item in candidates if link_target and item.url == link_target]
+            if len(matched) != 1:
+                return None
+            page = matched[0]
+        else:
+            page = candidates[0]
+        self._bring_to_front(page)
+        if hasattr(self, "_popup_parents"):
+            self._popup_parents[id(page)] = id(origin)
+            target = getattr(page, "_jarvis_owned_target", None)
+            if target and id(page) not in self._ambiguous_pages:
+                try:
+                    with closing(sqlite3.connect(self._tab_ledger, timeout=0.2)) as db, db:
+                        db.execute("UPDATE tabs SET adopted=1 WHERE target=? AND opener IS NOT NULL", (target,))
+                except sqlite3.Error:
+                    pass
+        self._page = page
+        self._maximize_window(page)
+        try:
+            return {"url": page.url, "title": _clean(page.title(), 200)}
+        except Exception:
+            return {"url": "", "title": ""}
 
     _FORM_TRAIL_MAX = 24
 
@@ -13432,9 +15250,15 @@ class BrowserWorker:
                             "now": _clean(now, 80), "now_chars": len(now)})
         return changed
 
-    def _resettle_fields(self, page: Any) -> None:
-        """지금 값이 새 기준이다(목록에서 골라 칸이 바뀐 뒤)."""
+    def _resettle_fields(self, page: Any, field: Any = None) -> None:
+        """다른 칸의 되돌림은 다음 클릭에서 잡아야 한다."""
         for item, now in self._read_settled(page):
+            if field is not None:
+                try:
+                    if not item["handle"].evaluate("(el, field) => el === field", field):
+                        continue
+                except Exception:
+                    continue  # 다른 프레임의 칸은 같은 노드일 수 없다.
             item["print"] = self._value_print(now)
             item["chars"] = len(now)
             item["told"] = ""
@@ -13653,7 +15477,7 @@ class BrowserWorker:
                 "verification": "already_returned",
             }
         counts_before = self._toggle_counts(page, attribute)
-        locator.click(timeout=5000)
+        browser_input.click(locator, timeout=5000)
         page.wait_for_timeout(600)
         after = None
         recover_error = ""
@@ -13856,6 +15680,8 @@ class BrowserWorker:
         self._show_visual(page, "항목 선택", locator=locator)
         chosen = locator.select_option(label=label) if label else locator.select_option(value=value)
         selected = list(chosen or [])
+        if len(selected) == 1:
+            self._record_job_fill(locator, selected[0])
         if not selected:
             raise RuntimeError("option_selection_unverified:no_selected_value")
         # ★ 고른 뒤 **화면에 보이는 이름**을 되읽는다(2026-10-03) — 사이트가 바꾸면(다시 그리기·막기) 다른 값이 남는다.
@@ -13921,7 +15747,7 @@ class BrowserWorker:
             )
         if not ref:
             raise ValueError("ref_required — 가로챈 파일 선택 창이 없다(없거나 120초가 지났다). 파일 칸이나 그것을 여는 단추의 ref 를 줘라")
-        locator = self._ref_locator(page, ref)
+        locator = self._ref_locator(page, ref, hidden_file_ok=True)
         self._show_visual(page, "파일 첨부 중", locator=locator)
         via = "input"
         try:
@@ -13934,8 +15760,10 @@ class BrowserWorker:
             #   눌러도 창이 안 뜨면 파일을 여는 단추가 아니다 — 그때는 무엇을 줘야 하는지 말한다(원래 오류도 같이).
             try:
                 with page.expect_file_chooser(timeout=4000) as chooser_info:
-                    locator.click()
+                    browser_input.click(locator)
                 chooser_info.value.set_files(resolved)
+            except browser_input.Prohibited:
+                raise
             except Exception as opened:  # noqa: BLE001
                 raise RuntimeError(
                     "not_a_file_control — 이 번호의 요소에는 파일을 넣을 수 없고, 눌러도 파일 선택 창이 뜨지 않았다. "
@@ -13986,6 +15814,23 @@ class BrowserWorker:
         if not key:
             raise ValueError("key_required")
         locator = self._ref_locator(page, ref)
+        durable = self._durable_selectors(locator)
+        # ★ 키 누르기에도 **확인 조건(expect)** 을 본다 (2026-10-28 · `/레시피`). 레시피의 Enter 걸음은 `expect` 를 달고 오는데 이 길이 그것을
+        #   읽지 않아, 레시피 엔진이 「확인 결과 없음」을 조용히 통과시켰다(`SiteRecipeTools.run` 은 `verified is False` 만 멈춘다).
+        #   누르기(`_click`)와 같은 도구로 누르기 전에 지문을 떠 두고 누른 뒤에 견준다. 모델이 쓰는 도구 목록에는 `expect` 칸이 없다 — 레시피만 쓴다.
+        expect = dict(arguments.get("expect") or {})
+        before = self._observe(page, expect) if expect else None
+        signals_before = self._page_signals(page) if expect else None
+        selection = form_selection.before(locator, key="enter") if key.lower() in {"enter", "numpadenter"} else None
+        if selection and selection.hold:
+            browser_input.check(locator, key)
+            return self._evidence("not_pressed", ref=ref, **selection.warning())
+        context = getattr(self, "_context", None)
+        known = list(context.pages) if context and key.lower() in {"enter", "numpadenter", "space"} else []
+        if key.casefold().split("+")[-1] in {"enter", "numpadenter", "space"}:
+            blocked = self._popup_permission_block(page, locator, key=key)
+            if blocked:
+                return self._evidence("not_pressed", ref=ref, key=key, popup_choice=False, instruction=blocked)
         if self.config.browser_read_only and key.lower() in {"enter", "numpadenter"}:
             # 검색칸의 Enter 는 찾아보는 것뿐이다 — 다른 칸(신청서·댓글)의 Enter 는 여전히 막는다.
             try:
@@ -13994,15 +15839,13 @@ class BrowserWorker:
                 search_field = False
             if not search_field:
                 raise RuntimeError("read_only_enter_blocked")
-        durable = self._durable_selectors(locator)
-        # ★ 키 누르기에도 **확인 조건(expect)** 을 본다 (2026-10-28 · `/레시피`). 레시피의 Enter 걸음은 `expect` 를 달고 오는데 이 길이 그것을
-        #   읽지 않아, 레시피 엔진이 「확인 결과 없음」을 조용히 통과시켰다(`SiteRecipeTools.run` 은 `verified is False` 만 멈춘다).
-        #   누르기(`_click`)와 같은 도구로 누르기 전에 지문을 떠 두고 누른 뒤에 견준다. 모델이 쓰는 도구 목록에는 `expect` 칸이 없다 — 레시피만 쓴다.
-        expect = dict(arguments.get("expect") or {})
-        before = self._observe(page, expect) if expect else None
-        signals_before = self._page_signals(page) if expect else None
-        locator.press(key)
-        pressed = self._evidence("pressed", ref=ref, key=key)
+        if key.lower() not in {"enter", "numpadenter"} or not self._follow_work_link(page, locator):
+            browser_input.press(locator, key)
+        form_selection.submitted(selection)
+        opened = self._adopt_new_window(known) if known else None
+        if opened:
+            page = self._page
+        pressed = self._evidence("pressed", ref=ref, key=key, **({"opened_window": opened} if opened else {}))
         if durable:
             pressed["selectors"] = durable
         if expect:
@@ -14093,6 +15936,7 @@ class BrowserWorker:
     _BACK_URL_SETTLE_SEC = 1.5
 
     @staticmethod
+    @stage_timing.browser.phase("document_ready")
     def _wait_document_ready(page: Any, timeout_sec: float = 5.0) -> bool:
         """문서가 읽을 수 있는 상태인지 **직접 묻는다** — 「읽기 끝」 신호를 기다리지 않는다.
 
@@ -14245,7 +16089,7 @@ class BrowserWorker:
         label = cls._locator_text(button, 40)
         if label:
             return label
-        for attribute in ("aria-label", "title", "alt", "data-testid"):
+        for attribute in ("aria-label", "title", "alt", "value", "data-testid"):
             try:
                 value = _clean(button.get_attribute(attribute) or "", 40)
             except Exception:
@@ -14282,31 +16126,31 @@ class BrowserWorker:
         `frame` is accepted and ignored, so existing callers keep working.
         """
         del frame
-        return self._dismiss_dialogs(page, rounds=rounds, prefix="naver_blog")
+        return self._dismiss_dialogs(
+            page, rounds=rounds, prefix="naver_blog",
+            dismiss_one=lambda popup: self._dismiss_one_popup(popup, editor_notices=True),
+        )
 
     def _dismiss_dialogs(
-        self, page: Any, *, rounds: int = 3, prefix: str = "browser"
+        self, page: Any, *, rounds: int = 3, prefix: str = "browser",
+        dismiss_one: Callable[[Any], dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
-        """Clear whatever modal is covering the page. Site-agnostic.
-
-        Nothing below knows a class name: a dialog is found by behaviour (see
-        `_MODAL_PROBE_JS`), and the rule for answering it is fixed regardless of
-        site -- only a negative button is ever pressed, an alert with a single
-        button is acknowledged, and anything else stops loudly with its wording
-        quoted. That rule is what keeps a dismisser from publishing something.
-        """
+        """가리는 창을 치우고 결과를 모은다. 기본 처리기는 부정 단추만 누른다."""
+        dismiss_one = dismiss_one or self._dismiss_one_popup
         dismissed: list[dict[str, Any]] = []
         for _ in range(max(1, rounds)):
             popup = self._first_visible_popup(page)
             if popup is None:
                 return dismissed
-            record = self._dismiss_one_popup(popup)
-            if not record.get("dismissed") and self._escape_closes_popup(page):
+            record = dismiss_one(popup)
+            if not record.get("dismissed") and not record.get("offer") and not record.get("buttons") and self._escape_closes_popup(page):
                 # ★ 2026-09-26 A/B 벤치(네이버 날씨): 모델이 연 「지역 설정」 창에는 닫기·취소 같은 부정 버튼이 없어서
                 #   이 규칙이 「가로막는 팝업」으로 멈췄고, 판은 「닫기(X)를 눌러 주세요」라며 사람에게 넘겼다.
                 #   Esc 는 무엇도 제출하지 않는다 — 부정 버튼 다음으로 안전한 닫기다.
                 record.update(dismissed=True, button="Esc")
             dismissed.append(record)
+            if record.get("offer") and not record["dismissed"]:
+                raise RuntimeError(f"{prefix}_popup_blocking:{record['text'][:200]} — 거절 단추를 확인할 수 없어 그대로 뒀습니다.")
             if not record.get("dismissed"):
                 raise RuntimeError(
                     f"{prefix}_popup_blocking:"
@@ -14384,6 +16228,16 @@ class BrowserWorker:
             return False
         return bool(src) and not src.startswith(("about:", "javascript:", "data:", "blob:"))
 
+    @staticmethod
+    def _inside_a_dialog(locator: Any) -> bool:
+        """누르려는 요소가 열린 창(`role=dialog` · `aria-modal` · `<dialog>`) 안에 있나. 못 재면 아니라고 본다(예전 길로 간다)."""
+        try:
+            # 정확히 참일 때만 — 진짜 브라우저는 참/거짓만 돌려준다. 글자 등 다른 값은 「모름」이라 예전 길로 간다.
+            return locator.evaluate(
+                "el => !!el.closest('[role=dialog],[role=alertdialog],[aria-modal=\"true\"],dialog')") is True
+        except Exception:
+            return False
+
     def _first_visible_popup(self, page: Any) -> Any:
         """The topmost modal anywhere on the page, or None.
 
@@ -14437,7 +16291,164 @@ class BrowserWorker:
             return False
         return self._first_visible_popup(page) is None
 
-    def _dismiss_one_popup(self, popup: Any) -> dict[str, Any]:
+    # 최상위 일반 화면은 false, 상위 프레임도 살펴봐야 하면 null을 돌려준다.
+    _POPUP_CONTEXT = """el => {
+      for (let n = el; n; n = n.parentElement || n.getRootNode().host) {
+        if (n.matches('dialog,[role=dialog],[role=alertdialog],[aria-modal=true],'
+                      + '[popover]:popover-open,.se-popup,[data-group=popupLayer]')) return {text: n.innerText || ''};
+        if (window !== window.top) continue;
+        const s = getComputedStyle(n);
+        if (s.position !== 'fixed' && !(s.position === 'absolute' && s.zIndex !== 'auto')) continue;
+        const r = n.getBoundingClientRect();
+        const w = Math.min(innerWidth, r.right) - Math.max(0, r.left);
+        const h = Math.min(innerHeight, r.bottom) - Math.max(0, r.top);
+        if (w >= innerWidth * .8 && h >= innerHeight * .8) return {text: n.innerText || ''};
+      }
+      return window === window.top ? false : null;
+    }"""
+
+    @staticmethod
+    def _control_name_matches(frame: Any, control: Any, text: str | re.Pattern[str]) -> bool:
+        matches = frame.get_by_role("button", name=text, exact=True).or_(
+            frame.get_by_role("link", name=text, exact=True))
+        return matches.evaluate_all("(nodes, control) => nodes.includes(control)", control)
+
+    def _popup_permission_block(self, page: Any, locator: Any = None, *, point: tuple[int, int] | None = None,
+                                key: str = "") -> str | None:
+        """모델이 고른 입력에서 대화상자의 권한 부여를 막고, 실제 입력은 원래 도구에 맡긴다."""
+        if page is None:
+            return None
+        dialog = None
+        with ExitStack() as stack:
+            def element(handle: Any) -> Any:
+                stack.callback(handle.dispose)
+                return handle.as_element()
+
+            try:
+                if point is None:
+                    dialog = locator.evaluate(self._POPUP_CONTEXT)
+                    if dialog is not None and not isinstance(dialog, dict):
+                        return None
+                    el = element(locator.element_handle(timeout=1200))
+                    frame = el.owner_frame()
+                    parent = frame
+                    while not isinstance(dialog, dict) and parent.parent_frame is not None:
+                        dialog = element(parent.frame_element()).evaluate(self._POPUP_CONTEXT)
+                        parent = parent.parent_frame
+                else:
+                    frame = page.main_frame
+                    x, y = point
+                    while True:
+                        el = element(frame.evaluate_handle("""([x,y]) => {
+                          let el = document.elementFromPoint(x,y), child;
+                          while (el?.shadowRoot && (child=el.shadowRoot.elementFromPoint(x,y)) && child!==el) el=child;
+                          return el;
+                        }""", [x, y]))
+                        if el is None:
+                            break
+                        local = el.evaluate(self._POPUP_CONTEXT)
+                        if isinstance(local, dict):
+                            dialog = local
+                        child = el.content_frame()
+                        if child is None:
+                            break
+                        offset = el.evaluate("""e => {const r=e.getBoundingClientRect();
+                          return getComputedStyle(e).transform === 'none' ?
+                            [r.left + e.clientLeft, r.top + e.clientTop] : null}""")
+                        if offset is None:
+                            raise ValueError("transformed_frame")
+                        x, y = x-offset[0], y-offset[1]
+                        frame = child
+                if not isinstance(dialog, dict) or el is None:
+                    return None
+                control = element(el.evaluate_handle("""(el, enter) => {
+                  const button = el.closest('button,[role=button],a[href],[role=link],input[type=button],input[type=submit]');
+                  if (button || !enter || !el.matches('input') || !el.form) return button;
+                  return Array.from(el.form.elements).find(e => e.type === 'submit' && !e.disabled) || null;
+                }""", key.casefold().rsplit("+", 1)[-1] in {"enter", "numpadenter"}))
+                if control is None:
+                    return None
+                text = control.evaluate("""e => (e.matches('input') ? e.value : e.innerText || '').trim()""")
+                grant_reason = "대화상자에서 권한이나 구독을 승인하는 선택은 사용자에게 맡겼습니다."
+                if (_PERMISSION_BUTTON.search(text) or
+                        (not text and self._control_name_matches(frame, control, _PERMISSION_BUTTON))):
+                    return grant_reason
+                if text and not self._control_name_matches(frame, control, text):
+                    return "대화상자 단추의 표시 글자와 접근성 이름이 달라 누르지 않았습니다."
+                if _PERMISSION_PROMPT.search(dialog["text"]):
+                    generic = re.compile(r"^(?:확인|예|네|ok|yes)?$", re.I)
+                    if (generic.fullmatch(text) if text else self._control_name_matches(frame, control, generic)):
+                        return grant_reason
+            except Exception:
+                if isinstance(dialog, dict) and _PERMISSION_PROMPT.search(dialog.get("text", "")):
+                    return "권한 요청 창에서 입력 대상을 확인할 수 없어 누르지 않았습니다."
+        return None
+
+    def _click_dismiss_button(self, locator: Any, *, notice_popup: Any = None) -> bool:
+        """자동 정리 전용. 단추의 표시 글자와 접근성 이름을 실제 클릭 직전까지 확인한다."""
+        with ExitStack() as stack:
+            try:
+                el = locator.element_handle(timeout=1200)
+                stack.callback(el.dispose)
+                frame = el.owner_frame()
+                handle = el.evaluate_handle("""e => e.closest(
+                    'button,[role=button],a[href],input[type=button],input[type=submit]')""")
+                stack.callback(handle.dispose)
+                control = handle.as_element()
+                if control is None:
+                    return False
+
+                def verified() -> bool:
+                    text = control.evaluate("""e => (e.matches('input') ? e.value : e.innerText || '').trim()""")
+                    if notice_popup is not None:
+                        # 요약용 400자 뒤의 권유와 링크·폼 등 다른 선택지도 실제 입력 직전까지 확인한다.
+                        message = notice_popup.inner_text(timeout=1200).strip()
+                        if (text.casefold() not in _NOTICE_ACK or not message or message.casefold() == text.casefold()
+                                or _OFFER_LAYER.search(message) or _NOTICE_PROMPT.search(message)
+                                or notice_popup.locator(_NOTICE_CHOICES).count() != 1):
+                            return False
+                    elif text.casefold() not in _SE_DISMISS_LABELS and not _NEGATIVE_BUTTON.fullmatch(text):
+                        return False
+                    return self._control_name_matches(frame, control, text)
+
+                if not verified():
+                    return False
+                control.click(trial=True, timeout=1200)
+                if not verified():
+                    return False
+                browser_input.click(control, timeout=1200)
+                return True
+            except browser_input.Prohibited:
+                raise
+            except Exception:
+                return False
+
+    def _dismiss_offer_layer(self, page: Any, popup: Any) -> dict[str, Any]:
+        text = self._locator_text(popup, 400)
+        if not _OFFER_LAYER.search(text):
+            return {"dismissed": False, "note": "작업 창인지 판단할 수 없어 그대로 뒀습니다."}
+        # 작은 하위 프레임의 한가운데가 전체 작업 화면의 한가운데라는 보장은 없다.
+        # 중앙 밖에서 특정 단추를 가린 층은 실제 클릭이 가로막혔을 때 처리한다.
+        try:
+            width, height = page.evaluate("() => [innerWidth, innerHeight]")
+            box = popup.bounding_box(timeout=500)
+            covers_work = (box and box["x"] <= width / 2 <= box["x"] + box["width"]
+                           and box["y"] <= height * .58 and box["y"] + box["height"] >= height * .42)
+        except Exception:
+            covers_work = False
+        if not covers_work:
+            return {"dismissed": False, "note": "작업 화면을 가리는지 확인할 수 없어 그대로 뒀습니다."}
+        record = self._dismiss_one_popup(popup, negative_only=True)
+        if record["dismissed"]:
+            try:
+                popup.wait_for(state="hidden", timeout=700)
+            except Exception:
+                record.update(dismissed=False, note="단추를 눌렀지만 창이 아직 보입니다.")
+        else:
+            record["note"] = "안전한 거절 단추를 확인할 수 없어 그대로 뒀습니다."
+        return record
+
+    def _dismiss_one_popup(self, popup: Any, *, negative_only: bool = False, editor_notices: bool = False) -> dict[str, Any]:
         text = self._locator_text(popup, 400)
         classes = ""
         try:
@@ -14450,7 +16461,10 @@ class BrowserWorker:
             pass
         try:
             buttons = popup.locator(_SE_POPUP_BUTTON)
-            count = min(int(buttons.count()), 8)
+            # ★ 2026-12-01 CGV(판 2ffe1e76): 광고 창 안에 배너 1 · 슬라이드 5 · 넘김 점들이 먼저 있고 「오늘은 그만 보기」 ·
+            #   「닫기」는 9번째 뒤였다 — 앞 8개만 보던 상한 탓에 닫기를 못 보고 「닫을 단추 없음」으로 멈췄고, 모델은 배너를 눌러
+            #   이벤트 페이지로 갔다. 고르는 기준(부정 단추만)은 그대로 두고 보는 범위만 넓힌다.
+            count = min(int(buttons.count()), _POPUP_BUTTON_SCAN)
         except Exception:
             count = 0
         labels: list[tuple[int, str]] = []
@@ -14468,43 +16482,39 @@ class BrowserWorker:
                 continue
             labels.append((index, label))
 
-        # Two or more choices means it is asking a question; one means it is
-        # only telling us something. That is a property of the dialog itself,
-        # so it survives a rename -- unlike `se-popup-alert-confirm`, which is
-        # still consulted because it is precise when it happens to be there.
+        # 선택지 수는 결과에 표시한다. 단추가 하나여도 긍정 응답은 자동으로 누르지 않는다.
         is_confirm = _SE_CONFIRM_CLASS in classes or len(labels) >= 2
         record: dict[str, Any] = {
             "text": text,
             "confirm": is_confirm,
             "dismissed": False,
             "button": "",
+            "offer": negative_only or bool(_OFFER_LAYER.search(text)),
         }
 
         chosen = next(
             (
                 (index, label)
                 for index, label in labels
-                if any(word in label.lower() for word in _SE_DISMISS_LABELS)
+                if label.casefold() in _SE_DISMISS_LABELS or _NEGATIVE_BUTTON.fullmatch(label)
             ),
             None,
         )
-        if chosen is None and not is_confirm:
-            # A plain alert only reports something; acknowledging it is the only
-            # way out and cannot answer a question on the user's behalf.
-            chosen = next(
-                (
-                    (index, label)
-                    for index, label in labels
-                    if any(word in label.lower() for word in _SE_ACK_LABELS)
-                ),
-                None,
-            )
+        notice_popup = None
+        if editor_notices and len(labels) == 1 and labels[0][1].casefold() in _NOTICE_ACK:
+            notice_popup = popup
+            chosen = None if is_confirm or record["offer"] else labels[0]
         if chosen is None:
             record["buttons"] = [label for _, label in labels]
             return record
         index, label = chosen
         try:
-            buttons.nth(index).click(timeout=4000)
+            button = buttons.nth(index)
+            if self._click_dismiss_button(button, notice_popup=notice_popup) is not True:
+                record["buttons"] = [label for _, label in labels]
+                return record
+        except browser_input.Prohibited:
+            raise
         except Exception as exc:
             record["error"] = _clean(exc, 200)
             return record
@@ -14646,6 +16656,50 @@ class BrowserWorker:
             )
         return (" | " + " · ".join(parts)) if parts else ""
 
+    def _follow_work_link(self, page: Any, locator: Any) -> bool:
+        if self._browser_job_id:
+            destination = self._new_window_link(locator)
+            if destination:
+                draft = self._draft_state(page)
+                if draft in {"empty", "ours"}:
+                    locator.click(trial=True, timeout=self.config.browser_action_timeout_sec * 1000)
+                    browser_input.check(locator)
+                    if self._new_window_link(locator) != destination:
+                        raise RuntimeError("link_target_changed")
+                    self._leaving_own_form = page if draft == "ours" else None
+                    try:
+                        self._goto_checked(page, destination)
+                    finally:
+                        self._leaving_own_form = None
+                    return True
+                page._jarvis_preserved_form = True
+        return False
+
+    @staticmethod
+    def _new_window_link(locator: Any) -> str:
+        try:
+            return locator.evaluate(r"""el => {
+                const a = el.closest('a[href]');
+                if (!a || a.hasAttribute('download')) return '';
+                const target = a.getAttribute('target') ?? a.ownerDocument.querySelector('base[target]')?.target;
+                const handler = a.getAttribute('onclick') || '';
+                const raw = a.getAttribute('href');
+                const code = raw.startsWith('javascript:') ? raw.slice(11) : handler;
+                const popup = code.trim().match(/^(?:return\s+)?(?:window\.)?open\(\s*(this\.href|(["'])([^"'\\]+)\2)(?:\s*,\s*["'][^"']*["'])*\s*\)\s*;?\s*(?:return\s+false\s*;?)?$/i);
+                const opensTab = target && !/^_(self|top|parent)$/i.test(target);
+                const opensHref = /(?:^|;)\s*(?:window\.)?open\(\s*this\.href\s*[,)]/i.test(handler);
+                if (!popup && !opensTab && !opensHref) return '';
+                if (!popup && (!raw.trim() || /^[#]|^javascript:/i.test(raw.trim()))) return '';
+                const url = new URL(popup?.[3] || a.href, a.baseURI);
+                if (!/^https?:$/.test(url.protocol) || url.username || url.password) return '';
+                const label = [url.href,handler,a.innerText,a.title,a.getAttribute('aria-label')].join(' ');
+                if (/log[ -]?in|sign[ -]?in|oauth|authoriz|authenticat|captcha|challenge|verification|(?:^|[./_-])(?:auth|sso|idp|pay)(?:[./_?#:-]|$)|checkout|payment|verify|identity|로그인|인증|결제|본인|계정/i.test(label)) return '';
+                return url.href;
+            }""") or ""
+        except Exception:
+            return ""
+
+    @stage_timing.browser.phase("guarded_click")
     def _guarded_click(
         self,
         locator: Any,
@@ -14671,6 +16725,10 @@ class BrowserWorker:
         it needs no guess about how late is late enough.
         """
         timeout = timeout_ms or self.config.browser_action_timeout_sec * 1000
+        if browser_input.checks_target():
+            # 금지 대상이 있으면 다른 대상을 대신 누르는 복구로 넘어가기 전에 실제 노드에 묶는다.
+            browser_input.click(locator, timeout=timeout)
+            return
         # ★ **같은 것이 그대로 가리고 있는 자리를 또 누르면 기다리지 않는다** (2026-10-05 사다리 L2).
         #   모델이 만든 페이지의 카드 덧씌움(`.card::before`)이 버튼을 가렸고, 가로막힌 클릭 한 번이 17초(기다렸다 누르기 두 번)였다.
         #   같은 버튼을 여덟 번 눌러 약 136초 — 그 판이 226초에서 600초가 됐다. 첫 시도는 그대로 기다린다(잠깐 뜨는 가림막은
@@ -14711,6 +16769,21 @@ class BrowserWorker:
                         f"{prefix}_click_failed:{what}:{_clean(exc, 300)}"
                     ) from exc
                 blocker = f"다른 프레임의 대화상자 | {self._locator_text(dialog, 120)}"
+            # ★ **누르려는 것이 그 창 안에 있으면 창을 닫지 않는다** (2026-11-26 인스타 게시물 창 실측).
+            #   「새 게시물 만들기」 창 안의 「다음」을 누르다 첫 시도가 빗나가자 아래 규칙이 그 창을 「가로막는 팝업」으로 보고 닫으려 했다 —
+            #   창에 닫기 · 취소가 없으니 `popup_blocking` 으로 멈췄다. 창 안의 단추를 누르려고 그 창을 닫는 것은 하던 일을 버리는 것이다.
+            #   창이 넘어가는 중(미끄러지는 효과)일 수 있으니 잠깐 기다려 한 번만 다시 누르고, 그래도 안 되면 무엇이 덮었는지 그대로 말한다.
+            if self._inside_a_dialog(locator):
+                page.wait_for_timeout(700)
+                try:
+                    locator.click(timeout=timeout)
+                    return
+                except Exception as inner_exc:
+                    again = self._intercepting_element(locator) or blocker
+                    raise RuntimeError(
+                        f"{prefix}_click_intercepted_inside_dialog:{what}:{again} — 누르려는 것이 열린 창 안에 있어 창은 닫지 않았다. "
+                        "browser_snapshot 을 다시 찍어 그 창 안의 번호표로 다시 눌러라."
+                    ) from inner_exc
             # ★ 방금 **우리 누르기가 띄운 창**은 치우지 않는다 (2026-10-07 폼 벤치 여섯째 판).
             #   「임시저장」을 누르자 「임시저장하시겠습니까? [확인][취소]」가 떴다. 모델이 「임시저장」을 한 번 더 누르자 아래 규칙이
             #   그 창을 **「취소」로 닫고** 다시 눌렀다 — 결과에는 한 마디도 없이. 떠돌이 팝업에는 맞는 규칙이지만, 이 창은
@@ -14859,9 +16932,10 @@ class BrowserWorker:
             from urllib.parse import urljoin
 
             locator = self._ref_locator(page, ref)
-            label = _clean(locator.get_attribute("title") or locator.inner_text(timeout=1000), 200)
+            raw_label = str(locator.get_attribute("title") or locator.inner_text(timeout=1000) or "")
+            label = _clean(raw_label, 200)
             # 받기는 누르기다 — 결제·삭제처럼 되돌릴 수 없는 이름이 붙은 것은 이 문으로 누르지 않는다(`_click` 과 같은 규칙).
-            if _IRREVERSIBLE_ACTION.search(label):
+            if irreversible_word(raw_label):
                 raise RuntimeError(f"irreversible_click_needs_approval:{label}")
             href = str(locator.get_attribute("href") or "").strip()
             if href and not href.lower().startswith(("javascript:", "#", "mailto:", "tel:")):
@@ -14915,7 +16989,7 @@ class BrowserWorker:
         """
         try:
             with page.expect_download(timeout=self._DOWNLOAD_CLICK_TIMEOUT_MS) as info:
-                locator.click()
+                browser_input.click(locator)
             download = info.value
         except Exception as exc:  # noqa: BLE001 — 안 내려온 것은 실패로 알린다, 판을 죽이지 않는다
             if "timeout" not in type(exc).__name__.lower() and "timeout" not in str(exc).lower():
@@ -15035,6 +17109,7 @@ class BrowserWorker:
             result["instruction"] = "받은 문서의 본문 전체를 content 에 실었다 — 이것으로 답하라. 화면에서 다시 찾지 마라."
         return result
 
+    @stage_timing.browser.phase("capture")
     def _screenshot(self, page: Any, arguments: dict[str, Any]) -> dict[str, Any]:
         """A PNG of what is on screen right now, saved to the evidence dir.
 
@@ -15231,6 +17306,7 @@ class BrowserWorker:
         except Exception:
             pass
 
+    @stage_timing.browser.phase("capture")
     def _capture_failure_evidence(self, action: str, error: str) -> dict[str, Any]:
         """Screenshot + per-frame element counts at the moment a step failed.
 
@@ -15402,7 +17478,18 @@ class BrowserWorker:
                     popup_key = self._login_popup_key(page_url)
                     if dismiss_popups and not url_is_auth and not self._login_popup_seen(popup_key):
                         try:
-                            closed = bool(password_inputs.evaluate_all(_CLOSE_LOGIN_POPUP_JS))
+                            with ExitStack() as handles:
+                                password_nodes = password_inputs.element_handles()
+                                for node in password_nodes:
+                                    handles.callback(node.dispose)
+                                handle = frame.evaluate_handle(_CLOSE_LOGIN_POPUP_JS, password_nodes)
+                                handles.callback(handle.dispose)
+                                closer = handle.as_element()
+                                closed = closer is not None
+                                if closer is not None:
+                                    browser_input.click(closer, timeout=1500)
+                        except browser_input.Prohibited:
+                            raise
                         except Exception:
                             closed = False
                         if closed:
@@ -15873,7 +17960,7 @@ class BrowserWorker:
         insert = getattr(keyboard, "insert_text", None)
         for index, line in enumerate(plain_body.splitlines() or [""]):
             if index:
-                keyboard.press("Enter")
+                browser_input.press_active(frame, keyboard)
                 page.wait_for_timeout(30)
             if not line:
                 continue
@@ -15909,10 +17996,12 @@ class BrowserWorker:
                 tag_input = tag_locator.first
                 for tag in tags[:30]:
                     try:
-                        tag_input.click(timeout=_TAG_ACTION_TIMEOUT_MS)
+                        browser_input.click(tag_input, timeout=_TAG_ACTION_TIMEOUT_MS)
                         tag_input.type(str(tag)[:30], delay=6)
-                        page.keyboard.press("Enter")
+                        browser_input.press_active(frame, page.keyboard)
                         tags_added += 1
+                    except browser_input.Prohibited:
+                        raise
                     except Exception:
                         tags_skipped = "tag_input_stopped_responding"
                         break
@@ -15976,7 +18065,7 @@ class BrowserWorker:
         frame = page.frame_locator("iframe#mainFrame")
         self._naver_blog_dismiss_popups(page)
         with page.expect_file_chooser() as chooser_info:
-            frame.locator(".se-toolbar-item-image button, button[data-name='image']").first.click()
+            browser_input.click(frame.locator(".se-toolbar-item-image button, button[data-name='image']").first)
         chooser = chooser_info.value
         chooser.set_files(path)
         page.wait_for_timeout(900)
@@ -16075,7 +18164,9 @@ class BrowserWorker:
         self._naver_blog_click(publish_button, what="발행 버튼", page=page)
         page.wait_for_timeout(500)
         try:
-            frame.locator("button:has-text('발행'), .confirm_btn").first.click(timeout=3000)
+            browser_input.click(frame.locator("button:has-text('발행'), .confirm_btn").first, timeout=3000)
+        except browser_input.Prohibited:
+            raise
         except Exception:
             pass
         self._naver_blog_check_intervention(page)
@@ -16128,7 +18219,7 @@ class BrowserTools:
             self._function(
                 "browser_search",
                 "보이는 Chrome에서 웹을 검색하고 **결과 목록**을 순위·제목·주소·요약으로 돌려준다. "
-                "auto는 한국어·국내 검색을 네이버, 해외 기술 검색을 Bing으로 보내며 차단 시 자동 전환한다. "
+                "기본은 Google이며 확인창이 뜨면 네이버로 한 번 전환한다. "
                 "블로그 후기·사례를 찾을 때는 tab=\"blog\"를 써라 — 통합검색은 나무위키·쇼핑이 앞을 차지한다. "
                 "결과를 고른 뒤에는 browser_open_result 로 들어가라.",
                 {
@@ -16200,6 +18291,11 @@ class BrowserTools:
                     "max_chars": {"type": "integer"},
                     "find": {"type": "array", "items": {"type": "string"},
                              "description": "찾을 칸 이름이나 낱말(페이지에 적힌 말로 · 12개까지)"},
+                    "table": {"type": "integer", "minimum": 0,
+                              "description": "표로 읽기. 0은 보이는 표 목록, 1부터 표 번호. 제목·머리글·병합된 행을 함께 읽는다."},
+                    "table_frame": {"type": "integer", "minimum": 0, "description": "표가 있는 프레임 번호(처음은 0)"},
+                    "table_offset": {"type": "integer", "minimum": 0, "description": "이어 읽을 때 받은 next_offset"},
+                    "table_version": {"type": "string", "description": "이어 읽을 때 같은 표에서 받은 version"},
                 },
             ),
             self._function(
@@ -16215,14 +18311,16 @@ class BrowserTools:
             self._function(
                 "browser_find",
                 "지금 화면에서 글자로 요소를 찾아 ref 를 받는다. 무엇을 누를지 이미 아는 경우 "
-                "browser_snapshot 으로 전체를 받는 것보다 이걸 써라 — 훨씬 짧다.",
+                "browser_snapshot 으로 전체를 받는 것보다 이걸 써라 — 훨씬 짧다.\n"
+                "row_of만 주면 그 글이 있는 줄마다 누를 것의 ref·모양·위치를 읽는다.",
                 {
                     "query": {"type": "string"},
+                    "row_of": {"type": "string"},
+                    "for_field": {"type": "string", "description": "마무리 때 근거가 빈 열 이름(사용자 요청 원문)"},
                     "regex": {"type": "boolean"},
                     "limit": {"type": "integer"},
                     "include_box": {"type": "boolean"},
                 },
-                ["query"],
             ),
             self._function("browser_open", "HTTP 또는 HTTPS 주소를 연다. 목록의 javascript:함수(번호) 링크도 그대로 넣으면 그 페이지의 함수로 따라간다.", {"url": {"type": "string"}}, ["url"]),
             self._function("browser_snapshot", "현재 페이지에서 클릭하거나 입력할 수 있는 요소의 ref 목록을 읽는다. iframe 안까지 모두 포함한다.", {"limit": {"type": "integer"}, "include_box": {"type": "boolean"}}),
@@ -16279,19 +18377,13 @@ class BrowserTools:
                     "ref": {"type": "string"},
                     "expect": {
                         "type": "object",
-                        "description": "확인 방법. kind는 text_appears·text_disappears·appears·disappears·"
-                        "url_changes·count_increases·number_increases 중 하나. "
-                        "text_appears는 value에 문구를, 나머지 selector 계열은 selector를 준다.",
+                        "description": "주소 변화 또는 문구의 등장·사라짐을 확인한다. 문구는 value에 준다.",
                         "properties": {
                             "kind": {
                                 "type": "string",
-                                "enum": [
-                                    "text_appears", "text_disappears", "appears", "disappears",
-                                    "url_changes", "count_increases", "number_increases",
-                                ],
+                                "enum": ["text_appears", "text_disappears", "url_changes"],
                             },
                             "value": {"type": "string"},
-                            "selector": {"type": "string"},
                         },
                     },
                     "verify_timeout_ms": {"type": "integer"},

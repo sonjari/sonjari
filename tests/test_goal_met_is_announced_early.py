@@ -80,7 +80,8 @@ def test_the_agent_loop_checks_satisfaction_outside_the_budget_branch() -> None:
     loop_head = source.index(
         "while (auto_continue_budget or len(steps) < step_limit) and not finish_now:"
     )
-    budget_branch = source.index("if now >= deadline or len(steps) + 1 >= step_limit:")
+    # 12-01: 파일 몫 걸음 예약으로 이 줄에 `and len(steps) >= reserved_delivery_end` 가 붙었다 — 기준점은 앞부분만.
+    budget_branch = source.index("if now >= deadline or (len(steps) + 1 >= step_limit")
     early = source[loop_head:budget_branch]
     assert "plan_all_met" in early, (
         "충족 판정이 예산 소진 가지에만 있다 — 다 채우고도 시간이 다 될 때까지 판다"

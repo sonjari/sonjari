@@ -57,11 +57,13 @@ _MAC_ADDED = {
 
 #: 고정(6927f47e) **뒤에** 새 도구로 더한 이름 — 고정 파일은 손으로 고치지 않으니 여기에 적고 빼고 견준다.
 #:   2026-11-23 한글 양식 채우기(hwp_preview_fill → hwp_apply_fill): 서식 도구가 있는 자리에 같이 들어간다.
+#:   2026-11-26 레시피 발행(site_publish · ad2f9e5f): 늘 묻는 쓰기 · 행동 · 읽기 전용 금지 자리에 들어간다.
 _ADDED_AFTER_FREEZE = {
     "answer_hygiene._ARTIFACT_STAGE_SUPPORT": {"hwp_preview_fill"},
-    "code_look_gate._READ_ONLY_FORBIDDEN_TOOLS": {"hwp_preview_fill", "hwp_apply_fill"},
-    "permissions.WRITE_TOOL_NAMES": {"hwp_apply_fill"},
-    "plan._ACTION_TOOLS": {"hwp_apply_fill"},
+    "code_look_gate._READ_ONLY_FORBIDDEN_TOOLS": {"hwp_preview_fill", "hwp_apply_fill", "site_publish"},
+    "permissions.ALWAYS_ASK": {"site_publish"},
+    "permissions.WRITE_TOOL_NAMES": {"hwp_apply_fill", "site_publish"},
+    "plan._ACTION_TOOLS": {"hwp_apply_fill", "site_publish"},
 }
 
 

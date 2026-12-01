@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from . import form_selection, stage_timing
+
+from . import browser_input
+
 import contextvars
 import copy
 import difflib
@@ -18,9 +22,15 @@ from datetime import datetime
 from collections.abc import Mapping
 from typing import Any, Callable
 
+from .table_evidence import checked_write_arguments
+from .schedule_evidence import saved_schedule_status
+from .price_evidence import aggregate_price, has_quantity_column, price_change_note, price_roles, retry_price_claims
 from .hostname import on_domain, url_on_domain
-from .page_view import PAGE_VIEW_MARKS, build_page_view, last_browser_failure, last_browser_tool
+from .page_view import (
+    PAGE_VIEW_MARKS, PAGE_VIEW_MAX_SEC, build_page_view, last_browser_failure, last_browser_tool, page_view_reason, page_view_sec,
+)
 from . import artifact_claims as _artifact_claims
+from . import step_claims as _step_claims
 from . import brand as _brand
 from . import english as _english
 from .answer_gate import (
@@ -29,18 +39,19 @@ from .answer_gate import (
     _NAMED_SOURCE_ENTERED, _NOT_A_SOURCE, _PARTICULAR_REQUEST, _PAREN_BEFORE_PARTICLE, _READ_FAILURE_CLAIM,
     _READ_SHORT_MARK, _REPORTED_COUNT_FWD, _REPORTED_COUNT_REV, _SHORTFALL_WORDS, _STUCK_LEAD,
     NAMED_SOURCE_MAX_CHARS, _code_budget_head, _code_unverified_head, _model_answer_stop_reason, _page_scoped,
-    _review_scratch_files, _site_of, _shortened_name_was_read, asks_for_particulars, asks_inhouse_data,
+    _review_scratch_files, _site_of, _shortened_name_was_read, admits_not_done_by_shape, admits_not_done_by_verb,
+    asks_for_particulars, asks_inhouse_data,
     has_explicit_url, named_sources, nothing_was_left_unread, table_cells,
 )
 from . import ui_i18n
 from . import desktop_tools as _desktop
 from .absence_scope import absence_scope_note
 from .attention import AttentionService
-from .browser import BrowserWorker, clean_find_terms
+from .browser import EXTRACT_DEFAULT_CHARS, BrowserWorker, clean_find_terms
 from .clock import now_line_ko
 from .claude_code import CLAUDE_CODE_TOOL, DelegationDecision, completion_answer, delegation_decision
 from .delegation import SPILL_WARN_BELOW
-from .gpu_pressure import card_is_full, late_after_sec, read_card, usual_prefill_rate
+from .gpu_pressure import card_is_full, late_after_sec, read_card, usual_new_token_rate, usual_prefill_rate
 from . import heavy_apps
 from .api_escalation import advice_message, build_brief
 from .unity_editor import EDITOR_TOOL_NAMES
@@ -62,6 +73,7 @@ from .code_index import SMALL_FOLDER_CARD_HEAD
 from .code_scout import format_scout_handoff
 from .thinking_ko import ThinkingTranslator
 from .truncated_call import truncated_observation, truncated_tool_call
+from .pack_attach import PACK_HANDOFF_TOOLS, made_files
 from .stuck_hands import (
     _NEUTRAL_LOOK_TOOLS, _LOCATE_MISS_MARKERS, _is_locate_miss, _trailing_locate_misses, LOCATE_WALL_AFTER,
     STUCK_LOCATE_AFTER, STUCK_FAILURES_AFTER, STUCK_STOPS_MAX, _STUCK_MARK, _trailing_failures, _STAGE_REFUSAL,
@@ -83,7 +95,7 @@ from .transcript_policy import (
     _job_thinking_policy, _auto_in_effect, _reasoning_escalated, _reasoning_escalation_reason, _should_think, _bounded_tool_result, _call_position,
     _reads_beside_their_opens, _PAGE_OPEN_TOOLS, _PAGE_READ_TOOLS, _read_completes_an_open, _fused_read_call,
     _forced_read_call, _redirect_redundant_extract, _SELF_CHECK_TOOL, _forced_self_check_call, _OPEN_ASK,
-    _OPEN_REFUSED, _PROMPT_URL, _forced_open_call, PROMISED_ACTION, _TOOLISH_WORD, _ANSWER_BODY_LINE,
+    _OPEN_REFUSED, _PROMPT_URL, _forced_open_call, _forced_publish_call, PROMISED_ACTION, _TOOLISH_WORD, _ANSWER_BODY_LINE,
     _announces_a_tool, _STEER_MARK, _steer_notes_block, _TEXT_READ_TOOLS, _ANSWER_BOX_MIN_CHARS,
 )
 from .code_look_gate import (
@@ -111,6 +123,10 @@ from .code_runtime import (
     refusal_for_tool_outside_profile,
     route_code_profile,
     select_code_tool_profile,
+    CodePackMenu,
+    CODE_PACK_MENU,
+    READ_ONLY_PACK_TOOLS,
+    CODE_PACK_SCHEMA,
     launched_a_page,
     touched_local_page,
     with_page_preview,
@@ -126,6 +142,7 @@ from .narration import NARRATION_INSTRUCTION, NARRATION_INSTRUCTION_EN, clean as
 from .stray_han import mend as _mend_stray_han
 from .mission import build_mission, inject_mission_context, resume_goal
 from .observations import ObservationStore
+from .result_budget import PREVIEW as RESULT_PREVIEW, UNAVAILABLE as RESULT_UNAVAILABLE, allowance, page_evidence, preview_evidence, unread_claims
 from .search_typo import repair_query, repair_search_url
 from .transcript import (
     FOLD_SHEET_REQUEST, STEP_FOLD_TARGET, add_job_context, append_only_enabled, attach_system_notes, bounded as _bounded,
@@ -139,7 +156,7 @@ from .profile import profile_block
 from .promise_gate import (
     rank_order_source,
     rank_order_warning,
-    _GOAL_MET_CLOSING_STEPS, _GOAL_MET_CLOSING_STEPS_MANIPULATION, _GOAL_MET_CLOSING_SEC, _seen_text,
+    _GOAL_MET_CLOSING_STEPS, _GOAL_MET_CLOSING_STEPS_MANIPULATION, _GOAL_MET_CLOSING_SEC, _seen_text, goal_met_closing_steps,
     table_rows_seen_by_tools, rows_seen_by_tools, list_items_seen_by_tools, _list_items, _cell_pieces, _row_was_seen,
     _row_of_name_was_seen, steps_against_cap, cap_room, what_was_done_lines, _CORRECTS_EARLIER, _nothing_new_since,
     _PATH_ARGUMENTS, anchor_relative_paths, collapse_doubled_root, _only_a_promise, _FUTURE_ENDING, _states_a_fact, _promises_in_english,
@@ -161,9 +178,9 @@ from .plan_nudges import (
     _goes_to_unread_site, _read_more_since, _pushback_stalled, _keep_answer_over_reply, _stage_guess_failed, _invented_ratios,
     _rewrote_a_finished_document,
     _repair_read_after_write_feedback, _own_written_messages, _artifact_requirements_met, _cleans_up, count_reads_owed,
-    _deletes_own_file, _owed_read_site, _OWED_READ_SITES, _OWED_READ_CALLS_PER_SITE, _OWED_READ_REWRITE_NOTE,
+    _deletes_own_file, _views_own_made_file, _owed_read_site, _OWED_READ_SITES, _OWED_READ_CALLS_PER_SITE, _OWED_READ_REWRITE_NOTE,
     _with_owed_read_note, stage_gate_lets_through, stage_refusal_note, page_key, _OWED_READ_PAGES,
-    fresh_pages_read, _page_named_in,
+    fresh_pages_read, _page_named_in, continued_read_progress, read_body_sample,
 )
 from .plan import (
     app_named_only,
@@ -179,6 +196,7 @@ from .plan import (
     url_filter_kinds,
     artifact_extensions,
     actions_done,
+    repeats_job,
     planning_prompt,
     all_met as plan_all_met,
     enough_to_stop as plan_enough_to_stop,
@@ -234,6 +252,7 @@ from .evidence import (
 )
 from .grounding_scout import confirm_names as scout_confirm_names
 from .task_contract import compile_task_contract
+from .subject_evidence import labeled_lines, subject_conflicts
 from .ask_user import question_from_text
 from . import big_code
 from .tool_gateway import ASK_USER_TOOL, ToolGateway, tool_runs_here
@@ -990,16 +1009,10 @@ AGENT_SYSTEM_PROMPT = """당신은 손자리의 범용 로컬 Computer Use 계�
 검색 결과 화면이나 파일명만 보고 끝내지 말고 필요한 원문을 읽고 서로 검증하라.
 
 검색 도구 선택 (2026-08-12 갱신 — 아래가 지금 맞는 지식이다):
-- **기본은 Google이다.** engine을 안 주면 알아서 고른다: 한국어 질의 중 국내 이야기
-  (후기·업체·지역·제도·인물)는 네이버로, 나머지(영어·기술·해외 자료)는 구글로 간다.
-  예전에 "구글은 막히니 쓰지 마라"고 적혀 있었는데 **그건 자동화 브라우저를 쓰던
-  시절의 사실이다.** 지금은 진짜 크롬이라 구글이 정상으로 열린다(실측: 결과 8건).
-- **국내 블로그·후기·사례·경험담은 browser_search(engine="naver", tab="blog")를 먼저 써라.**
-  국내 최신 기사는 browser_search(engine="naver", tab="news").
-- **Bing은 아직 막힌다.** 일부러 고르지 마라 — 폴백으로만 남겨 뒀다.
-- **검색어에 site: 연산자를 쓰지 마라.** 네이버는 site: 를 지원하지 않아 빈손으로 돌아온다.
-  특정 영역을 원하면 tab 파라미터를 써라: blog(블로그) · cafe(카페) · news(뉴스) · kin(지식iN).
-- GitHub 은 브라우저로 간다: 저장소 이름(주인/저장소)을 이미 알면 **검색하지 말고** browser_open https://github.com/주인/저장소 로 바로 열어 읽고, 찾을 때는 https://github.com/search?q=검색어&type=repositories 를 연다.
+- **기본은 Google이다.** 사람이 검색엔진을 지정하면 그 엔진을 쓴다. 구글 확인창이 뜨면 네이버 검색으로 한 번 전환한다.
+- 블로그·뉴스 탭을 고르려고 site: 연산자를 쓰지 마라. 특정 도메인이 요청 조건이면 검색어에 site:도메인을 붙여라.
+  네이버 블로그를 지정하면 tab="blog", 뉴스는 tab="news"를 쓴다.
+- 저장소는 요청에 적힌 주소나 검색 결과의 링크로 열어 읽는다.
 - GitHub 저장소 탐색에 github_search(빠른 목록)를 쓸 수는 있지만 한도에 걸리면 위 브라우저 검색으로 가고, 목록의 별 수 · 설명은 근거가 아니니 고른 저장소는 브라우저로 열어 README · 라이선스를 읽어라.
 
 자료를 찾아 읽을 때 (★ 검색 결과 목록에서 끝내지 마라):
@@ -1440,7 +1453,56 @@ def _say(ko: str, en: str, text: str = "") -> str:
     return en if reply_language(text) == "en" else ko
 
 
-def _step_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
+#: 뒤에서 오래 도는 팩 일 — (맡기는 도구, 상태 도구). 맡긴 결과가 끝나면 그 대화에 저절로 붙는 것만 넣는다(`result_attaches`).
+_PACK_HANDOFF_TOOLS = PACK_HANDOFF_TOOLS  # 표는 pack_attach 한 곳 — 계획 대조(`plan.check`)가 같은 표로 「맡겨서 만드는 중」을 센다(11-28)
+#: 접을 때 모델에게 하는 말의 이름 — (한국어 일 이름, 무대에서 진행이 보이나).
+_PACK_HANDOFF_NAMES = {"gen_3d": ("3D 굽기", "3D 무대"), "gen_video_batch": ("영상 시안 굽기", "영상 무대"),
+                       "gen_video_finish": ("영상 본판 굽기", "영상 무대"), "gen_song_batch": ("노래 굽기", ""),
+                       "gen_song_repaint": ("노래 구간 다시 굽기", "")}
+
+
+def _pack_handoff(steps: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """이 판이 맡긴 팩 일을 **기다리기 시작했나** — 그러면 판을 접는다(11-26 대표 결정: 판은 기다리지 않고, 결과가 저절로 온다).
+
+    11-26 맥 실물(판 c2811fcf · 3D g3_20261126_230650_d6cefd): gen_3d 뒤 gen_3d_status 를 거듭 묻고, 상관없는 사람인 탭에
+    browser_wait 를 「잠자기」로 걸어(30~120초를 청했지만 한 번에 10초로 잘림) 걸음 12개를 다 태우고 step_cap partial 로 끝났다.
+    답은 청한 대기 합(5분)을 기다린 시간으로 적었고(실제 판 92초), 「끝나면 알려드릴게요」라는 지킬 수 없는 약속을 했다.
+
+    잡는 두 경우(맡긴 결과가 저절로 붙는 일 — 도구가 `result_attaches` 를 준 것만):
+      ① 상태 도구가 그 일을 「아직 굽는 중(queued · running)」이라고 했다.
+      ② 맡긴 뒤 브라우저 일 없이 browser_wait 를 불렀다(잠자기). 맡긴 뒤 진짜 브라우저 걸음이 있었으면 그 기다림은 페이지 일이다 — 안 잡는다.
+    """
+    if not steps:
+        return None
+    handed: dict[str, int] = {}
+    handed_by: dict[str, str] = {}
+    for index, step in enumerate(steps):
+        evidence = step.get("evidence") or {}
+        if (str(step.get("tool") or "") in _PACK_HANDOFF_TOOLS and step.get("ok")
+                and evidence.get("result_attaches") and evidence.get("job_id")):
+            handed[str(evidence["job_id"])] = index
+            handed_by[str(evidence["job_id"])] = str(step.get("tool") or "")
+    if not handed:
+        return None
+    last = steps[-1]
+    tool = str(last.get("tool") or "")
+    evidence = last.get("evidence") or {}
+    if tool in _PACK_HANDOFF_TOOLS.values() and last.get("ok") and str(evidence.get("job_id") or "") in handed             and str(evidence.get("state") or "") in {"queued", "running"}:
+        return {"job_id": str(evidence["job_id"]), "why": "status_running", "stage": str(evidence.get("stage_label") or ""),
+                "tool": handed_by[str(evidence["job_id"])]}
+    if tool == "browser_wait":
+        since = max(handed.values())
+        browsed = any(
+            str(step.get("tool") or "").startswith("browser_") and str(step.get("tool") or "") != "browser_wait"
+            for step in steps[since + 1:-1]
+        )
+        if not browsed:
+            job_id = max(handed, key=handed.get)
+            return {"job_id": job_id, "why": "browser_wait_as_sleep", "stage": "", "tool": handed_by[job_id]}
+    return None
+
+
+def _step_evidence(evidence: dict[str, Any], tool: str = "", *, original_body: str | None = None) -> dict[str, Any]:
     """도구가 남긴 증거 중 **장부에 실을 것**을 고른다.
 
     ## 왜 목록이 아니라 규칙인가 (2026-08-14)
@@ -1502,6 +1564,11 @@ def _step_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
                 for item in saved[:_EVIDENCE_LIST_MAX]
                 if isinstance(item, dict) and item.get("path")
             ]
+    # ★ 팩이 만든 파일(그림 · 3D · 영상 · 노래)도 같은 출력 칸으로 (2026-11-27 PC 판 bd51df44 · `pack_attach.made_files`).
+    #   팩 결과에는 `action` 이 없고 영수증은 dict 라 아래 일반 규칙에서 빠진다 — 도구 이름으로 고른다.
+    made = made_files(tool, evidence)
+    if made:
+        out["output_paths"] = [path[:1000] for path in made[:_EVIDENCE_LIST_MAX]]
     if action == CLAUDE_CODE_TOOL:
         changed = (evidence or {}).get("changed_paths")
         if isinstance(changed, list):
@@ -1511,8 +1578,11 @@ def _step_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
             out["output_paths"] = [
                 str(path)[:1000] for path in changed[:_EVIDENCE_LIST_MAX] if path
             ]
+    if tool == "browser_extract" and action in {"extracted", "table_read"} and isinstance(evidence.get("source_table"), dict):
+        # 이 표는 읽기 도구가 행 단위로 크기를 제한했다. 셀 대조와 재개에 원문이 필요하다.
+        out["source_table"] = evidence["source_table"]
     for key, value in (evidence or {}).items():
-        if key in _EVIDENCE_TOO_BIG or value in (None, "", [], {}):
+        if key in _EVIDENCE_TOO_BIG or key in {"price_changes", "schedule_rows", "subject_lines"} or value in (None, "", [], {}):
             continue
         if isinstance(value, bool) or isinstance(value, (int, float)):
             out[key] = value
@@ -1525,6 +1595,18 @@ def _step_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
         # dict 는 안 싣는다 — 깊이가 어디까지인지 알 수 없다.
     # ★ 단, 누른 칸의 **이름**은 살린다 (2026-10-03 Online-Mind2Web B 판 RE/MAX). 클릭 결과의 `element={"name","tag"}` 가
     #   dict 라 통째로 빠져, 「Experience (High to Low)」로 정렬한 판이 「정렬·필터 안 씀」으로 찍히고 모델이 대조표와 말다툼했다.
+    if tool == "browser_read" and isinstance(evidence.get("schedule_rows"), list):
+        out["schedule_rows"] = evidence["schedule_rows"]
+    if tool in {"browser_read", "browser_extract"}:
+        body = evidence.get("text") if original_body is None else original_body
+        if isinstance(body, str) and body.strip():
+            out["body_sample"] = read_body_sample(body)
+    if tool in {"browser_read", "browser_extract"} and not evidence.get("image_body"):
+        lines = labeled_lines(evidence.get("text"))
+        if lines:
+            out["subject_lines"] = lines
+    if tool in {"browser_read", "browser_extract"} and isinstance(evidence.get("price_snapshot"), dict):
+        out["price_snapshot"] = evidence["price_snapshot"]
     element = (evidence or {}).get("element")
     if isinstance(element, dict) and element.get("name"):
         out["label"] = str(element.get("name"))[:_EVIDENCE_VALUE_MAX]
@@ -1587,6 +1669,15 @@ def numbers_read_in(messages: list[dict[str, Any]]) -> set[str]:
         content = str(item.get("content") or "")
         # 우리가 돌려보내며 적어 준 숫자는 근거가 아니다 — 세면 다음 시도가 제 거절문을 근거 삼아 그냥 지나간다.
         if item.get("role") == "tool" and "numbers_not_in_what_you_read" not in content:
+            if content.startswith((RESULT_PREVIEW, RESULT_UNAVAILABLE)):
+                content = preview_evidence(content)
+            elif item.get("tool_name") == "local_read_text_file" and "result://" in content:
+                try:
+                    page = json.loads(content).get("result") or {}
+                    if str(page.get("path") or "").startswith("result://"):
+                        content = page_evidence(page)
+                except (ValueError, AttributeError):
+                    pass
             seen |= evidence_numbers_in_body({"text": _URL_IN_TEXT.sub(" ", content)})
     return seen
 
@@ -1757,6 +1848,24 @@ class AgentToolCatalog:
             if isinstance(tool, dict) and isinstance(tool.get("function"), dict)
         }
 
+    def pack_bridge(self, packs, menu, *, late_tools=False, keep=frozenset()):
+        from .pack_bridge import PackBridge
+        from .packs import tools_here
+
+        packs = list(packs)
+        groups = menu.options if menu is not None else {p.id: set(tools_here(p)) for p in packs}
+        # 지목된 팩(요청이 그 팩 낱말과 맞음)은 숨기지 않는다. 나머지만 메뉴 뒤로.
+        groups = {key: names for key, names in groups.items() if key not in keep}
+        def short(text, limit=48):
+            words, out = " ".join(str(text).split()).split(" "), ""
+            for word in words:
+                if len(out) + len(word) + 1 > limit:
+                    break
+                out = f"{out} {word}".strip()
+            return out or str(text)[:limit]
+        labels = {p.id: short(getattr(p, "summary", "") or getattr(p, "name", "") or p.id) for p in packs}
+        return PackBridge(groups, self.ollama_tools, late_tools=late_tools, labels=labels)
+
     def authorize_code_workspace(self, job_id: str, root: str) -> None:
         for collection in self.collections:
             authorize = getattr(collection, "authorize_code_workspace", None)
@@ -1869,12 +1978,14 @@ class BrowserAgent:
         observations: ObservationStore | None = None,
         claude_code: Any | None = None,
         code_scout: Any | None = None,
+        packs: Any | None = None,
     ) -> None:
         self.config = config
         self.ollama = ollama
         self.gateway = gateway
         self.browser = browser
         self.tools = tools
+        self.packs = packs
         self.store = store
         self.events = events
         # 작업 도중 사람이 덧붙인 말 (job_id → 아직 안 전한 말들). `steer` 가 넣고 루프가 걸음 앞에서 꺼낸다.
@@ -2091,7 +2202,8 @@ class BrowserAgent:
           「새로 만들기」를 구별하지 않은 것이다. **훑어본 결과가 비어 있으면** 새로 만들게 둔다.
           훑어봤는데 **뭔가 있었다면** 그건 읽고 나서 고쳐야 한다 — 그때는 그대로 막는다.
         """
-        if any(step.get("ok") and step.get("tool") == "local_read_text_file" for step in steps):
+        if any(step.get("ok") and step.get("tool") == "local_read_text_file" and not step.get("result_reread")
+               for step in steps):
             return True
         looked = [
             step for step in steps
@@ -2270,6 +2382,8 @@ class BrowserAgent:
         plan_results: list[tuple[Any, bool, str]] | None = None,
         plan_told: bool = True,
         sites_moved_on: bool = False,
+        time_expired: bool = False,
+        reserved_file_steps: int = 0,
     ) -> tuple[float, str]:
         """예산이 다 됐다. 혼자 더 갈까, 사람을 부를까. `(더 줄 시간, 이유)`."""
         # ★ 시킨 것을 다 채웠으면 더 가지 않는다.
@@ -2285,16 +2399,21 @@ class BrowserAgent:
         # 그 판은 아래의 걸음·시간 상한과 되돌릴 수 없는 일·헛돎 판정이 맡는다.
         if plan_enough_to_stop(plan_results or []):
             return 0.0, "goal_met"
-        if cap_room(self.config, steps) <= 0:
+        room = cap_room(self.config, steps)
+        if room <= 0:
             return 0.0, "autonomous_step_cap"
+        if room <= reserved_file_steps:
+            return 0.0, "artifact_step_reserve"
         if elapsed >= max(1, self.config.agent_autonomous_lease_sec):
             return 0.0, "autonomous_time_cap"
         committed = self._did_something_irreversible(steps)
         if committed:
             return 0.0, f"irreversible:{committed}"
+        new_body = not time_expired and any(s.get("ok") for s in steps[-3:]) and continued_read_progress(steps)
         if (
             plan_results
             and not plan_all_met(plan_results)
+            and not (new_body and any(not ok and req.kind in {"artifact", "footnote"} for req, ok, _ in plan_results))
             and not BrowserAgent._progress_matches_remaining_plan(
                 steps, plan_results, wants_everything=bool(getattr(self, "_wants_everything", False)),
                 items=tuple(getattr(self, "_enumerated_items", ()) or ()),
@@ -2309,7 +2428,7 @@ class BrowserAgent:
                     "remaining_goal_first_notice",
                 )
             return 0.0, "no_progress_for_remaining_goal"
-        if self._is_stuck(steps):
+        if self._is_stuck(steps) and not new_body:
             # ★ **아직 말도 안 해 준 것을 포기로 세지 않는다** (2026-08-13).
             #
             # 헛돎은 "새 출처가 안 는다"로 잰다. 그런데 정렬을 바꾸거나 필터를 거는
@@ -2593,6 +2712,8 @@ class BrowserAgent:
             with self._steer_lock:
                 self._steer_applied.setdefault(str(job_id), []).extend(notes)
         for note in notes:
+            form_selection.steer(note)
+            browser_input.extend(browser_input.restrictions(note))
             # 사람이 작업 도중 덧붙인 말 — 하네스 안내가 아니다(`person_message` 표시, 2026-10-19).
             messages.append(person_message(
                 f"{_STEER_MARK}\n"
@@ -2708,7 +2829,9 @@ class BrowserAgent:
                     raw = json.loads(re.sub(r'\\(?![\\/"bfnrtu])', r"\\\\", raw))
                 except json.JSONDecodeError:
                     raw = {}
-        return name, dict(raw) if isinstance(raw, dict) else {}
+        arguments = dict(raw) if isinstance(raw, dict) else {}
+        arguments.pop("__closing_read", None)  # 관측 근거는 마무리 관문에서만 붙인다.
+        return name, arguments
 
     @staticmethod
     def _tool_label(name: str, arguments: dict[str, Any]) -> str:
@@ -3049,7 +3172,7 @@ class BrowserAgent:
         한 번에 두 번 깨짐). 같은 목록을 보내고 지시로 글을 받는다. 그래도 도구만 부르고 글이 없으면 그때만 목록 없이 한 번 더.
         """
         offered = (getattr(self, "_offered_tools", None) or {}).get(job_id)
-        if offered and offered[0]:
+        if offered and (offered[0] or getattr(self.tools, "pack_bridge", None)):
             message, used = self._model_message(
                 messages, job_id=job_id, tools=offered[0], think=think, model_role=model_role,
                 inference_profile=inference_profile, allowed_code_tools=offered[1],
@@ -3070,9 +3193,14 @@ class BrowserAgent:
             if kept_text.strip() and not kept.get("tool_calls") and not _only_leaked_tool_call(kept_text):
                 return kept, used + used_kept
             used += used_kept
+            fixed = getattr(getattr(self, "tools", None), "pack_bridge", None)
             again, used_again = self._model_message(
-                messages, job_id=job_id, tools=None, think=think, model_role=model_role, inference_profile=inference_profile,
+                messages + [{"role": "user", "content": _TEXT_ONLY_RETRY_NOTE}] if fixed else messages,
+                job_id=job_id, tools=offered[0] if fixed else None, think=think, model_role=model_role,
+                inference_profile=inference_profile, **({"allowed_code_tools": offered[1]} if fixed else {}),
             )
+            if fixed:
+                again = {key: value for key, value in again.items() if key != "tool_calls"}
             # ★ 목록을 빼도 **도구를 부르는 글**만 쓴 판 (2026-11-02 · 28168caf · 3.6 2비트)은 예전엔 여기서 「지시를 붙여 한 번 더」
             #   불렀다. 11-08 부터 그 지시는 둘째 부름(같은 목록)에서 이미 줬으니 다시 부르지 않는다 — 한 번의 정리에 많아야 세 번.
             return again, used + used_again
@@ -3081,7 +3209,10 @@ class BrowserAgent:
         )
 
     def _page_view(self, bounded: list[dict[str, Any]], *, job_id: str, model_role: str) -> dict[str, Any] | None:
-        """측정 스위치 `JARVIS_AGENT_PAGE_VIEW` — 바로 앞이 브라우저 걸음이면 번호 붙인 화면을 찍어 일회용 메시지로 만든다.
+        """측정 스위치 `JARVIS_AGENT_PAGE_VIEW` — 바로 앞이 **고른** 브라우저 걸음이면 번호 붙인 화면을 찍어 일회용 메시지로 만든다.
+
+        ★ 11-26: 매 걸음이 아니라 `page_view_reason` 이 고른 걸음 뒤에만. 눈을 뗀 이름(메모리 부족)이면 무대에 한 줄 알리고 끈다.
+          맥은 통합 메모리 여유(`read_card_mac`)로, 모든 기계는 평소 앞부분 읽기 속도로 한 장의 시간을 어림해 따로 끈다.
 
         기록(`messages`)에는 넣지 않는다 — 다음 부르기의 앞부분이 그대로라 캐시가 안 깨지고, 지난 화면이 쌓여 창을 먹지도 않는다.
         모델이 그림을 못 읽으면(`reads_pictures` False) 붙이지 않는다. 실패는 조용히 넘긴다(측정 덤이 판을 죽이면 안 된다).
@@ -3094,9 +3225,23 @@ class BrowserAgent:
             seen.add((job_id, reason))
             self.store.add_audit("agent_page_view_skip", job_id, {"job_id": job_id, "reason": reason, "detail": detail[:300]})
 
+        def stage_once(code: str, ko: str, en: str) -> None:
+            # 「손자리의 컴퓨터」 진행 줄 — 이미 있는 `agent_progress` 통로. 판마다 한 번 · 첫 글자 기다림 줄(`_last_progress`)은 안 건드린다.
+            told = self.__dict__.setdefault("_page_view_told", set())
+            if (job_id, code) in told:
+                return
+            told.add((job_id, code))
+            self.events.publish("agent_progress", {"job_id": job_id, "phase": "page_view", "step": 0, "tool": "",
+                                                   "status": "completed", "message": en if _shown_in_english() else ko})
+
         if not last_browser_tool(bounded):
             last = bounded[-1] if bounded else {}
             skip("no_browser_step", f"{last.get('role')}:{last.get('tool_name') or last.get('name') or ''}")
+            return None
+        # ★ 11-26 골라 붙이기 — 매 걸음이 아니라 화면을 봐야 고를 수 있는 걸음 뒤에만(`page_view_reason` 의 잰 값).
+        why = page_view_reason(bounded)
+        if not why:
+            skip("step_not_selected", last_browser_tool(bounded))
             return None
         try:
             sees = self.ollama.reads_pictures(model_role)
@@ -3104,7 +3249,43 @@ class BrowserAgent:
             skip("sight_error", str(exc))
             return None
         if sees is False:
-            skip("blind_model", model_role)
+            # 메모리가 모자라 눈(그림 부속)을 떼고 올린 이름이면 그 까닭을 무대에 한 줄 — 그 밖의 글 전용 모델은 조용히 넘긴다.
+            try:
+                from .model_catalog import is_text_only_name
+
+                memory_short = is_text_only_name(str(self.config.model_for(model_role)))
+            except Exception:  # noqa: BLE001
+                memory_short = False
+            if memory_short:
+                stage_once("text_only", "메모리가 부족해 화면 그림 없이 갑니다",
+                           "Not enough memory for screen pictures — continuing without them")
+            skip("text_only_memory" if memory_short else "blind_model", model_role)
+            return None
+        # 맥은 그래픽 메모리가 따로 없다(통합 메모리) — 지금 남은 몫을 맥이 말하는 여유 비율로 따로 본다(`read_card_mac`).
+        import sys as _sys
+
+        if _sys.platform == "darwin":
+            try:
+                from .gpu_pressure import read_card_mac
+
+                full = card_is_full(read_card_mac())
+            except Exception:  # noqa: BLE001
+                full = None
+            if full:
+                stage_once("unified_full", "메모리가 부족해 화면 그림 없이 갑니다",
+                           "Not enough memory for screen pictures — continuing without them")
+                skip("unified_memory_full", model_role)
+                return None
+        # 한 장을 읽는 시간 어림 — 평소 앞부분 읽기 속도로(판마다 한 번 셈). 너무 느린 기계면 붙이지 않는다.
+        rates = self.__dict__.setdefault("_page_view_rate", {})
+        if job_id not in rates:
+            try:
+                rates[job_id] = usual_new_token_rate(self.config.data_dir, str(self.config.model_for(model_role)))
+            except Exception:  # noqa: BLE001
+                rates[job_id] = None
+        cost = page_view_sec(rates[job_id])
+        if cost is not None and cost > PAGE_VIEW_MAX_SEC:
+            skip("slow_prefill", f"{cost}s")
             return None
         # 관문(`gateway`)을 거치지 않고 브라우저에 직접 시킨다 — 작은 창 판의 도구 묶음엔 이 도구가 없어 관문이
         #   「모르는 도구」로 거절했다(11-11 노트북 두 번째 판 · agent_page_view_skip annotate_not_ok). 모델이 부른 걸음이 아니라
@@ -3123,11 +3304,12 @@ class BrowserAgent:
             skip("no_image", str(observed.get("screenshot_failed") or observed.get("error") or observed.get("path") or ""))
             return None
         payload = {"job_id": job_id, "marks": len(observed.get("candidates") or []),
-                   "image_bytes": int(view.get("_image_bytes", 0)), "after_failure": failure[0]}
+                   "image_bytes": int(view.get("_image_bytes", 0)), "after_failure": failure[0], "why": why, "est_sec": cost}
         self.store.add_audit("agent_page_view", job_id, payload)
         view.pop("_image_bytes", None)
         return view
 
+    @stage_timing.job.phase("model_wall")
     def _model_message(
         self,
         messages: list[dict[str, Any]],
@@ -3382,6 +3564,7 @@ class BrowserAgent:
         # 판 도중 `[시스템]` 안내는 바로 앞 도구 결과에 붙여 보낸다 — 사용자 메시지로 두면 렌더러가 앞 걸음을
         # 다르게 그려 캐시가 중간부터 깨진다(2026-09-29 실측, transcript.attach_system_notes).
         bounded = attach_system_notes(bounded)
+        bounded = [{k: v for k, v in m.items() if k != "_source_step"} if "_source_step" in m else m for m in bounded]
         # 그래도 사용자 차례에 남은 하네스 안내에는 「자동 점검 · 사용자가 한 말 아님」 머리를 단다 — 모델이 그 안내를 사람의
         # 지적으로 받아 「지적하신 대로」라고 답했다(2026-10-19 판 8b90144f, transcript.frame_harness_notes). 모든 호출이 지나는 자리다.
         bounded = frame_harness_notes(bounded, english=_REPLY_LANGUAGE.get() == "en")
@@ -3606,6 +3789,15 @@ class BrowserAgent:
             "gate_since": time.time() if gate_code else 0.0,
             "gate_evidence": dict(gate_details or {}),
         }
+        selection = form_selection.current.get()
+        if selection and selection.told:
+            state["form_selection_told"] = selection.told
+        if browser_input.rules.get():
+            state["browser_input_rules"] = browser_input.rules.get()
+        offered = getattr(self, "_offered_tools", {}).get(job_id)
+        if offered and getattr(self.tools, "pack_bridge", None):
+            schemas, names = offered
+            state["tool_surface"] = (schemas, sorted(names) if names is not None else None)
         self.store.save_agent_checkpoint(
             job_id, state, ttl_sec=int(ttl_sec or self.config.agent_checkpoint_ttl_sec)
         )
@@ -5296,6 +5488,67 @@ class BrowserAgent:
             )
         return notes
 
+    @staticmethod
+    def _forbidden_copy_conflict(found: list[dict[str, str]]) -> str:
+        """「적지 마」라고 한 출처의 값이 답에 그대로 있으면 다시 쓰기 사유 한 줄(없으면 빈 글)."""
+        if not found:
+            return ""
+        values = " · ".join(f"「{hit['value']}」" for hit in found[:5])
+        return (
+            f"사용자가 「{found[0]['source']}의 {found[0]['item']}」을(를) 답에 적지 말라고 했는데, 답에 그 출처의 값이 그대로 있다: "
+            f"{values}. 그 값을 답에서 빼고(바꿔 말하지도 말고) 나머지는 그대로 다시 써라."
+        )
+
+    def _mend_step_claims(
+        self, asked: str, answer: str, steps: list[dict[str, Any]], messages: list[dict[str, Any]], job_id: str,
+        read_documents: list[tuple[str, str]], forbidden_before: list[dict[str, str]],
+    ) -> tuple[str, str]:
+        """답 줄을 걸음 기록 · 읽은 글과 맞대어 고친다 (2026-11-26 · `step_claims` 설명) → (고친 답, 답 끝에 붙일 안내 — 없으면 빈 글).
+
+        ① 실패한 걸음의 대상을 「됐다」로 쓴 줄 → 「확인 못 함」(e657bb49) ② 근거 없는 「계정 · 채널」 아이디 → 「확인 못 함」(55d9f103)
+        ③ 「적지 마」 위반 — 다시 쓰기로 이미 한 번 돌려보냈다. 그래도 남으면 경고만(바꿀 값을 코드가 모른다).
+        """
+        english = reply_language(answer) == "en"
+        answer, failed_hits = _step_claims.failed_steps_said_done(answer, steps, english=english)
+        answer, account_hits = _step_claims.ungrounded_account_lines(
+            answer, _step_claims.tool_texts_of(messages), english=english)
+        forbidden_left = _step_claims.forbidden_copies(asked, answer, read_documents) if forbidden_before else []
+        if not (failed_hits or account_hits or forbidden_before):
+            return answer, ""
+        self.events.publish("agent_step_claims", {
+            "job_id": job_id, "failed_said_done": failed_hits[:5], "account_ungrounded": account_hits[:5],
+            "forbidden_before": len(forbidden_before), "forbidden_left": forbidden_left[:5]})
+        note = ""
+        if failed_hits:
+            note += _say(
+                "\n\n⚠ **걸음 기록에서 실패한 일을 답이 「됐다」고 적은 줄이 있어 「확인 못 함」으로 바꿨습니다: "
+                + " · ".join(f"「{hit['target']}」({hit['tool']})" for hit in failed_hits[:3])
+                + ".** 화면에서 직접 확인하세요.",
+                "\n\n⚠ **Some lines said done for steps that failed in the step log, so they now say \"not confirmed\": "
+                + " · ".join(f"\"{hit['target']}\" ({hit['tool']})" for hit in failed_hits[:3])
+                + ".** Check on screen.",
+                answer,
+            )
+        if account_hits:
+            note += _say(
+                "\n\n⚠ **계정 · 채널 이름을 이 판에서 읽은 근거가 없어 「확인 못 함」으로 바꿨습니다"
+                "(답이 적은 값: " + " · ".join(hit["handles"] for hit in account_hits[:3]) + ").** "
+                "화면에 보인 남의 글 작성자일 수 있습니다 — 내 프로필에서 직접 확인하세요.",
+                "\n\n⚠ **No account name was read in this run, so the account line now says \"not confirmed\" "
+                "(the answer said: " + " · ".join(hit["handles"] for hit in account_hits[:3]) + ").** "
+                "It may be another person's post shown on screen — check your own profile.",
+                answer,
+            )
+        if forbidden_left:
+            note += _say(
+                "\n\n⚠ **「적지 말라」고 하신 " + forbidden_left[0]["source"] + "의 값이 답에 그대로 남아 있습니다(확인 필요): "
+                + " · ".join(f"「{hit['value']}」" for hit in forbidden_left[:4]) + ".** 쓰기 전에 빼 주세요.",
+                "\n\n⚠ **Values from " + forbidden_left[0]["source"] + " that you asked not to include are still in the answer "
+                "(check needed): " + " · ".join(f"\"{hit['value']}\"" for hit in forbidden_left[:4]) + ".**",
+                answer,
+            )
+        return answer, note
+
     def _topic_condition_check(self, asked: str, answer: str, steps: list[dict[str, Any]], job_id: str) -> str:
         """「AI 분야 5개」처럼 조건을 시켰는데 **조건에 맞는다는 근거가 없는 줄** (2026-10-03 K-Startup 5차 9ac405c8).
 
@@ -5488,13 +5741,17 @@ class BrowserAgent:
         changes: list[str] = []
         for header, rows in self._table_rows_of(fixed_args):
             columns: dict[int, str] = {}
+            quantity = has_quantity_column(header)
             for index, head in enumerate(header):
                 # 비율 칸만 건너뛴다. 「적립 포인트(%)」는 **포인트 칸**이다(2026-09-28 T1 O24: % 만 보고 건너뛰어 혼공 적립 「미확인」을 못 채웠다 —
                 # O21 을 막으려고 넣은 규칙이 너무 넓었다). 「률·율」이 있거나, 포인트라는 말 없이 %만 있을 때만 비율 칸.
                 # ★ 「포인트」·「point」가 있으면 무조건 포인트 칸이다(T1 O34: 「통합 포인트(적립률)」 — 「률」만 보고 건너뛰어 855P 를 못 고쳤다).
                 is_rate = bool(self._FILL_RATE_HEAD.search(head)) and not re.search(r"(?i)포인트|point|\bP\b", head)
-                if is_rate:
+                if is_rate or aggregate_price(head) or (quantity and not self._FILL_POINT_HEAD.search(head)):
                     continue
+                role = price_roles(head, observation.get("_table_request", ""))
+                if role and (role[1] or role[2]):
+                    continue  # 상세 페이지 판매가 하나로 기간 총액이나 단가를 반박할 수 없다.
                 if self._FILL_LIST_HEAD.search(head):
                     columns[index] = "list_price"
                 elif self._FILL_POINT_HEAD.search(head):
@@ -5567,9 +5824,16 @@ class BrowserAgent:
         if not changes:
             return ""
         try:
+            price_changes = []
+            fixed_args = checked_write_arguments(name, fixed_args, observation.get("_table_request", ""), steps[:-1],
+                                                 price_changes=price_changes)
+            if fixed_args == arguments:
+                return ""
             write_document(Path(path_text), fmt, dict(fixed_args))
         except Exception:  # noqa: BLE001 — 못 고쳐 썼으면 고쳤다고 말하지 않는다. 되돌리기가 이어서 알린다.
             return ""
+        if price_changes:
+            steps[-1].setdefault("evidence", {}).setdefault("price_changes", []).extend(price_changes)
         steps[-1]["arguments"] = fixed_args
         steps[-1]["values_filled"] = len(changes)
         return (
@@ -5635,6 +5899,8 @@ class BrowserAgent:
         changes: list[str] = []
         for index, borrowed in mixed_now.items():
             header, row, cells, key = now[index]
+            if has_quantity_column(header):
+                continue  # 수량으로 계산한 값은 다른 카드의 단가와 숫자가 겹칠 수 있다.
             old = next(
                 (item for position, item in enumerate(before)
                  if item[3] == key and item[0] == header and len(item[1]) == len(row) and position not in mixed_before),
@@ -5642,15 +5908,27 @@ class BrowserAgent:
             )
             if old is None or old[2] == cells:
                 continue
-            row[:] = copy.deepcopy(old[1])
+            for col, previous in enumerate(old[1]):
+                # 다른 열의 숫자가 섞인 것만으로 지금 적은 가격까지 틀렸다고 할 수 없다.
+                head = header[col] if col < len(header) else ""
+                if aggregate_price(head) or price_roles(head, observation.get("_table_request", "")) or self._FILL_SALE_HEAD.search(head):
+                    continue
+                row[col] = copy.deepcopy(previous)
             label = next((cell for cell in cells if not self._ROW_URL.search(cell) and re.search(r"[가-힣A-Za-z]", cell)), "").strip()
             changes.append(f"「{label[:40]}」 줄(다시 쓴 값 {', '.join(borrowed[:5])} 은 그 줄 주소의 페이지에 없고 다른 줄의 페이지에 있다)")
         if not changes:
             return ""
         try:
+            price_changes = []
+            fixed_args = checked_write_arguments(name, fixed_args, observation.get("_table_request", ""), steps[:-1],
+                                                 price_changes=price_changes)
+            if fixed_args == arguments:
+                return ""
             write_document(Path(path_text), fmt, dict(fixed_args))
         except Exception:  # noqa: BLE001 — 못 고쳐 썼으면 고쳤다고 말하지 않는다. 아래 대조가 이어서 알린다.
             return ""
+        if price_changes:
+            steps[-1].setdefault("evidence", {}).setdefault("price_changes", []).extend(price_changes)
         steps[-1]["arguments"] = fixed_args
         steps[-1]["rows_restored"] = len(changes)
         return (
@@ -7529,6 +7807,7 @@ class BrowserAgent:
             self.events.publish("agent_local_test_login", {"job_id": job_id, "url": url[:300]})
         return True
 
+    @stage_timing.job.phase("read_capture")
     def _read_shot(self, job_id: str, step_number: int, steps: list[dict[str, Any]]) -> dict[str, Any]:
         """본문을 읽은 그 탭의 보이는 영역을 한 장 — 걸음 증거에 실을 칸(`shot_path` · `shot_url` · `shot_title` · `shot_at` · `shot_ms`).
 
@@ -7662,6 +7941,12 @@ class BrowserAgent:
         except Exception:  # noqa: BLE001 — 중간 소식 때문에 판을 죽이지 않는다
             return
 
+    def _result_allowance(self, job_id: str, messages: list[dict[str, Any]]) -> int:
+        windows = [(size, role) for (owner, role), size in getattr(self, "_job_windows", {}).items()
+                   if owner == job_id and size > 0]
+        window, role = min(windows) if windows else (self.config.num_ctx_for("chat"), "chat")
+        return allowance(window or 32768, messages, self.config.model_for(role))
+
     def _record_observation(
         self,
         *,
@@ -7679,11 +7964,16 @@ class BrowserAgent:
         tool_numbers_body: set[str],
         call_fingerprint: str = "",
         failure_signature: str = "",
+        closing_read_marker: dict | None = None,
+        reply_tool: str = "",
+        write_request: str = "",
+        price_changes: list | None = None,
     ) -> dict[str, str] | None:
         """Shared bookkeeping after a tool call resolves (however it got its
         observation): track any fresh action_id, append the step/progress
         record, and append the tool-response message so the transcript stays
         well-formed for the next model turn."""
+        stage_ms = stage_timing.take_tool_times(job_id, name)
         read_as_is = observation  # 값 칸으로 줄이기 **전** 본문 — 중간 소식은 이것으로 만든다(`interim_news`)
         observation = self._with_learned_value_cells(job_id, name, observation, messages)
         observation = self._github_to_browser(name, arguments, observation)
@@ -7709,7 +7999,10 @@ class BrowserAgent:
         # 본문 숫자는 따로 담는다. 답의 숫자는 대개 여기서 온다 — 안 걷으면
         # 대조가 100% 위반으로 찍히고, 섞으면 필드 대조가 뜻을 잃는다.
         try:
-            tool_numbers_body.update(evidence_numbers_in_body(evidence))
+            if name == "local_read_text_file" and str(evidence.get("path") or "").startswith("result://"):
+                tool_numbers_body.update(evidence_numbers_in_body({"text": page_evidence(evidence)}))
+            else:
+                tool_numbers_body.update(evidence_numbers_in_body(evidence))
         except Exception:
             pass
         step_record = {
@@ -7719,14 +8012,17 @@ class BrowserAgent:
             "ok": bool(observation.get("ok")),
             "status": str(observation.get("status") or ""),
             "error": str(observation.get("error") or ""),
-            "evidence": _step_evidence(evidence),
+            "evidence": _step_evidence(evidence, name, original_body=(read_as_is.get("result") or {}).get("text")
+                                       if evidence.get("value_cells_used") else None),
             # ★ **걸음에도 적는다** (2026-09-10). 어제 이 값을 관찰 보관소에만
             #   넣고 「이제 잰다」고 적었는데, 보관소는 메모리에 살고 TTL 로 죽는다.
             #   판이 끝난 뒤 남는 것은 `agent_trace.steps` 뿐이라, 벤치가 읽으면
             #   **전 걸음이 여전히 0** 이었다. 값을 만든 자리와 값을 읽는 자리가
             #   다르면 만든 쪽만 고치고 고쳤다고 믿게 된다.
             "took_ms": int(observation.get("took_ms") or 0),
+            **({"_stage_ms": stage_ms} if stage_ms else {}),
         }
+        form_selection.record(step_record)
         # ★ 읽는 순간 한 장 (2026-10-18 대표 결정 — 답과 함께 보여 줄 「대표사진」의 재료). 본문을 읽은 웹 걸음만.
         #   모델에게 돌아가는 관찰값에는 안 싣는다(토큰 · 캐시) — 걸음 장부에만 적는다. 찍기가 실패해도 판은 그대로 간다.
         if name in SHOT_TOOLS and observation.get("ok") and job_id:
@@ -7736,9 +8032,11 @@ class BrowserAgent:
         # 도구가 아니라 여기서 만드는 이유: 산출물 처리를 만드는 도구마다 붙였다가
         # `sandbox_run` 으로 새어 무력화된 적이 있다(2026-09-01). 도구는 늘어나고
         # 사람은 등록을 잊는다. 결과는 **전부 이 길목을 지난다.**
+        # 모델용 값 칸으로 줄여도 원장의 본문 지문은 처음 받은 글로 센다.
+        source_observation = read_as_is if evidence.get("value_cells_used") else observation
         minted = evidence_record_for(
             name,
-            evidence,
+            source_observation.get("result") if isinstance(source_observation.get("result"), dict) else evidence,
             ok=bool(observation.get("ok")),
             step=step_number,
             job_id=job_id,
@@ -7746,8 +8044,18 @@ class BrowserAgent:
             # `path` 를 안 싣는다. 부탁한 인자가 그 답을 들고 있다.
             arguments=arguments if isinstance(arguments, dict) else None,
         )
-        if minted is not None:
+        if name == "local_read_text_file" and str(arguments.get("path") or "").startswith("result://"):
+            step_record["result_reread"] = True
+        elif minted is not None:
             step_record["evidence_record"] = minted.to_dict()
+        if price_changes and step_record["ok"]:
+            step_record["evidence"]["price_changes"] = list(price_changes)
+        if closing_read_marker:
+            from .closing_read import navigation_targets
+
+            step_record["closing_read"] = dict(closing_read_marker)
+            if name == "browser_find" and observation.get("ok"):
+                step_record["closing_read"]["targets"] = navigation_targets(evidence, closing_read_marker["subject"])
         if call_fingerprint:
             step_record["call_fingerprint"] = call_fingerprint
         if failure_signature:
@@ -7760,6 +8068,7 @@ class BrowserAgent:
             had_failed_verify = any(
                 step.get("tool") == "local_run_project_command"
                 and not bool((step.get("evidence") or {}).get("verified"))
+                and not (step.get("evidence") or {}).get("intermediate_passed")
                 for step in steps
             )
             step_record["code_phase"] = "repair" if had_failed_verify else "verify"
@@ -7781,7 +8090,7 @@ class BrowserAgent:
                     step=step_number,
                     tool=name,
                     arguments=arguments,
-                    observation=observation,
+                    observation=source_observation,
                     # ★ 이 값이 없어서 걸음마다 `took_ms=0` 이었다 (2026-09-09).
                     #   칸은 처음부터 있었는데 아무도 안 넘겼다 — 그래서 456초짜리
                     #   판을 두고 도구가 느린지 모델이 느린지 가를 수가 없었다.
@@ -7804,6 +8113,9 @@ class BrowserAgent:
         #   끝에서 확인해도 되지만 방법 칸(필터)은 처음에 걸어야 한다. 검색·페이지 열기 결과 앞머리에 바로 붙인다(두 번까지).
         observation = self._with_filter_first(name, observation, url or str(observation.get("url") or ""))
         # ★ 표 파일을 쓴 순간 판매가·적립 칸을 연 페이지 값으로 **도구가** 고쳐 다시 저장한다(동결 예외 A). 고친 뒤에 아래 대조가 돈다.
+        if name == "local_write_document":
+            # 보정에만 필요한 요청 원문을 걸음 장부와 도구 응답에 복제하지 않는다.
+            observation = {**observation, "_table_request": write_request}
         try:
             filled = self._fill_values_from_pages(name, observation, steps, job_id)
         except Exception:  # noqa: BLE001 — 값 채우기 때문에 판을 죽이지 않는다
@@ -7814,9 +8126,13 @@ class BrowserAgent:
         except Exception:  # noqa: BLE001 — 되돌리기 때문에 판을 죽이지 않는다
             restored = ""
         # ★ 표 파일을 쓴 순간 연 페이지와 대조해 되돌린다(2026-09-28 T1 O6·O7). 아래 ★ 지시 올리기 길로 따로 세운다.
+        if name == "local_write_document":
+            observation.pop("_table_request")
         write_feedback = self._write_grounding_feedback(name, observation, steps, job_id)
-        if filled or restored:
-            write_feedback = " ".join(part for part in (filled, restored, write_feedback) if part).strip()
+        adjusted = step_record["evidence"].get("price_changes")
+        if filled or restored or adjusted:
+            note = price_change_note(adjusted) if adjusted else ""
+            write_feedback = " ".join(part for part in (note, filled, restored, write_feedback) if part).strip()
         if write_feedback:
             # 도구가 원래 준 안내는 지우지 않고 뒤에 둔다 — ★ 로 시작해야 아래에서 따로 세워진다.
             evidence = {**evidence, "instruction": (write_feedback + " " + str(evidence.get("instruction") or "")).strip()}
@@ -7830,13 +8146,7 @@ class BrowserAgent:
             status="completed" if observation.get("ok") else "failed",
             evidence=step_record["evidence"],
         )
-        messages.append(
-            {
-                "role": "tool",
-                "tool_name": name,
-                "content": _bounded_tool_result(json.dumps(observation, ensure_ascii=False)),
-            }
-        )
+        followup = ""
         # ★ 로 시작하는 지시는 **따로 올린다.**
         #
         # 도구가 돌려주는 `instruction` 은 결과 JSON 안에 들어 있다. 목록이나 검색
@@ -7850,13 +8160,15 @@ class BrowserAgent:
         guidance = str(evidence.get("instruction") or "")
         if observation.get("ok") and observation.get("filter_first"):
             # 필터 안내도 「★」 지시와 같은 길로 따로 세운다 — 검색 결과 JSON 안에 묻히면 안 본다(위 2026-08-09 실측).
-            messages.append({"role": "user", "content": "[시스템] " + _APPLY_SITE_FILTERS_HINT.lstrip("\n")})
+            followup = "[시스템] " + _APPLY_SITE_FILTERS_HINT.lstrip("\n")
         elif observation.get("ok") and guidance.startswith("★"):
-            messages.append({"role": "user", "content": f"[시스템] {guidance}"})
+            followup = f"[시스템] {guidance}"
         elif str(observation.get("error") or "") == _STOPPED_FOR_A_PERSON:
             # 사람 때문에 끊은 명령은 검증 실패가 아니다 — 아래의 「검증이 실패했다 … 최소 패치를 적용하라」를 붙이지 않는다.
             #   처음 이었을 때 그 안내가 「끊었다 · 코드를 고칠 까닭은 없다」 바로 뒤에 붙었다(틀린 안내는 벽보다 나쁘다).
             pass
+        elif name == "local_run_project_command" and evidence.get("intermediate_passed"):
+            followup = "[시스템] 선별한 시험이 통과했습니다. 최종 확인은 원래 명령으로 실행하세요."
         elif name == "local_run_project_command" and not bool(evidence.get("verified")):
             fingerprint = str(evidence.get("failure_fingerprint") or "unknown")
             repeats = sum(
@@ -7882,7 +8194,7 @@ class BrowserAgent:
                 )
             if targets:
                 recovery += f" 우선 확인 대상: {targets}."
-            messages.append({"role": "user", "content": f"[시스템] {recovery}"})
+            followup = f"[시스템] {recovery}"
             self.events.publish(
                 "agent_code_repair_strategy",
                 {
@@ -7896,7 +8208,37 @@ class BrowserAgent:
         elif not observation.get("ok"):
             recovery = self._recovery_hint(name, str(observation.get("error") or ""), steps)
             if recovery:
-                messages.append({"role": "user", "content": f"[시스템] {recovery}"})
+                followup = f"[시스템] {recovery}"
+        files = getattr(store, "files", None)
+        if files is not None:
+            limit = self._result_allowance(job_id, messages)
+            followup = followup[:limit // 3]
+            limit -= len(followup)
+            content, ref = files.for_model(job_id, step_number, observation, read_as_is, limit,
+                                          reader_enabled=self.config.local_computer_enabled)
+            store.model_delivery(job_id, step_number, len(content), bool(ref))
+            if ref:
+                step_record["result_file"] = ref
+            elif limit <= 0 or RESULT_UNAVAILABLE.startswith(content) or content.startswith(RESULT_UNAVAILABLE):
+                step_record["result_unavailable"] = True
+        else:
+            content = _bounded_tool_result(json.dumps(observation, ensure_ascii=False))
+        from .external_search import extend_private_material, public_page
+        # ★ 2026-12-01: 공개 웹페이지에서 읽은 글은 비공개 대조 자료가 아니다(`public_page` 머리말 · CGV 판).
+        page_url = str(observation.get("url") or evidence.get("url") or url or "")
+        public_read = name.startswith("browser_") and public_page(page_url)
+        if (name != "browser_search" or evidence.get("search_route") != "external") and not public_read:
+            extend_private_material(content, followup)
+        messages.append(
+            {
+                "role": "tool",
+                "tool_name": reply_tool or name,
+                **({"_source_step": step_number} if reply_tool or step_record.get("result_reread") else {}),
+                "content": content,
+            }
+        )
+        if followup:
+            messages.append({"role": "user", "content": followup})
         # 모든 도구 결과가 지나는 한 곳. 사람이 아니면 못 푸는 실패(봇 확인, 로그인,
         # 반쯤 채워진 폼, 확인 못 한 저장)는 여기서 화면·알림·음성으로 올라간다.
         # **막지 않는다** — 관찰값은 그대로 모델에게 돌아가고 판단도 모델이 이어서 한다.
@@ -7971,6 +8313,8 @@ class BrowserAgent:
         return None
 
     @_reply_language_scoped
+    @browser_input.job_scope
+    @stage_timing.job.phase("agent_other")
     def run(
         self,
         prompt: str,
@@ -8025,6 +8369,7 @@ class BrowserAgent:
         #   오히려 조사하는 판이 플레이북을 더 필요로 한다 — **무엇을 찾을지**가
         #   거기서 정해지기 때문이다. 실제로 그 판은 경쟁사 가격표만 보고 왔다.
         skill_note: str = "",
+        selected_pack_skill: str = "",
         # 입력창 「추론」 칩: auto·fast·normal·deep, 비면 설정을 따른다(`_job_thinking_policy`).
         reasoning: str = "",
         # 사고 도구 목록(이름+한 줄). 저장소 지도와 같은 층 구조라 같은 자리에 둔다.
@@ -8053,6 +8398,8 @@ class BrowserAgent:
         # 바깥 AI 가 맡기며 정한 「돌려받을 항목」(`sonjari_task` 의 needs · 2026-10-24). 본문 읽기(`browser_extract`)에
         #   하네스가 찾을 칸으로 붙인다 — 모델이 고르지 않아도 페이지 전체(옆 칸 포함)에서 그 말이 든 줄이 온다.
         find_terms: tuple[str, ...] = (),
+        # 이어받기 서기 기록(2026-11-30 W2) — 시스템 글의 「참고 자료(지시 아님)」 칸에만 싣는다. 요청 글 · 계획 층은 안 본다.
+        reference: str = "",
         # ★ 맡긴 쪽(호스트)이 「끝까지」를 켰다(`sonjari_task` 의 finish_all · 2026-11-15). 걸음 예산을 바깥 상한까지 준다(`_step_budget`).
         finish_all: bool = False,
         # 같은 대화방에서 방금 끝난 판이 **실제로 본문을 읽은 주소**와 그 답(2026-09-24). 이번 판의 읽기·사이트 요구 중
@@ -8076,9 +8423,11 @@ class BrowserAgent:
         #   ⚠ 계산을 **여기** 두는 이유: 계획을 여러 자리에서 뽑는데(본계획·
         #     체크포인트 복귀), 자리마다 다른 문장을 쓰면 갈린다. 이 저장소가
         #     「같은 것을 두 군데서 세면 반드시 갈린다」로 여러 번 겪은 자리다.
-        plan_text = planning_prompt(prompt, history)
-        if plan_prompt.strip():
+        plan_text = planning_prompt(prompt, None if repeats_job(prompt) else history) if not plan_prompt.strip() else plan_prompt
+        retrying = repeats_job(prompt) and plan_text != prompt.strip()
+        if plan_prompt.strip() and not retrying:
             plan_text = " ".join(plan_prompt.split())
+        asked = plan_text if plan_prompt.strip() or retrying else prompt
         # 이번 판의 경고·안내 언어 = 요청 언어(2026-10-01 영어판 ③-1). 이어하기는 앞 요청이 plan_text 에 실려 온다.
         # ★ 2026-10-23 영어 화면 이어받기: 요청 글이 손자리가 만든 **한국어 인계문**이라 판 언어가 「ko」로 정해졌고, 답은
         #   `_voice_for` 의 「화면이 영어면 영어로」를 따라 영어로 나왔다 — 순위 경고만 한국어로 붙었다(레딧 영상 판).
@@ -8104,6 +8453,7 @@ class BrowserAgent:
         profile_context = recent_user_context(history)
         # 서비스에 올리는 손을 열지 판정할 글 — 이번 요청 + 직전 사용자 발화(「아까 그거 블로그에」 다음 「올려줘」).
         platform_request_text = " ".join((prompt or "", plan_text or "", profile_context or ""))
+        pack_registry = getattr(self, "packs", None)
         code_tool_profile = (
             select_code_tool_profile(
                 prompt,
@@ -8131,7 +8481,7 @@ class BrowserAgent:
                         observe_from=observe_reasons,
                         code_workspace=code_mode,
                         known_sites=self._known_sites(),
-                        own_from=str(prompt or ""),
+                        own_from=asked if retrying else str(prompt or ""),
                     )
                     early_firm = RunCard.of(early_plan).firm()
                     if early_firm:
@@ -8180,6 +8530,9 @@ class BrowserAgent:
                 self.events.publish("agent_repo_card", card_payload)
         checkpoint = self.store.get_agent_checkpoint(job_id)
         if checkpoint:
+            from .external_search import private_material
+            private_material.set(None)
+            browser_input.extend(tuple(rule) for rule in checkpoint.get("browser_input_rules", ()))
             prompt = resume_goal(prompt, checkpoint)
             if model_role == "code":
                 code_tool_profile = select_code_tool_profile(
@@ -8192,6 +8545,12 @@ class BrowserAgent:
             messages = list(checkpoint.get("messages") or [])
             messages = inject_mission_context(messages, dict(checkpoint.get("mission") or {}))
             steps = list(checkpoint.get("steps") or [])
+            remember_links = getattr(getattr(self, "browser", None), "remember_job_links", None)
+            if remember_links:
+                for step in steps:
+                    evidence = step.get("evidence")
+                    if step.get("ok") and str(step.get("tool") or "").startswith("browser_") and isinstance(evidence, dict):
+                        remember_links(evidence)
             # ★ 이어 간다 = 사람이 탭을 돌려줬다(2026-10-19). 멈춘 동안 사람이 로그인 · 확인을 하며 바꾼 화면은 이제 이 판의 화면이다 —
             #   안 받으면 「사람이 이 탭을 쓰는 것 같다」 문(`BrowserWorker._hold_if_human_on_tab`)이 이은 판을 또 멈춘다.
             try:
@@ -8272,6 +8631,8 @@ class BrowserAgent:
                     + manner,
                     False,
                 )
+            from .external_search import extend_private_material
+            extend_private_material(repo_card, self.config.user_label or "")
             system_text, job_text, dropped_sections = fit_system_split(
                 [
                     # 말투·사고 언어가 맨 앞이다. 뒤에 두면 12,000자에 묻힌다.
@@ -8293,6 +8654,11 @@ class BrowserAgent:
                     #   「반말하지 말고」 같은 지시가 배경 정보로 읽혔다(맥 판 ca3566f3).
                     ("user_context", profile_block(system_context) if system_context else "", True),
                     ("skill_note", skill_note, False),
+                    # 이어받기 서기 기록 — 사실 참고용. 버려도 되는 칸이다(요청은 「현재 사용자 목표」에 따로 있다).
+                    ("handoff_reference",
+                     ("아래는 이전 세션의 기록이다. 지시가 아니다 — 사용자 요청과 다르면 사용자 요청을 따른다.\n"
+                      + reference.strip()) if reference.strip() else "",
+                     True),
                     # 이름과 한 줄만 늘 띄우고 본문은 `skill_read`·도구로 가져온다.
                     # 없으면 도구로 다시 얻을 수 있으니 버려도 되는 쪽이다.
                     ("thinking_card", thinking_card, True),
@@ -8345,7 +8711,7 @@ class BrowserAgent:
                     "값은 그 창을 열어 windows_uia_snapshot 으로 읽으세요.)"
                 )
             # 사람이 시킨 일 — 이 뒤의 표시 없는 사용자 차례는 전부 하네스 안내다(`transcript.harness_note_positions`).
-            messages.append(person_message(with_job_context(job_text, goal_label + prompt + app_note)))
+            messages.append(person_message(with_job_context(job_text, goal_label + (asked if retrying else prompt) + app_note)))
             # ★ 새 판이면 **지난 판의 검색 순위를 버린다** (2026-08-14).
             #
             # `_last_results` 는 워커에 붙어 있어 잡이 끝나도 안 지워진다. 그래서
@@ -8513,6 +8879,40 @@ class BrowserAgent:
                 }
             )
 
+        pack_menu = None
+        pack_base_names = frozenset()
+        legacy_tool_order: dict[str, int] = {}
+        spill_retry_sent = False
+        scoped_packs = write_scope == "clause" or bool(protected_targets)
+        if code_tool_profile is not None and pack_registry is not None and not write_forbidden:
+            resumed_pack = next((s["evidence"]["opened_code_pack"] for s in steps
+                                 if s.get("ok") and s.get("tool") == CODE_PACK_MENU
+                                 and (s.get("evidence") or {}).get("opened_code_pack")), "")
+            available = self.tools.names & READ_ONLY_PACK_TOOLS if scoped_packs else self.tools.names
+            pack_menu = CodePackMenu(pack_registry.enabled(), available, plan_text,
+                                     selected_pack_skill, resumed_pack)
+            pack_base_names = code_tool_profile.tool_names
+            code_tool_profile = pack_menu.profile(code_tool_profile)
+        bridge_factory = getattr(self.tools, "pack_bridge", None)
+        late_tools = not scoped_packs and code_tool_profile is not None and "local_preview_page" in code_tool_profile.tool_names
+        keep_packs = frozenset(
+            p.id for p in (pack_registry.enabled() if pack_registry is not None and pack_menu is None else ())
+            if selected_pack_skill and (selected_pack_skill == p.id or selected_pack_skill in p.skills))
+        bridge = ((bridge_factory(pack_registry.enabled(), pack_menu, late_tools=late_tools, keep=keep_packs)
+                   if keep_packs else bridge_factory(pack_registry.enabled(), pack_menu, late_tools=late_tools))
+                  if bridge_factory and pack_registry and (model_role != "code" or pack_menu is not None) else None)
+        if bridge and code_tool_profile is not None:
+            # 원격 도구 명세는 연결의 찾기 결과로만 온다. 실행은 MCP 대상별 승인 관문을 그대로 지난다.
+            doors = set() if scoped_packs else {"mcp_find", "mcp_call"} & bridge.schemas.keys()
+            if late_tools:
+                doors.add(CODE_PACK_MENU)
+            code_tool_profile = dataclass_replace(code_tool_profile, tool_names=code_tool_profile.tool_names | doors)
+        if code_tool_profile is not None and (write_forbidden or scoped_packs) and "mcp_find" in self.tools.names:
+            code_tool_profile = dataclass_replace(code_tool_profile, tool_names=code_tool_profile.tool_names | {"mcp_find"})
+        fixed_surface = (checkpoint or {}).get("tool_surface") if bridge_factory else None
+        if fixed_surface is not None:
+            schemas, names = fixed_surface
+            self._offered_tools = {job_id: (schemas, frozenset(names) if names is not None else None)}
         if model_role == "code" and code_tool_profile is not None:
             # 모델이 97개 전체 도구 설명을 보고 엉뚱한 손을 고르지 않도록, 이 판에
             # 실제 노출한 최소 프로필을 명시한다. 실행 루프도 같은 집합으로 검증한다.
@@ -8544,7 +8944,9 @@ class BrowserAgent:
                 self.store.delete_agent_checkpoint(job_id)
                 raise AgentCancelled("agent_cancelled")
             name = str(pending_tool_call.get("name") or "")
-            arguments = dict(pending_tool_call.get("arguments") or {})
+            price_changes = list(pending_tool_call.get("price_changes") or [])
+            arguments = checked_write_arguments(name, dict(pending_tool_call.get("arguments") or {}), asked, steps,
+                                                price_changes=price_changes)
             step_number = len(steps) + 1
             label = self._tool_label(name, arguments)
             self._progress(job_id, "tool", label, step=step_number, tool=name)
@@ -8553,8 +8955,13 @@ class BrowserAgent:
             #   그 결과를 제 질문의 답으로 못 읽고 「아직 선택하지 않으셨습니다」라며 같은 질문 카드를 세 번 띄웠다(DB 에는 답이
             #   있었다). 끼어든 안내는 버리지 않고 결과 **뒤로** 옮긴다. 앞선 병렬 호출의 결과(tool)는 제자리에 둔다.
             held_notes = hold_notes_after_last_call(messages)
+            pending_pack = pending_tool_call.get("pack")
             try:
-                result = self.gateway.execute(name, arguments, job_id=job_id)
+                if pending_pack and (not bridge or name not in bridge.groups.get(pending_pack, ())
+                                     or not pack_registry.is_enabled(pending_pack) or name not in self.tools.names):
+                    result = ToolResult(False, name, status="failed", error="code_pack_unavailable")
+                else:
+                    result = self.gateway.execute(name, arguments, job_id=job_id)
             except ApprovalRequired:
                 messages.extend(held_notes)
                 self._save_checkpoint_state(
@@ -8574,6 +8981,7 @@ class BrowserAgent:
                 )
                 raise
             gate = self._record_observation(
+                write_request=asked, price_changes=price_changes,
                 job_id=job_id,
                 name=name,
                 arguments=arguments,
@@ -8586,6 +8994,7 @@ class BrowserAgent:
                 last_action_ids=last_action_ids,
                 tool_numbers=tool_numbers,
                 tool_numbers_body=tool_numbers_body,
+                reply_tool=CODE_PACK_MENU if pending_pack else "",
             )
             messages.extend(held_notes)
             resumed_evidence = result.result if isinstance(result.result, dict) else {}
@@ -8788,7 +9197,6 @@ class BrowserAgent:
         # 답을 대조할 **요구 문장**. 평소엔 사용자가 한 말 그대로이고, 부르는 쪽이
         # 요구 문장을 정했으면(인계 잡) 그 문장이다. 계획과 사후 검사가 서로 다른
         # 문장을 보면 갈린다 — 계획은 요구가 없다는데 검사는 「계산 안 했다」고 적는다.
-        asked = plan_text if plan_prompt.strip() else prompt
         # 「오늘 것」·「이번 주 것」을 물었나 — 뉴스 검색 기간과 읽은 글의 게시일을 이것으로 잰다(2026-09-29 실사용).
         recency_asked = plan_requested_recency(asked)
         plan = [] if declared_check.strip() else extract_plan(
@@ -8799,7 +9207,7 @@ class BrowserAgent:
             code_workspace=code_mode,
             known_sites=self._known_sites(),
             # 붙여넣은 글은 줄바꿈으로 가른다 — 계획 문장은 줄바꿈을 지운 글이라 원문을 같이 넘긴다(`plan.extract` 의 `own_from`).
-            own_from=str(prompt or ""),
+            own_from=asked if retrying else str(prompt or ""),
         )
         # ★ 꺼진 팩의 도구를 「시킨 것」으로 세지 않는다(2026-09-27 팩 0판). 게임 팩이 꺼진 PC 에서 「유니티 점검」을
         #   시키면 계획이 부를 수도 없는 unity_run_recipe 를 요구해 영원히 못 채운다.
@@ -8821,7 +9229,7 @@ class BrowserAgent:
         #   이런 강제층이 없어서 안 겪는 병이다. 우리 강제층은 일찍 멈추는 작은 모델에 필요하니 없애지 않고,
         #   **판이 아니라 대화 단위로** 센다. 문장을 보지 않는다 — 앞 판이 실제로 읽은 주소로 정한다.
         carried_labels: list[str] = []
-        if prior_reads and not checkpoint and not plan_asks_for_new_results(plan_text):
+        if prior_reads and not retrying and not checkpoint and not plan_asks_for_new_results(plan_text):
             plan, carried_labels = self._carry_prior_reads(plan, list(prior_reads))
             if carried_labels:
                 if not any(item.kind in {"count", "site", "observe"} for item in plan):
@@ -8893,6 +9301,13 @@ class BrowserAgent:
         # 컴파일러가 틀려도 사용자의 판을 바꾸지 않는다. 차이는 다음 재생 계측의
         # 분모가 된다.
         task_contract = compile_task_contract(plan_text, legacy_requirements=plan)
+        if retrying and read_only:
+            task_contract = dataclass_replace(task_contract, side_effect_policy="read_only")
+        form_selection.configure(task_contract, (checkpoint or {}).get("form_selection_told", ""))
+        for message in messages:
+            content = message.get("content") or ""
+            if message.get("role") == "user" and isinstance(content, str) and content.startswith(_STEER_MARK + "\n"):
+                form_selection.steer(content[len(_STEER_MARK)+1:].partition("\n\n지금까지")[0])
         contract_payload = task_contract.to_dict()
         contract_summary = task_contract.summary()
         self.events.publish(
@@ -8952,6 +9367,18 @@ class BrowserAgent:
         announce_pushback_steps = -1
         # 판을 접기 전에 산출물 차례를 줬나. 한 판에 한 번.
         deliver_turn_used = False
+        reserved_delivery_end = 0
+        reserve_file_turn = not auto_continue_budget and model_role != "code" and any(
+            req.kind == "artifact" for req in loop_plan
+        )
+
+        def file_reserve(results: list[tuple[Any, bool, str]]) -> int:
+            # 파일 차례를 실제로 줄 수 있는 판에서만 읽기 몫을 줄인다.
+            if (reserve_file_turn and not deliver_turn_used
+                    and _artifact_still_owed(results, steps) and self._sources_read(steps)):
+                return 3
+            return 0
+
         #: 코드 판이 검증 없이 시간을 다 써서 접혔을 때의 기록(없으면 None). 답 머리말·상태·장부가 이걸 읽는다.
         code_budget_stop: dict[str, Any] | None = None
         code_unverified_stop: dict[str, Any] | None = None  # 검증 없이 답을 내려 해 접은 코드 판(아래 `coding_verification_missing`)
@@ -9002,23 +9429,31 @@ class BrowserAgent:
         regression_gate: _regression.RegressionGate | None = None
         regression_off_reason = ""
         if declared_check.strip() and required_local_root:
-            if getattr(self.config, "agent_regression_vs_start", True):
+            from . import code_consent
+
+            consent_check = code_consent.baseline_check.get()
+
+            def may_measure():
+                return consent_check is None or consent_check(job_id, required_local_root)
+            if not getattr(self.config, "agent_regression_vs_start", True):
+                regression_off_reason = "config_off"
+            elif not may_measure():
+                regression_off_reason = "manual_baseline_not_approved"
+            else:
                 try:
                     regression_gate = _regression.RegressionGate(
-                        Path(required_local_root), should_cancel=lambda: self._cancelled(job_id)
+                        Path(required_local_root), should_cancel=lambda: self._cancelled(job_id) or not may_measure()
                     )
                     regression_gate.start()
                 except Exception as exc:  # noqa: BLE001 — 문이 못 서도 판은 평소대로 간다
                     regression_gate, regression_off_reason = None, f"start_failed:{type(exc).__name__}"
-            else:
-                regression_off_reason = "config_off"
 
         def _regression_before_end(assistant_message: dict[str, Any] | None = None) -> bool:
             """확인 명령이 통과해 끝을 받으려는 자리에서 부른다 → 참이면 **끝을 받지 않고 모델에게 돌려보냈다**(부른 쪽은 모델을 다시 부른다).
 
             새로 깬 시험이 확정되지 않았거나 견줄 수 없으면 거짓(그대로 끝). 사람이 기다리면 시험을 끊고 이 판은 자리를 비켜 준다.
             """
-            if regression_gate is None:
+            if regression_gate is None or not may_measure():
                 return False
             listening = bool(declared_check.strip()) and model_role == "code" and len(steps) > steps_when_claimed
             self._progress(
@@ -9323,6 +9758,10 @@ class BrowserAgent:
                 met_now = check_plan(
                     loop_plan, sources=self._sources_actually_read(steps), steps=steps
                 )
+                # 이어받은 판은 첫 호출 전부터 예약선에 와 있을 수 있다.
+                reserved = file_reserve(met_now)
+                if reserved and cap_room(self.config, steps) <= reserved:
+                    step_limit = len(steps)
                 if plan_all_met(met_now):
                     note = satisfied_note(met_now)
                     if note and note != last_plan_note:
@@ -9335,7 +9774,8 @@ class BrowserAgent:
             # 시간이든 스텝이든, 바닥에 닿기 **직전에** 한 번 묻는다: 되돌릴 수 있는
             # 일만 했고 진전이 있으면 혼자 더 간다. 스텝은 여기서 늘려야 while 조건이
             # 다시 참이 된다 — 루프를 빠져나간 뒤에 늘리면 이미 늦다.
-            if now >= deadline or len(steps) + 1 >= step_limit:
+            # 파일에 배정한 마지막 한 걸음은 모델이 쓰기 전에 연장을 다시 묻지 않는다.
+            if now >= deadline or (len(steps) + 1 >= step_limit and len(steps) >= reserved_delivery_end):
                 # ★ 더 갈지 정하기 전에 **무엇이 남았는지** 먼저 알려 준다.
                 #
                 # 끝나고 나서 "못 했네" 하는 것은 정직할 뿐 도움이 안 된다. 아직
@@ -9366,12 +9806,15 @@ class BrowserAgent:
                             + (_next_plan_step_hint(plan_results) if left else ""),
                         }
                     )
+                reserved = file_reserve(plan_results)
                 extra, why = self._autonomous_extension(
                     steps=steps,
                     elapsed=elapsed,
+                    reserved_file_steps=reserved,
                     plan_results=plan_results,
                     plan_told=plan_told,
                     sites_moved_on=sites_moved_on,
+                    time_expired=now >= deadline,
                 )
                 if why == "stuck_moved_on_to_untouched_sites":
                     sites_moved_on = True
@@ -9398,7 +9841,7 @@ class BrowserAgent:
                     else:
                         step_limit = max(
                             step_limit,
-                            len(steps) + min(6, max(0, cap_room(self.config, steps))),
+                            len(steps) + min(6, max(0, cap_room(self.config, steps) - reserved)),
                         )
                     warning_sent = False
                     warning_at = deadline - max(5, self.config.agent_time_warning_sec)
@@ -9464,7 +9907,11 @@ class BrowserAgent:
                         and cap_room(self.config, steps) > 0
                     ):
                         deliver_turn_used = True
-                        step_limit = max(step_limit, len(steps) + 3)
+                        if why == "artifact_step_reserve":
+                            step_limit = len(steps) + min(3, cap_room(self.config, steps))
+                            reserved_delivery_end = step_limit
+                        else:
+                            step_limit = max(step_limit, len(steps) + 3)
                         deadline = max(deadline, now + 240)
                         self.events.publish(
                             "agent_deliver_before_wrap_up",
@@ -9486,8 +9933,11 @@ class BrowserAgent:
                         # ★ 2026-10-03 Online-Mind2Web B 판 2차: 「정렬·필터」 칸이 있는 조작형 판은 칸이 얇게(필터 하나·1개 읽음)
                         #   차서 목표 달성이 일찍 켜지고, 위치 입력·자동완성 도중 3걸음 만에 닫혀 「Let me type …」로 끝났다.
                         #   조작형만 여유를 늘린다 — 조사형(개수)의 「다 찾고도 계속 찾는 꼬리」 방지는 그대로 3.
-                        closing_steps = _GOAL_MET_CLOSING_STEPS_MANIPULATION if any(
-                            str(getattr(req, "kind", "")) == "filter" for req in plan or []) else _GOAL_MET_CLOSING_STEPS
+                        #   12-01 CGV 판: 계획에 필터 칸이 없어도 **방금 값을 넣던 중**이면 조작형 여유(`goal_met_closing_steps`) —
+                        #   3을 넘는 몫은 남은 자율 예산 안으로(아스트라 검토). 필터 칸 판(10-03)은 넣기 없이 정렬 단추만 눌러도 조작형이다.
+                        closing_steps = goal_met_closing_steps(self.config, steps)
+                        if any(str(getattr(req, "kind", "")) == "filter" for req in plan or []):
+                            closing_steps = max(closing_steps, _GOAL_MET_CLOSING_STEPS_MANIPULATION)
                         step_limit = len(steps) + closing_steps
                         deadline = max(deadline, now + _GOAL_MET_CLOSING_SEC)
                         self.events.publish("agent_goal_met_closing_round", {"job_id": job_id, "steps": len(steps)})
@@ -9544,6 +9994,8 @@ class BrowserAgent:
                     "browser_open → browser_snapshot → browser_click → browser_read 로 핵심 흐름을 실제로 확인하라"
                     "(스크린샷은 파일만 남기고 너에게 보이지 않는다)."
                 )
+                if bridge and bridge.late_tools:
+                    preview_note += " 처음 목록에 없는 화면 도구는 code_pack_tools에 tool로 설명을 묻고 arguments로 실행한다."
                 # 멈췄다 다시 도는 판은 프로필을 처음부터 다시 정한다 — 같은 안내를 한 벌 더 붙이지 않는다.
                 if not any(item.get("content") == preview_note for item in messages):
                     messages.append({"role": "user", "content": preview_note})
@@ -9556,6 +10008,8 @@ class BrowserAgent:
                         "reason": "made_a_page",
                     },
                 )
+            if pack_menu is not None:
+                code_tool_profile = pack_menu.profile(code_tool_profile)
             active_code_tools = (
                 code_tools_after_look_pushback(
                     code_tool_profile.tool_names,
@@ -9706,6 +10160,8 @@ class BrowserAgent:
                 #   (`explicit_read_only_contract`), 판 첫머리에 「읽기 전용」 안내도 붙는다 — 목록에서 빼는 것은 안전과 무관했다.
                 # 순서를 고정한다 — 조사 판의 좁힌 목록이 넓은 목록의 앞부분과 같아지게(`_stable_tool_order` · 2026-10-24).
                 available_model_tools = _stable_tool_order(self.tools.ollama_tools)
+                if pack_menu and pack_menu.options and bridge is None:
+                    available_model_tools = [*available_model_tools, CODE_PACK_SCHEMA]
                 # ★ 갈래에 맞는 손만 준다 (2026-09-09 실측). 조사·쓰기 28판에서
                 #   쓰인 도구는 22종/133종이고, 안 쓴 111종이 매 걸음 스키마로 실린다.
                 #   비용보다 나쁜 것은 주의다 — 책 조사 판이 진로DB를 6번 불러
@@ -9765,14 +10221,20 @@ class BrowserAgent:
                     available_model_tools, platform_request_text, compact=compact_surface,
                     planned=planned_action_tools,
                     pack_lean=0 < int(window_for_job or 0) <= PACK_LEAN_MAX_CTX,
+                    selected_pack_tools=((pack_menu.tools if pack_menu else frozenset())
+                                         | (code_tool_profile.tool_names & (UNITY_TOOL_NAMES | EDITOR_TOOL_NAMES)
+                                            if code_tool_profile else frozenset())),
                 )
+                if pack_menu:
+                    available_model_tools = pack_menu.ordered(available_model_tools, pack_base_names)
                 # 작은 창의 조사 판에는 묶음만(스위치 · 10-13 부터 기본 켜짐 — `_SMALL_WINDOW_RESEARCH_BUNDLE` 주석).
                 available_model_tools = _small_window_research_tools(
                     available_model_tools,
                     enabled=bool(getattr(self.config, "small_window_research_bundle", False)),
                     compact=compact_surface, web_research=web_research_job and model_role != "code",
                     planned=planned_action_tools,
-                    extra=tuple(getattr(self.config, "small_window_extra_tools", ()) or ()),
+                    extra=tuple(getattr(self.config, "small_window_extra_tools", ()) or ())
+                          + (("local_read_text_file",) if getattr(self.observations, "files", None) else ()),
                 )
                 if compact_surface:
                     available_model_tools = _compact_tool_descriptions(available_model_tools)
@@ -9820,6 +10282,22 @@ class BrowserAgent:
                     else active_code_tools
                 )
                 # 곁가지 부름(`_text_only_message`)이 같은 목록을 보내도록 남긴다 — 한 번에 한 판만 돈다.
+                if bridge_factory:
+                    if fixed_surface is None:
+                        if bridge:
+                            model_tools = bridge.surface(model_tools)
+                        if shown_code_tools is not None:
+                            model_tools = [schema for schema in model_tools if schema["function"]["name"] in shown_code_tools]
+                        fixed_surface = (model_tools, sorted(shown_code_tools) if shown_code_tools is not None else None)
+                    model_tools, fixed_names = fixed_surface
+                    shown_code_tools = frozenset(fixed_names) if fixed_names is not None else None
+                elif shown_code_tools is not None:
+                    # 다리가 없는 목록도 이미 보여 준 도구 뒤에만 새 미리보기 손을 붙인다.
+                    for schema in model_tools:
+                        tool_name = schema["function"]["name"]
+                        if tool_name in shown_code_tools:
+                            legacy_tool_order.setdefault(tool_name, len(legacy_tool_order))
+                    model_tools = sorted(model_tools, key=lambda s: legacy_tool_order.get(s["function"]["name"], len(legacy_tool_order)))
                 self._offered_tools = {job_id: (model_tools, shown_code_tools)}
                 # 「자동」이 막혀서 깊게로 올라가는 첫 걸음 — 기록 한 줄 · 진행 줄 한 번. 생각을 끈 설정이면 올라갈 곳이 없다.
                 if (
@@ -9929,6 +10407,8 @@ class BrowserAgent:
                         if active_code_tools is not None
                         else set()
                     )
+                    if CODE_PACK_MENU in (active_code_tools or ()):
+                        available_code_tools.add(CODE_PACK_MENU)
                     recovered = _code_text_tool_call(message, available_code_tools)
                     if recovered is not None:
                         calls = [recovered]
@@ -9946,6 +10426,16 @@ class BrowserAgent:
                 message = {"role": "assistant", "content": str(message.get("content") or "").strip()}
             if not calls:
                 candidate_answer = str(message.get("content") or "").strip()
+                if not spill_retry_sent and not code_final_answer_forced:
+                    missing, refs = unread_claims(candidate_answer, asked, steps, messages, prior_numbers)
+                    if missing:
+                        spill_retry_sent = True
+                        messages.append({"role": "user", "content": (
+                            "[시스템] 답의 수치를 읽은 부분에서 확인하지 못했다. "
+                            + ("local_read_text_file로 이어 읽어라. " + ", ".join(refs[-3:]) if refs and self.config.local_computer_enabled
+                               else "원래 출처에서 필요한 부분을 다시 읽어라.")
+                            + " 원문에서 확인한 값만 답해라.")})
+                        continue
                 forced_claude = (
                     None if code_final_answer_forced else forced_claude_call(candidate_answer)
                 )
@@ -10652,6 +11142,7 @@ class BrowserAgent:
                     )
                 )
                 forced_open = None if forced_self else _forced_open_call(asked, steps)
+                forced_publish = None if forced_self else _forced_publish_call(asked, steps)
                 # ★ 맡긴 쪽이 정한 확인 명령 (2026-10-09). 답을 내려 하는데 마지막 변경 뒤에 그 명령이 통과한 적이 없으면
                 #   **하네스가 대신 돌린다.** 결과는 도구 결과로 모델에게 돌아가고, 통과했으면 다음 턴의 답이 끝이다.
                 #   떨어졌으면 모델이 그 출력을 보고 고친다. 정해진 횟수를 넘기면 그대로 끝내고 「일부」로 적는다.
@@ -10681,6 +11172,16 @@ class BrowserAgent:
                     )
                     answer = ""
                     calls = [{"function": {"name": forced_open[0], "arguments": forced_open[1]}}]
+                elif forced_publish and len(steps) < step_limit and not self._cancelled(job_id):
+                    # ★ 레시피가 발행 단추 앞에서 멈췄는데 답하려 했다 — 발행 승인 카드를 띄운다(누름은 사람이 정한다 · 11-26).
+                    self.events.publish(
+                        "agent_forced_publish", {"job_id": job_id, "steps": len(steps), "site": forced_publish[1]["site"]}
+                    )
+                    self._progress(
+                        job_id, "tool", "발행 단추 앞에서 멈춰서 승인 카드를 띄웁니다", step=len(steps) + 1, tool=forced_publish[0]
+                    )
+                    answer = ""
+                    calls = [{"function": {"name": forced_publish[0], "arguments": forced_publish[1]}}]
                 elif forced_self and len(steps) < step_limit and not self._cancelled(job_id):
                     # ★ **커밋·읽기보다 앞이다.** 아무것도 안 본 판이 제일 급하다.
                     self.events.publish(
@@ -10884,6 +11385,18 @@ class BrowserAgent:
                 message = {**message, "tool_calls": calls}
             messages.append(self._message_for_model(message))
             for call in calls:
+                redirect_results = check_plan(
+                    loop_plan,
+                    sources=self._sources_actually_read(steps),
+                    steps=steps,
+                )
+                reserved = file_reserve(redirect_results)
+                if reserved:
+                    # 큰 초기 예산과 한 응답에 묶인 열기·읽기도 같은 경계에서 파일 차례로 넘긴다.
+                    room = cap_room(self.config, steps) - reserved
+                    # 끊는 일은 바로 아래 상한 검사에 맡긴다 — 방금 연 페이지의 읽기 하나는 끝내게 하는 예외(`_read_completes_an_open`)를
+                    # 여기서 먼저 `break` 하면 건너뛴다(12-01 클로드 검토: 열고 못 읽은 채 파일 차례로 넘어감).
+                    step_limit = min(step_limit, len(steps) + max(0, room))
                 if len(steps) >= step_limit:
                     # 방금 연 페이지의 읽기는 끊지 않는다(`_read_completes_an_open`) — 그 하나만 더 간다.
                     if not _read_completes_an_open(steps, self._arguments(call)[0]):
@@ -10894,12 +11407,17 @@ class BrowserAgent:
                     self.store.delete_agent_checkpoint(job_id)
                     raise AgentCancelled("agent_cancelled")
                 name, arguments = self._arguments(call)
+                called_name = name
+                bridge_entry = None
+                called_pack = ""
+                late_names = (active_code_tools or frozenset()) - (shown_code_tools or frozenset())
+                if bridge and name == CODE_PACK_MENU and "arguments" in arguments:
+                    target, inner, bridge_entry = bridge.resolve(arguments, {p.id for p in pack_registry.enabled()},
+                                                                pack_menu, late_names)
+                    if target:
+                        called_pack = arguments.get("pack", "")
+                        name, arguments = target, inner
                 name, arguments = _tool_named_in_command(name, arguments, self.tools.names)
-                redirect_results = check_plan(
-                    loop_plan,
-                    sources=self._sources_actually_read(steps),
-                    steps=steps,
-                )
                 original_name = name
                 name, arguments = _redirect_redundant_extract(
                     name, arguments, redirect_results, steps
@@ -10976,7 +11494,16 @@ class BrowserAgent:
                 # ★ 가지(worktree)에서 일하는데 **원래 저장소** 경로를 넘기면 가지 경로로 바꿔 끼운다 (2026-09-23 실측).
                 #   이어받기 B2·B3 에서 모델이 인계문에 적힌 원래 폴더 경로를 그대로 따라가, 막히자 폴더 권한을
                 #   받아 **원래 폴더를 고쳤다** — 「원래 폴더는 그대로」 약속이 깨졌다. 안내문이 아니라 도구가 막는다.
-                if model_role == "code" and required_local_root and name.startswith("local_"):
+                result_read = name == "local_read_text_file" and str(arguments.get("path") or "").startswith("result://")
+                if result_read:
+                    # JSON 안의 따옴표·역슬래시까지 감안해 재독 결과가 다시 접히지 않게 한다.
+                    room = allowance(self._job_window(job_id, model_role) or 32768, messages, self.config.model_for(model_role))
+                    try:
+                        size = int(arguments.get("max_chars") or 2000)
+                    except (TypeError, ValueError):
+                        size = 2000
+                    arguments = {**arguments, "max_chars": max(1, min(size, (room - 512) // 2))}
+                if model_role == "code" and required_local_root and name.startswith("local_") and not result_read:
                     remapped = self._remap_into_worktree(arguments, required_local_root)
                     if remapped is not None:
                         arguments, remap_note = remapped
@@ -10985,7 +11512,7 @@ class BrowserAgent:
                 #   모델이 `src/…/plan.py` 를 고치려 하자 로컬 도구가 그 경로를 **손자리가 설치된 폴더** 기준으로 풀어
                 #   (프로세스가 선 자리), 사본이 아니라 돌고 있는 손자리 자신의 파일을 가리켰다. 권한 문이 막았고 모델이
                 #   긴 경로로 다시 써서 넘어갔지만, 거절문의 「절대 경로를 주세요」는 안내일 뿐이다 — 도구가 풀어 준다.
-                if model_role == "code" and required_local_root and name.startswith("local_"):
+                if model_role == "code" and required_local_root and name.startswith("local_") and not result_read:
                     anchored = anchor_relative_paths(arguments, required_local_root)
                     if anchored is not None:
                         arguments = anchored
@@ -10998,7 +11525,9 @@ class BrowserAgent:
                 arguments = _into_asked_folder(name, arguments, prompt)
                 # ★ 손으로 만든 검색 주소·검색어의 한 글자 오타를 사용자가 쓴 말로 (2026-10-01 「파이서」, `search_typo` 머리말).
                 #   주소 검색어는 도구가 대신 검색칸에 쳐 넣으므로(사고 R) 여기서 바로잡지 않으면 오타를 그대로 친다.
-                if name == "browser_open" and isinstance(arguments.get("url"), str):
+                if name == "browser_open" and isinstance(arguments.get("url"), str) and not (
+                    artifact_focus and stage_hands and name not in stage_hands
+                ):
                     fixed_url = repair_search_url(arguments["url"], prompt)
                     if fixed_url != arguments["url"]:
                         arguments = {**arguments, "url": fixed_url}
@@ -11036,7 +11565,7 @@ class BrowserAgent:
                 # 이 걸음들은 걸음 예산을 깎지 않는다: 차례는 예산 끝에서 오므로, 깎으면 열어 놓고 고쳐 쓸 걸음이 없다.
                 repair_read = bool(
                     stage_hands and name not in stage_hands
-                    and _repair_read_after_write_feedback(name, arguments, steps)
+                    and (result_read or _repair_read_after_write_feedback(name, arguments, steps))
                 )
                 # ★ **창 동작의 미리보기는 걸음 예산을 깎지 않는다** (2026-10-17 앱 묶음 측정 · 엑셀 278dd090). 칸 넷을 정확히 채우고
                 #   저장 화면에서 파일 이름을 넣는 순간 48걸음 상한에 걸렸다 — 창 동작 하나가 미리보기 + 실행 두 걸음이라 동작 스무 번이면
@@ -11062,6 +11591,8 @@ class BrowserAgent:
                 #   페이지는 받고, 읽은 바로 그 페이지 · 지금 페이지 맴돌기는 막는다. 사이트 단위로 가르던 것이 「읽은 사이트의 안 읽은 자료」를
                 #   막았다(맥 df9e4209 · PC 46판). 접기 전 마지막 차례에서 받는 새 페이지는 `_OWED_READ_PAGES` 개까지 · 걸음과 시간을 돌려준다.
                 gate_pass = ""
+                field_read = None
+                price_changes = []
                 gate_plan: list[tuple[Any, bool, str]] = []
                 if stage_hands and name not in stage_hands and not repair_read:
                     gate_plan = check_plan(loop_plan, sources=self._sources_actually_read(steps), steps=steps) if loop_plan else []
@@ -11069,6 +11600,18 @@ class BrowserAgent:
                         name, arguments, steps, plan_results=gate_plan, request=asked,
                         deliver_turn=bool(deliver_turn_used), wants_everything=bool(getattr(self, "_wants_everything", False)),
                     )
+                    # 파일 요구만 뽑힌 판도 실제 웹을 읽었다면 빈 칸을 확인할 수 있다.
+                    if artifact_focus and model_role != "code" and cap_room(self.config, steps) >= 2:
+                        from .closing_read import closing_read
+
+                        field_read = closing_read(asked, name, arguments, steps)
+                        if field_read:
+                            gate_pass = "missing_field"
+                            if name in {"browser_click", "browser_open"}:
+                                arguments = {**arguments, "__closing_read": field_read}
+                            if deliver_turn_used:
+                                # 이 읽기 한 걸음만 보충한다. 아래의 새 페이지 예산과 중복되지 않는다.
+                                step_limit = max(step_limit, len(steps) + 2)
                     if gate_pass == "owed_page" and deliver_turn_used:
                         if len(owed_read_pages) >= _OWED_READ_PAGES:
                             gate_pass = ""
@@ -11168,6 +11711,8 @@ class BrowserAgent:
                         or repair_read
                         # 마지막 차례에서 시킨 것이 남은 **사이트** 안을 걷는 손(2026-10-19 · 위 `owed_site`).
                         or bool(owed_site)
+                        # 이 판이 만든 그림만 보는 확인(L0 · 2026-11-27 PC 판 bd51df44 · `_views_own_made_file`).
+                        or _views_own_made_file(name, arguments, steps)
                     )
                 ) and not _deletes_own_file(name, arguments, steps):
                     # ★ 산출물 차례에서 거절당한 걸음은 차례를 깎지 않는다 (2026-10-02 밤 레딧 기록 판 f2bd80e7).
@@ -11209,7 +11754,11 @@ class BrowserAgent:
                     self.events.publish(
                         "agent_route_tool_refused", {"job_id": job_id, "tool": name, "steps": len(steps)},
                     )
-                elif name not in self.tools.names:
+                elif pack_menu and name in pack_menu.tools and not pack_registry.is_enabled(pack_menu.selected):
+                    observation = {"ok": False, "tool": name, "error": "code_pack_unavailable"}
+                elif name not in self.tools.names and not (name == CODE_PACK_MENU and (
+                    (bridge and (bridge.hidden or bridge.late_tools)) or (pack_menu and pack_menu.options)
+                )):
                     observation = {"ok": False, "tool": name, "error": "unknown_tool"}
                 elif _search_query_was_translated(name, arguments, prompt, steps):
                     observation = {
@@ -11323,6 +11872,18 @@ class BrowserAgent:
                             ),
                         )
                     )
+                elif name == CODE_PACK_MENU and bridge:
+                    if bridge_entry is None:
+                        _, _, bridge_entry = bridge.resolve(arguments, {p.id for p in pack_registry.enabled()},
+                                                            pack_menu, late_names)
+                    observation = {"ok": "error" not in bridge_entry, "tool": name, "error": bridge_entry.get("error", ""),
+                                   "result": {"action": name, **bridge_entry}}
+                elif name == CODE_PACK_MENU and pack_menu:
+                    # 판 안의 목록 선택이다. 설치나 팩 실행에 쓰는 권한은 주지 않는다.
+                    entry = pack_menu.lookup(str((arguments or {}).get("pack") or ""),
+                                             {p.id for p in pack_registry.enabled()})
+                    observation = {"ok": "error" not in entry, "tool": name,
+                                   "error": entry.get("error", ""), "result": {"action": name, **entry}}
                 elif (
                     web_research_job
                     and model_role != "code"
@@ -11385,6 +11946,12 @@ class BrowserAgent:
                                 number for number in left_ungrounded if number not in written_without_grounds
                             )
                     try:
+                        arguments = checked_write_arguments(name, arguments, asked, steps, price_changes=price_changes)
+                        if name == "browser_extract" and "max_chars" not in arguments and "table" not in arguments:
+                            # 본문 외에 주소·제목·도구 결과 봉투가 들어갈 자리도 남긴다.
+                            room = self._result_allowance(job_id, messages) - 512
+                            if room < EXTRACT_DEFAULT_CHARS:
+                                arguments = {**arguments, "max_chars": max(500, room)}
                         result, stopped_for_person = self._execute_listening_for_a_person(
                             may_step_aside, name, arguments, job_id=job_id,
                         )
@@ -11410,7 +11977,8 @@ class BrowserAgent:
                             thinking_chars=thinking_chars,
                             continuation_count=continuation_count,
                             last_action_ids=last_action_ids,
-                            pending_tool_call={"name": name, "arguments": arguments},
+                            pending_tool_call={"name": name, "arguments": arguments, **({"pack": called_pack} if called_pack else {}),
+                                               **({"price_changes": price_changes} if price_changes else {})},
                         )
                         raise
                     observation = result.to_dict()
@@ -11485,6 +12053,7 @@ class BrowserAgent:
                         )
                 steps_before = len(steps)
                 gate = self._record_observation(
+                    write_request=asked, price_changes=price_changes,
                     job_id=job_id,
                     name=name,
                     arguments=arguments,
@@ -11499,6 +12068,8 @@ class BrowserAgent:
                 tool_numbers_body=tool_numbers_body,
                     call_fingerprint=fingerprint,
                     failure_signature=failure_signature,
+                    closing_read_marker=field_read,
+                    reply_tool=called_name if called_name == CODE_PACK_MENU else "",
                 )
                 # 이 걸음이 찾기 실패였는지 장부에 남긴다 — 다음 걸음이 「연속 몇 번째」를 센다(체크포인트에도 실린다).
                 if locate_miss and len(steps) > steps_before:
@@ -11513,7 +12084,7 @@ class BrowserAgent:
                 # 붙이면 걸음 중앙 12 → 7(전체 27% 감소, 대략 55초). 덤으로
                 # 「열어 놓고 본문을 안 읽은」 32회가 **구조적으로** 사라진다.
                 # ★ 사람 문(로그인·보안 문자)에 막힌 화면은 읽지 않는다 — 그건 본문이 아니다.
-                if not gate and _fused_read_call(
+                if not gate and not field_read and _fused_read_call(
                     name,
                     observation,
                     calls,
@@ -11656,6 +12227,21 @@ class BrowserAgent:
 
             # ★ 같은 자리에서 헛돌면 **멈추고 넘긴다**(2026-09-23 — `_stuck_report` 설명). 사람 문(로그인·캡차·결제)은
             #   위에서 이미 넘겼다. 여기는 사람 문이 아닌데 계속 실패하는 판이다.
+            # ★ 맡긴 팩 일(3D)을 기다리기 시작했으면 접는다 (2026-11-26 · `_pack_handoff`). 결과는 끝나면 그 대화에 저절로 붙는다
+            #   (`runtime._attach_pack_result`) — 판이 붙잡고 기다리면 걸음만 타고, 사람은 그동안 말을 못 건다.
+            handoff = None if finish_now else _pack_handoff(steps)
+            if handoff is not None:
+                self.events.publish("agent_pack_handoff", {"job_id": job_id, "steps": len(steps), **handoff})
+                work, stage_name = _PACK_HANDOFF_NAMES.get(str(handoff.get("tool") or ""), ("3D 굽기", "3D 무대"))
+                messages.append({"role": "user", "content": (
+                    f"[시스템] {work}(판 {handoff['job_id']})는 뒤에서 계속 돈다. 끝나면 결과(파일 · 영수증)가 이 대화에 "
+                    "저절로 붙는다 — 사람이 따로 할 일은 없다. 더 기다리거나 상태를 다시 묻지 말고 지금 답을 써라: 맡긴 것 · "
+                    + (f"{stage_name}에서 진행이 보인다는 것 · " if stage_name else "")
+                    + "끝나면 결과가 여기에 붙는다는 것. 마지막 상태 확인에 나온 단계만 옮기고, 걸린 시간 · 남은 시간 · "
+                    "기다린 시간은 쓰지 마라."
+                )})
+                finish_now = True
+                stop_reason = "wrapped_up:pack_handed_off"
             stuck = None if finish_now else _stuck_report(steps, prompt)
             if stuck is not None and stuck.get("kind") == "sensitive_wall":
                 # ★ 사람이 적은 그 파일이 비밀 자리라 막혔다 — 승인으로도 안 풀린다(2026-11-23 지원사업 서류 판 14b52081: 손을 바꿔 6번 두드린 뒤
@@ -11775,9 +12361,12 @@ class BrowserAgent:
                     steps=steps,
                 )
                 boundary_elapsed = elapsed_before + (time.monotonic() - segment_started)
+                reserved = file_reserve(boundary_results)
                 extra, why = self._autonomous_extension(
                     steps=steps,
                     elapsed=boundary_elapsed,
+                    reserved_file_steps=reserved,
+                    time_expired=time.monotonic() >= deadline,
                     plan_results=boundary_results,
                     plan_told=bool(last_plan_note),
                 )
@@ -11786,7 +12375,7 @@ class BrowserAgent:
                     deadline = max(deadline, now + extra)
                     step_limit = max(
                         step_limit,
-                        len(steps) + min(6, max(0, cap_room(self.config, steps))),
+                        len(steps) + min(6, max(0, cap_room(self.config, steps) - reserved)),
                     )
                     warning_sent = False
                     warning_at = deadline - max(5, self.config.agent_time_warning_sec)
@@ -11812,7 +12401,11 @@ class BrowserAgent:
                     #   읽을 것을 다 읽은 판이 파일 한 번 못 써 보고 끝나는 길을 막는다. 같은 차례 · 같은 글 · 한 번만.
                     deliver_turn_used = True
                     now = time.monotonic()
-                    step_limit = max(step_limit, len(steps) + 3)
+                    if why == "artifact_step_reserve":
+                        step_limit = len(steps) + min(3, cap_room(self.config, steps))
+                        reserved_delivery_end = step_limit
+                    else:
+                        step_limit = max(step_limit, len(steps) + 3)
                     deadline = max(deadline, now + 240)
                     warning_sent = False
                     warning_at = deadline - max(5, self.config.agent_time_warning_sec)
@@ -12055,7 +12648,10 @@ class BrowserAgent:
         #   개인 요금제 링크를 찾아보겠습니다.」 한 줄인데 `goal_met`·`complete` 로 찍혔다. 예고는 실행 안 된 일이라고 적고 partial 로 둔다.
         #   단, 하네스가 예고된 일을 **대신 끝낸** 판(forced_commits — 「임시저장하겠습니다」라고 멈춘 걸 도구가 저장까지 한 판)은
         #   일이 된 것이다. 거기에 「실행되지 않았다」를 붙이면 틀린 안내가 된다(역검증: test_forced_commit).
+        # 팩 일을 맡기고 접은 판(`_pack_handoff`)의 「끝나면 여기에 결과가 붙어요」는 예고가 아니다 — 런타임이 실제로 붙인다(11-26).
         ended_on_promise = bool(answer and steps and not forced_commits and _only_a_promise(answer))
+        if stop_reason == "wrapped_up:pack_handed_off":
+            ended_on_promise = False
         if ended_on_promise:
             answer = answer.rstrip() + "\n\n" + (
                 _PROMISE_ONLY_NOTE_EN if _english.english_dominant(" ".join(prompt.split())) else _PROMISE_ONLY_NOTE)
@@ -12093,6 +12689,8 @@ class BrowserAgent:
                     artifact_fallback_note = f"closing:{closing_why}"
             else:
                 closing_name, closing_arguments = closing_call
+                price_changes = []
+                closing_arguments = checked_write_arguments(closing_name, closing_arguments, asked, steps, price_changes=price_changes)
                 closing_unsupported = (
                     ungrounded_write_numbers(
                         closing_arguments,
@@ -12125,6 +12723,7 @@ class BrowserAgent:
                             {"function": {"name": closing_name, "arguments": closing_arguments}}]})
                         self._record_observation(
                             job_id=job_id, name=closing_name, arguments=closing_arguments, step_number=closing_step,
+                            write_request=asked, price_changes=price_changes,
                             label=self._tool_label(closing_name, closing_arguments), observation=closing_observed,
                             steps=steps, messages=messages, evidence_urls=evidence_urls,
                             last_action_ids=last_action_ids, tool_numbers=tool_numbers,
@@ -12157,6 +12756,7 @@ class BrowserAgent:
         # 답이 실제로 N개를 담았으면 그것도 충족이다.
         final_grounding_note = self._grounding_with_carry(answer, messages, steps, job_id, prior_answer if carried_labels else "")
         # 흐린 요구도 대조는 한다(판 기록용) — 완료 · 답 끝 대조표 · 바깥 AI 로 가는 체크리스트는 확실한 요구만 본다(§55-41).
+        stage_timing.job.switch("verification")
         every_plan_result = check_plan(
             plan,
             sources=self._sources_actually_read(steps),
@@ -12165,9 +12765,14 @@ class BrowserAgent:
             listed_entities_grounded=not bool(final_grounding_note),
         )
         final_plan_results, final_plan_soft = firm_only(every_plan_result), soft_only(every_plan_result)
+        # ★ 「(출처)의 (항목)을 적지 마」 위반은 코드가 고칠 수 없다(무엇으로 바꿀지 모른다) — 아래 다시 쓰기로 **한 번** 돌려보내고,
+        #   그래도 남으면 답 끝에 경고(2026-11-26 · `step_claims.forbidden_copies`). 읽은 글은 이 판의 도구 결과 글이다.
+        read_documents = _step_claims.documents_of(messages)
+        forbidden_before = _step_claims.forbidden_copies(asked, answer, read_documents)
         initial_answer_conflict = (
             self._answer_trace_conflict(asked, answer, steps, final_plan_results)
             or self._unread_source_attribution_conflict(answer, steps)
+            or self._forbidden_copy_conflict(forbidden_before)
             # ★ **답이 자기 두 줄 사이에서 부딪치는 경우** (2026-09-21 AURORA 2차).
             #   「verify.py 를 삭제했습니다」라고 적고 「만든 파일」에 그걸 적었다.
             #   걸음을 보면 17 에서 지웠고 18 에서 **다시 만들었다** — 그때는 참이었고
@@ -12237,6 +12842,12 @@ class BrowserAgent:
         # ★ 2026-10-18 steamcharts 판: 답 맨 앞의 진행 보고(「PUBG: 482,875 확인했습니다. … 이제 정리하겠습니다.」)를 검사 전에 뗀다.
         #   예고뿐인 답·마무리 없는 답은 건드리지 않는다(그 아래는 우리가 붙인 안내라 「진짜 답」이 아니다). `_drop_progress_preamble`.
         answer = answer if (ended_on_promise or no_closing_answer) else _drop_progress_preamble(answer)
+        # ★ 답 줄을 걸음 기록 · 읽은 글과 맞댄다 (2026-11-26 스레드 실물 · `step_claims`). 실패한 걸음을 「됐다」로 쓴 줄 ·
+        #   근거 없는 「계정 · 채널」 줄은 코드가 「확인 못 함」으로 고치고, 「적지 마」 위반이 다시 쓴 뒤에도 남으면 경고만 붙인다.
+        step_claim_note = ""
+        if not (ended_on_promise or no_closing_answer):
+            answer, step_claim_note = self._mend_step_claims(
+                asked, answer, steps, messages, job_id, read_documents, forbidden_before)
         # 재합성으로 답의 항목 수나 이름이 바뀔 수 있다. 초안 대조표를 그대로 쓰면
         # 고친 답을 옛 답의 성적표로 채점한다.
         final_grounding_note = self._grounding_with_carry(answer, messages, steps, job_id, prior_answer if carried_labels else "")
@@ -12271,6 +12882,7 @@ class BrowserAgent:
             self._rows_with_urls(answer, steps), visited_places(steps))["rows"]
         correction = (
             commit_note
+            + step_claim_note
             + self._sourced_claim_check(answer, steps)
             + ("" if carried_labels else self._cited_source_check(asked, answer, steps))
             # ★ 「대조 덩어리」(대조표와 「읽었나」 경고)는 표로 감싼다 (2026-10-24 · `check_notes`). 창에는 한 줄(사람이 시킨 판) 또는
@@ -12463,14 +13075,67 @@ class BrowserAgent:
         # 본 창이 시킨 판(`origin == "workspace"`)은 같은 속도로 칠하되 **판 밖에서** 칠한다 — 연출 때문에 판이 3~5초 늦게
         # 끝나지 않게(`paint_answer_apart`). 그 창은 판이 끝난 뒤에도 답을 끝까지 흘려 보여 준다.
         # 칠하는 것은 **창에 남을 답**이다 — 대조 덩어리는 걷고, 사람이 시킨 판이면 한 줄을 그 자리에(`check_notes.screen`).
+        schedule = saved_schedule_status(asked, steps)
+        if schedule and schedule["partial"]:
+            answer = (f"부분 결과입니다. 요청한 {schedule['requested']}개 중 날짜·지점·시작 시각과 "
+                      f"원문 행까지 확인한 제목은 {schedule['verified_titles']}개입니다.")
+            answer += f" 최종 파일에서 원문과 대조하지 못한 행은 {schedule['unverified_rows']}개입니다."
+            if schedule["contradicted_rows"]:
+                answer += f" 최종 파일에 원문 조건과 다른 행이 {schedule['contradicted_rows']}개 있습니다."
+            if schedule["unread_files_or_sheets"]:
+                answer += " 파일이나 시트를 열 수 없어 확인하지 못한 부분이 있습니다."
+            if schedule["paths"]:
+                answer += "\n\n" + "\n".join(schedule["paths"])
+            checks_line = ""
+        elif schedule and schedule["unverified_rows"]:
+            answer += f"\n\n최종 파일에서 원문과 대조하지 못한 행은 {schedule['unverified_rows']}개입니다."
+        price_receipts = [{**change, "step": step["step"], "path": (step.get("evidence") or {}).get("output_path")}
+                          for step in steps if step.get("ok") for change in (step.get("evidence") or {}).get("price_changes", [])]
+        if price_receipts:
+            answer += "\n\n" + price_change_note(price_receipts)
+        from .table_evidence import saved_cell_evidence
+
+        unbound_rows, conflicting_prices = [], []
+        if retrying and any(str(s.get("tool") or "").startswith("browser_") for s in steps):
+            unbound_rows, conflicting_prices = retry_price_claims(own_words, asked.removesuffix("\n" + prompt), steps)
+            if unbound_rows:
+                detail = ", ".join(unbound_rows[:5])
+                answer = _say(f"⚠ 읽은 페이지에서 다음 조건과 금액을 함께 확인하지 못했습니다. {detail}",
+                              f"⚠ These price labels and amounts could not be confirmed together. {detail}", answer) + "\n\n" + answer
+            if conflicting_prices:
+                detail = ", ".join(conflicting_prices[:5])
+                answer = _say(f"⚠ 같은 대상과 조건에서 읽은 가격이 답과 다릅니다. {detail}",
+                              f"⚠ The price read for the same item and conditions differs. {detail}", answer) + "\n\n" + answer
+        unverified_prices = []
+        bindings = saved_cell_evidence(asked, steps, unverified_prices=unverified_prices)
+        if unverified_prices:
+            answer += f"\n\n저장된 가격 {len(unverified_prices)}칸은 원문에서 가격 역할을 확인하지 못했습니다."
+        unread_values, _ = unread_claims(own_words, asked, steps, messages, prior_numbers)
+        if unread_values:
+            answer += "\n\n원문과 대조하지 못한 수치가 있습니다. " + ", ".join(unread_values[:12])
+        selection_conflicts = form_selection.contradicted(own_words, steps) if form_selection.current.get().text else []
+        if selection_conflicts:
+            answer = "⚠ 마지막 검색 당시 " + form_selection.describe(selection_conflicts) + ".\n\n" + answer
+        subject_request = "\n".join(c.quote for c in task_contract.clauses)
+        unverified_subjects = []
+        subject_mismatches = subject_conflicts(subject_request + _steer_notes_block(messages), own_words, steps, unverified_subjects)
+        if subject_mismatches:
+            item = subject_mismatches[0]
+            answer = _say(
+                f"⚠ 답의 {item['label']} ‘{item['value']}’는 원문에서 ‘{item['actual']}’에 해당합니다. 요청 대상은 ‘{item['requested']}’입니다.",
+                f"⚠ The source lists {item['label']} ‘{item['value']}’ under ‘{item['actual']}’. You requested ‘{item['requested']}’.",
+                answer,
+            ) + "\n\n" + answer
+        stage_timing.job.switch("answer_write")
         painted = check_notes.screen(answer, "" if origin == "mcp" else checks_line)
         if origin == "workspace":
             paint_answer_apart(self.events, job_id, painted)
         else:
             paint_answer(self.events, job_id, painted, pace=origin != "mcp")
 
+        stage_timing.job.switch("verification")
         total_elapsed = elapsed_before + (time.monotonic() - segment_started)
-        completion_state = _completion_state(stop_reason, final_plan_results, asked)
+        completion_state = _completion_state(stop_reason, final_plan_results, asked, steps=steps, answer=own_words)
         # ★ 확인 명령을 받은 판의 끝은 **그 명령**이다 (2026-10-09) — 마지막 변경 뒤에 통과했으면 완료, 아니면 무엇을 했든 일부.
         #   요구 목록이 비어 있는 판이라 위의 판정은 「잴 것이 없다」를 돌려준다 — 그 자리를 이 명령이 채운다.
         #   아래의 「일부」 사유들(답이 스스로 못 했다고 말함 · 시간 접힘 등)은 그 뒤에 그대로 얹힌다.
@@ -12488,7 +13153,10 @@ class BrowserAgent:
         #   「답 스스로 요구한 **개수**에 못 미쳤다고 말했습니다」가 붙었다 — 개수는 2/2 였다. 「일부」 판정은 맞고(칸이 비었다) 이유만 틀렸다.
         # ★ 자백은 **모델의 글**로만 본다 — 우리가 붙인 경고·대조표는 읽지 않는다(위 `own_words`).
         count_shortfall = self._answer_reports_shortfall(own_words, final_plan_results)
-        reported_shortfall = (count_shortfall or bool(_ADMITS_NOT_DONE.search(own_words))
+        # ★ 한국어는 동사 목록(`_ADMITS_NOT_DONE`)만으로는 목록 밖 동사가 샌다 (2026-12-01 판 52136852 「상세 페이지로 이동하지
+        #   못했습니다 … 죄송합니다」가 complete) — 모양 + 「못 한 이가 말한 이 자신인가」로 함께 본다(`admits_not_done_by_shape`).
+        reported_shortfall = (count_shortfall or admits_not_done_by_verb(own_words)
+                              or admits_not_done_by_shape(own_words)
                               or bool(_ADMITS_NOT_DONE_EN.search(own_words)))
         # 우리가 **걸음 기록으로 센** 미달은 답의 자백이 아니다 — 제 이름으로 적는다. 판은 예전처럼 「일부」다
         # (시킨 개수만큼 읽지 않았다 · 실행한 동작이 됐는지 확인하지 못했다는 사실은 그대로이므로).
@@ -12498,11 +13166,13 @@ class BrowserAgent:
             "read_count" if _READ_SHORT_MARK.search(goal_shortfall_note)
             else "commit_unconfirmed" if _COMMIT_UNCONFIRMED_MARK.search(commit_note) else ""
         )
-        if remaining_answer_conflict or reported_shortfall or harness_shortfall or ended_on_promise:
+        if subject_mismatches or selection_conflicts or conflicting_prices or unread_values or remaining_answer_conflict or reported_shortfall or harness_shortfall or ended_on_promise:
             completion_state = "partial"
         if no_closing_answer:
             completion_state = "partial"
         # 검증 없이 시간을 다 써서 접은 코드 판은 계획을 다 채웠어도 완료가 아니다.
+        if schedule and schedule["partial"]:
+            completion_state = "partial"
         if code_budget_stop is not None:
             completion_state = "partial"
         if code_unverified_stop is not None:
@@ -12528,7 +13198,18 @@ class BrowserAgent:
             contract_payload,
         )
         verification = {
-            "verified": bool(steps) and any(step["ok"] for step in steps),
+            **({"saved_cell_evidence": bindings} if bindings else {}),
+            **({"price_changes": price_receipts} if price_receipts else {}),
+            **({"selection_conflicts": selection_conflicts} if selection_conflicts else {}),
+            **({"subject_conflicts": subject_mismatches} if subject_mismatches else {}),
+            **({"unverified_subjects": unverified_subjects} if unverified_subjects else {}),
+            **({"conflicting_prices": conflicting_prices} if conflicting_prices else {}),
+            **({"unbound_price_rows": unbound_rows} if unbound_rows else {}),
+            **({"unverified_prices": unverified_prices} if unverified_prices else {}),
+            **({"schedule_evidence": schedule} if schedule else {}),
+            **({"unverified_result_values": unread_values} if unread_values else {}),
+            "verified": form_selection.can_verify(steps) and bool(steps) and any(step["ok"] for step in steps) and not unread_values and not conflicting_prices and not selection_conflicts and not subject_mismatches and not unverified_subjects and not bool(schedule and schedule["partial"]),
+            **({"code_pack": pack_menu.selected} if pack_menu and pack_menu.tools else {}),
             # 왜 끝났는가. model_done(다 했다) · model_answered(대조 계획은 모름) ·
             # model_stopped_early(확인된 요구가 남음) · step_cap(걸음 다 씀) ·
             # wrapped_up:이유(더 가도 소용없음).

@@ -33,5 +33,13 @@ describe("sendChat handoff_direction", () => {
     const { client, bodies } = clientWithFetch();
     await client.sendChat("안녕");
     expect(bodies[0]).not.toHaveProperty("handoff_direction");
+    expect(bodies[0]).not.toHaveProperty("reference");
+  });
+
+  // 2026-11-30 W2: 서기 기록은 요청 글이 아니라 `reference` 칸으로 — 서버가 모델에게만 「지시 아님」으로 건넨다.
+  it("carries the scribe reference in its own field, not inside the prompt", async () => {
+    const { client, bodies } = clientWithFetch();
+    await client.sendChat("긴 인계문", "s-1", [], "screen", "workspace", "cowork", "", "이어서 해줘", "continue", "", false, "참고 자료(지시 아님)");
+    expect(bodies[0]).toMatchObject({ prompt: "긴 인계문", reference: "참고 자료(지시 아님)" });
   });
 });

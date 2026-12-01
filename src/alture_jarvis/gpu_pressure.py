@@ -153,6 +153,55 @@ def usual_prefill_rate(data_dir: Path | str, model: str) -> float | None:
     return statistics.median(rates) if len(rates) >= BASELINE_MIN_ROWS else None
 
 
+#: 앞 부르기에 **덧붙은** 토큰이 이보다 적으면 새 토큰 읽기 속도를 재는 데 안 쓴다(고정 지연이 셈을 덮는다).
+_NEW_TOKENS_MIN = 500
+
+
+def usual_new_token_rate(data_dir: Path | str, model: str) -> float | None:
+    """같은 모델이 **새로 덧붙은 토큰**을 읽는 평소 속도(토큰/초, 중앙값). 기록이 모자라면 None.
+
+    ★ 2026-11-27 맥 화면 그림 어림 0.06초(`agent_page_view` est_sec 23번 모두 0.06). `prompt_tokens` 는 캐시에서 꺼낸 앞부분까지 든
+    **전체** 토큰인데 `prefill_sec` 은 새로 읽은 몫의 시간뿐이다 — 93,105토큰 · 0.47초 같은 줄로 나누면 평소 속도가 27,005토큰/초(맥 27B
+    중앙값 · PC 27B 도 22,189)로 부푼다. 그림 한 장은 **덧붙는** 토큰이라, 앞 부르기에 이어 붙인 부르기(앞 메시지를 그대로 둔 것 ·
+    `prefix_kept == 앞 messages`)에서 늘어난 토큰 ÷ 그 시간을 센다 — 맥 27B 670 · PC 27B 713토큰/초(11-27 기록 · 그림 한 장 2.1~2.3초,
+    PC 실측 1.3~2.3초와 맞음). 늘어난 토큰에는 앞 답의 글이 들어 있어(캐시에 남았으면 다시 안 읽는다) 속도를 조금 높게 볼 수 있다.
+
+    `usual_prefill_rate`(첫 글자 늦음 판정)는 바꾸지 않는다 — 그쪽은 전체 토큰 ÷ 평소 전체 속도로 같은 단위를 견준다.
+    """
+    path = Path(data_dir) / "model_calls.jsonl"
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[-_TAIL_LINES:]
+    except OSError:
+        return None
+    wanted = str(model or "")[-40:]
+    rates: list[float] = []
+    previous: dict[str, Any] | None = None
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or str(row.get("model") or "") != wanted:
+            continue
+        before, previous = previous, row
+        if before is None or row.get("cut"):
+            continue
+        try:
+            messages_before = int(before.get("messages") or 0)
+            kept_whole = (
+                messages_before > 0
+                and int(row.get("prefix_kept") or -1) == messages_before
+                and int(row.get("prev_messages") or -1) == messages_before
+            )
+            added = int(row.get("prompt_tokens") or 0) - int(before.get("prompt_tokens") or 0)
+            seconds, load = float(row.get("prefill_sec") or 0), float(row.get("load_sec") or 0)
+        except (TypeError, ValueError):
+            continue
+        if kept_whole and added >= _NEW_TOKENS_MIN and seconds >= 0.3 and load < 5.0:
+            rates.append(added / seconds)
+    return statistics.median(rates) if len(rates) >= BASELINE_MIN_ROWS else None
+
+
 def late_after_sec(tokens: int, rate: float | None) -> float:
     """첫 글자를 이만큼(초) 기다렸으면 「평소보다 크게 늦다」. 평소 값을 모르면 `UNKNOWN_LATE_SEC`."""
     if rate and tokens > 0:

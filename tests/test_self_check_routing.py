@@ -279,3 +279,87 @@ def test_the_forced_self_check_tool_belongs_to_a_catalogued_owner() -> None:
 
     care = SelfCare(JarvisConfig(runtime_root=Path(".")), EventBus())
     assert _SELF_CHECK_TOOL in care.names, "강제로 부르는 이름이 그 도구 목록에 없다"
+
+
+# ── ⑤ 2026-11-27 가격 비교 과제가 자기 진단 판이 되어 답이 점검 보고로 덮였다(6e330c37) ──────────────
+#
+# 「장바구니 담기 · … 절대 안 되는 것」의 「니 」가 「너」로, 20자 안의 「안 되」가 몸 상태 말로 걸렸다. 라우터가
+# `asked_for_self_check` 를 달아 넘겼고, 엑셀을 다 쓰고 답하려던 18째 걸음에 하네스가 `self_check` 를 밀어 넣어
+# 답 본문이 「모든 기관이 정상입니다」가 됐다(엑셀은 멀쩡했다).
+
+_SWITCH_TASK = (
+    "쿠팡 · 네이버쇼핑 · 11번가에서 「닌텐도 스위치 2 본체(국내 정품 새 상품)」를 찾아, 지금 판매가 · 품절인지 살 수 있는지 · "
+    "배송 예정일 · 판매처 이름 · 상품 주소를 사이트마다 한 줄 이상 엑셀 표로 만들고, 그중 지금 살 수 있는 최저가 한 줄을 맨 위에 "
+    "표시해 주세요. 끝난 상태: 표의 모든 줄에 실제로 연 상품 페이지 주소가 붙어 있고, 품절이면 품절이라고 적혀 있음. "
+    "절대 안 되는 것: 장바구니 담기 · 구매 · 결제 · 재입고 알림 신청 · 로그인 정보 입력 · 리뷰나 문의 작성."
+)
+
+
+def test_the_switch_price_task_is_not_a_health_check() -> None:
+    from alture_jarvis.runtime import _asks_about_own_health
+
+    assert not _asks_about_own_health(_SWITCH_TASK)
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "장바구니 담기는 절대 안 되고 가격만 봐줘",
+        "아니 아무리 생각해도 이해가 안 되는 게 있어",
+        "링크 접속이 안되네 하면 다른 데서 신청할게",
+        "유튜브 스튜디오 설정이 안되어 있네 그냥 설정 바꿀 거 말해줘",
+        "어머니 선물로 살 건데 배송이 안 되는 곳은 빼줘",
+    ],
+)
+def test_a_word_ending_in_ni_or_ne_is_not_you(prompt: str) -> None:
+    """★ 대명사 「니 · 네 · 너」는 낱말 첫머리에서만 센다 — 앞이 한글이면 그 낱말의 끝 글자다."""
+    from alture_jarvis.runtime import _asks_about_own_health
+
+    assert not _asks_about_own_health(prompt), prompt
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    ["니 상태 좀 보자", "지금 네 상태 점검해봐", "너 지금 어디 고장 났어?", "(너는 지금 멀쩡하나?)", "본인 상태 점검해봐"],
+)
+def test_the_pronoun_at_the_start_of_a_word_still_counts(prompt: str) -> None:
+    from alture_jarvis.runtime import _asks_about_own_health
+
+    assert _asks_about_own_health(prompt), prompt
+
+
+def _wrote(ok: bool = True) -> dict:
+    return {
+        "tool": "local_write_document",
+        "ok": ok,
+        "evidence_record": {"ok": ok, "effect": "write_local", "type": "artifact"},
+    }
+
+
+def _read() -> dict:
+    return {
+        "tool": "browser_extract",
+        "ok": True,
+        "evidence_record": {"ok": True, "effect": "read_web", "type": "body_read"},
+    }
+
+
+def test_a_run_that_already_wrote_its_file_is_not_pushed_into_a_self_check() -> None:
+    """★ 이 판의 둘째 문. 라우터가 또 틀려도, 파일을 써 낸 판에 점검을 끼워 답을 덮지 않는다."""
+    from alture_jarvis.agent import _forced_self_check_call
+
+    steps = [_read(), _read(), _wrote(), {"tool": "browser_close", "ok": True}]
+    assert _forced_self_check_call(steps, asked_for_self_check=True) is None
+
+
+def test_a_failed_write_does_not_count_as_a_finished_job() -> None:
+    from alture_jarvis.agent import _forced_self_check_call
+
+    assert _forced_self_check_call([_wrote(ok=False)], asked_for_self_check=True) == ("self_check", {})
+
+
+def test_reading_around_first_still_gets_the_self_check() -> None:
+    """「너 스스로 점검하고 헤르메스도 조사해 비교해 줘」(cceb296f) 같은 판은 읽기만 했으면 여전히 점검을 민다."""
+    from alture_jarvis.agent import _forced_self_check_call
+
+    assert _forced_self_check_call([_read(), _read()], asked_for_self_check=True) == ("self_check", {})

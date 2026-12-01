@@ -12,8 +12,8 @@
  * - 다 만든 뒤에만 다음 행동(다시 굽기 · 블렌더로 · 프린트 파일)이 나타난다.
  */
 import { t } from "../i18n";
-import { Box, Check, Clock, Cpu, Hand, Printer, RefreshCw, RotateCw, Sparkles, Triangle, X } from "lucide-react";
-import { createElement, useEffect, useMemo, useRef, useState } from "react";
+import { Box, Check, Cpu, Hand, Printer, RefreshCw, RotateCw, Sparkles, X } from "lucide-react";
+import { createElement, useEffect, useRef, useState } from "react";
 import "./gen3dStage.css";
 import { GEN3D_STEP_NAMES, fileName, formatFaces, formatGb, stepFill, type Gen3dState, type Gen3dSwap, type Gen3dTake } from "./gen3dState";
 
@@ -54,7 +54,7 @@ function StepRing({ take }: { take: Gen3dTake }) {
         const done = fill >= 1;
         const now = index === take.index && take.state === "running";
         const step = take.steps.find((row) => row.index === index);
-        const label = `${GEN3D_STEP_NAMES[i] || step?.name || ""}${step?.sec != null ? ` · ${step.sec.toFixed(1)}초` : ""}`;
+        const label = `${GEN3D_STEP_NAMES[i] ? t(GEN3D_STEP_NAMES[i]) : step?.name || ""}${step?.sec != null ? ` · ${t("{0}초", step.sec.toFixed(1))}` : ""}`;
         return (
           <g key={index}>
             <path d={arc(a0, a1)} className={done ? "g3-seg done" : take.state === "failed" && index === take.index ? "g3-seg fail" : "g3-seg"}>
@@ -94,6 +94,97 @@ function SwapScene({ swap }: { swap: Gen3dSwap }) {
         <em>{!leaving && swap.loadedMib != null && swap.expectedMib ? `${formatGb(swap.loadedMib)} / ${formatGb(swap.expectedMib)}` : ""}</em>
       </div>
     </div>
+  );
+}
+
+/** 손자리 랩 기록판(11-29 다시 잡음) — 3D 모델 위에 얹지 않고 옆에 따로 선 칸. 앱 토큰 안에서: 보라 = 지금 · 초록 = 끝 · 빨강 = 실패.
+ *  순서: 단계(실제 걸린 초) → 잰 값 → 어디에 있나(이 PC 에 남음 / Claude 로 감) → 다음 행동.
+ *  Claude 로 간 양은 백엔드가 센 값(`host_view_cost`)이 있을 때만 그린다 — 없는 것을 지어내지 않는다. */
+function LabPanel({ take, now, onAction }: { take: Gen3dTake; now: number; onAction?: Gen3dAction }) {
+  const done = take.state === "done";
+  const receipt = take.receipt;
+  const measured = receipt?.measured ?? {};
+  const readouts = (done
+    ? [
+        [t("걸린 시간"), measured.sec ? t("{0}초", Math.round(measured.sec)) : ""],
+        [t("카드 메모리 최대"), formatGb(measured.vram_peak_mib ?? take.vramMib)],
+        [t("램 사용"), formatGb(measured.ram_used_mib)],
+        [t("면 수"), formatFaces(measured.faces)],
+      ]
+    : [
+        [t("지금까지"), t("{0}초", Math.max(0, Math.round((now - take.startedAt) / 1000)))],
+        [t("카드 메모리"), formatGb(take.vramMib)],
+      ]).filter(([, value]) => value);
+  const files = receipt?.files ?? {};
+  const kept = [
+    files.glb && ".glb", files.texture && t("색"), files.stl && ".stl", files["3mf"] && ".3mf",
+    files.preview?.length ? t("미리보기 {0}장", files.preview.length) : "",
+  ].filter(Boolean) as string[];
+  const cost = receipt?.host_view_cost;
+  const printable = receipt?.printable;
+  return (
+    <aside className="g3-lab" aria-label={t("손자리 랩")}>
+      <header className="g3-lab-head">
+        <span>{t("손자리 랩")}</span>
+        {take.res ? <b>{take.res}</b> : null}
+      </header>
+
+      <ol className="g3-lab-steps">
+        {Array.from({ length: Math.max(1, take.total) }, (_, i) => {
+          const index = i + 1;
+          const step = take.steps.find((row) => row.index === index);
+          const fill = stepFill(take, index);
+          const state = take.state === "failed" && index === take.index ? "fail" : fill >= 1 ? "done" : index === take.index && !done ? "now" : "";
+          return (
+            <li key={index} className={state}>
+              <i aria-hidden />
+              <span>{GEN3D_STEP_NAMES[i] ? t(GEN3D_STEP_NAMES[i]) : step?.name}</span>
+              <em>{step?.sec != null ? t("{0}초", step.sec.toFixed(1)) : state === "now" && take.part ? `${take.part[0]}/${take.part[1]}` : ""}</em>
+            </li>
+          );
+        })}
+      </ol>
+
+      {readouts.length > 0 && (
+        <dl className="g3-lab-read">
+          {readouts.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}
+        </dl>
+      )}
+
+      {done && (kept.length > 0 || cost) && (
+        <div className="g3-lab-where">
+          <div className="lane pc">
+            <Cpu size={13} aria-hidden />
+            <span>{t("이 PC 에 남음")}</span>
+            <p>{kept.join(" · ")}</p>
+          </div>
+          {cost && (
+            <div className="lane claude">
+              <Sparkles size={13} aria-hidden />
+              <span>{t("Claude 로 감")}</span>
+              <p>{cost.images ? t("그림 {0}장 · 약 {1} 토큰", cost.images, (cost.tokens_est ?? 0).toLocaleString()) : t("숫자만")}</p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {done && onAction && (
+        <div className="g3-lab-acts">
+          {printable && (
+            <p className={printable.ok ? "ok" : "warn"} title={printable.why?.join(" · ") || undefined}>
+              <Printer size={13} aria-hidden />{printable.ok ? t("3D 프린트 가능") : t("3D 프린트 확인 필요")}
+            </p>
+          )}
+          {take.res !== 1024 && (
+            <button type="button" className="g3-act" onClick={() => onAction("again", take)}><RefreshCw size={14} aria-hidden />{t("1024 로 다시 굽기")}</button>
+          )}
+          <button type="button" className="g3-act" onClick={() => onAction("blender", take)}><Box size={14} aria-hidden />{t("블렌더로 보내기")}</button>
+          {printable?.ok && (
+            <button type="button" className="g3-act primary" onClick={() => onAction("print", take)}><Printer size={14} aria-hidden />{t("프린트 파일(3MF)")}</button>
+          )}
+        </div>
+      )}
+    </aside>
   );
 }
 
@@ -187,24 +278,6 @@ export function Gen3dStage({ state, load, onAction, onPick }: {
   }, [camera, glbUrl, ready]);
 
   const now = Date.now();
-  const facts = useMemo(() => {
-    if (!take) return [];
-    const measured = take.receipt?.measured;
-    if (take.state === "done") {
-      return [
-        { icon: <Clock size={14} />, text: measured?.sec ? `${Math.round(measured.sec)}초` : "", tip: t("걸린 시간") },
-        { icon: <Cpu size={14} />, text: formatGb(measured?.vram_peak_mib ?? take.vramMib), tip: t("그래픽카드 메모리 최대") },
-        { icon: <Triangle size={14} />, text: formatFaces(measured?.faces), tip: t("면 수") },
-        take.receipt?.printable
-          ? { icon: <Printer size={14} />, text: take.receipt.printable.ok ? t("가능") : t("확인 필요"), tip: take.receipt.printable.why?.join(" · ") || t("3D 프린트"), ok: take.receipt.printable.ok }
-          : null,
-      ].filter((row): row is NonNullable<typeof row> => Boolean(row && row.text));
-    }
-    return [
-      { icon: <Clock size={14} />, text: `${Math.max(0, Math.round((now - take.startedAt) / 1000))}초`, tip: t("지금까지") },
-      take.vramMib ? { icon: <Cpu size={14} />, text: formatGb(take.vramMib), tip: t("그래픽카드 메모리") } : null,
-    ].filter((row): row is NonNullable<typeof row> => Boolean(row));
-  }, [take, now]);
 
   if (!take) return null;
 
@@ -221,6 +294,7 @@ export function Gen3dStage({ state, load, onAction, onPick }: {
 
   return (
     <section className="g3-stage" aria-label={t("3D 만들기")}>
+      <div className="g3-bench">
       <div className="g3-wheel">
         <div className="g3-status" role="status">{status}</div>
         {imageUrl && showModel && <img className="g3-src" src={imageUrl} alt={t("넣은 그림")} />}
@@ -261,23 +335,8 @@ export function Gen3dStage({ state, load, onAction, onPick }: {
 
         <StepRing take={take} />
 
-        <div className="g3-facts">
-          {facts.map((fact, i) => (
-            <span key={i} className={"ok" in fact && fact.ok ? "ok" : undefined} title={fact.tip}>{fact.icon}{fact.text}</span>
-          ))}
-        </div>
-
-        {take.state === "done" && onAction && (
-          <div className="g3-acts">
-            {take.res !== 1024 && (
-              <button type="button" className="g3-tb big" aria-label={t("1024 로 다시 굽기")} data-tip={t("1024 로 다시 굽기")} onClick={() => onAction("again", take)}><RefreshCw size={15} /></button>
-            )}
-            <button type="button" className="g3-tb big" aria-label={t("블렌더로 보내기")} data-tip={t("블렌더로 보내기")} onClick={() => onAction("blender", take)}><Box size={15} /></button>
-            {take.receipt?.printable?.ok && (
-              <button type="button" className="g3-tb big" aria-label={t("프린트 파일(3MF)")} data-tip={t("프린트 파일(3MF)")} onClick={() => onAction("print", take)}><Printer size={15} /></button>
-            )}
-          </div>
-        )}
+      </div>
+      <LabPanel take={take} now={now} onAction={onAction} />
       </div>
 
       {state.takes.length > 1 && (

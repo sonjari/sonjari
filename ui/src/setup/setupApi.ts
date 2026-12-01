@@ -502,6 +502,19 @@ export interface ConnectClient {
   waiting_for_close?: boolean;
   config_paths?: string[];
   cli?: string;
+  /** 12-01 위임 훅 — Claude Code · Codex 행에만 실린다. */
+  delegation_hook?: DelegationHookStatus;
+}
+
+/** 위임 훅 상태(백엔드 `delegate_install.claude_status` · `codex_status`). effective: 이 프로젝트에서 실제로 도는지(null = 아직 모름). */
+export interface DelegationHookStatus {
+  enabled: boolean;
+  installed: boolean;
+  effective?: boolean | null;
+  project_allows_hooks?: boolean | null;
+  last_observed_at?: number | null;
+  reason: string;
+  profile?: string;
 }
 
 export interface ConnectScan {
@@ -518,6 +531,17 @@ export interface ConnectResult {
   manual?: string;
   backups?: string[];
 }
+
+export interface ConnectionTarget {
+  client: string; name: string; profile_id: string; path: string;
+  detected: boolean; registered: boolean; reason: string; receipt_id?: string;
+}
+export interface ConnectionReceipt {
+  receipt_id: string; profile_id: string; name: string; path: string;
+}
+export type ConnectionPreview = import("../workspace/HermesCard").HermesPreview & {
+  redacted_diff: string;
+};
 
 /** Claude Desktop 을 닫고 → 잇고 → 다시 켠 결과. `desktop` 은 그 앱에 일어난 일이다(잇기의 성패는 `ok`). */
 export interface ConnectRestartResult extends ConnectResult {
@@ -716,6 +740,12 @@ export interface AboutMeImportLines {
 }
 
 export interface SetupApi {
+  connectionTargets(): Promise<{ targets: ConnectionTarget[] }>;
+  connectionReceipts(): Promise<{ receipts: ConnectionReceipt[] }>;
+  connectionPreview(profile: string): Promise<ConnectionPreview>;
+  connectionApply(plan: string, match: boolean): Promise<ConnectResult>;
+  connectionCheck(receipt: string): Promise<ConnectResult>;
+  connectionUndo(receipt: string): Promise<ConnectResult>;
   setupState(): Promise<SetupStateView>;
   finishSetup(steps: string[]): Promise<SetupStateView>;
   ollamaStatus(): Promise<OllamaStatus>;
@@ -737,6 +767,11 @@ export interface SetupApi {
   connectRestartDesktop(): Promise<ConnectRestartResult>;
   connectVerify(): Promise<{ ok: boolean; tool_count?: number; error?: string }>;
   connectHook(enabled: boolean): Promise<ConnectResult>;
+  /** 헤르메스 미리보기 · 계획(12-01 W4) — model_overlap 이 있으면 화면이 맞추기를 묻는다. */
+  hermesPreview(): Promise<import("../workspace/HermesCard").HermesPreview>;
+  hermesConnect(planId: string, matchModel: boolean): Promise<ConnectResult>;
+  /** 위임 훅 켜기/끄기 — 돌려받는 `delegation_hook` 이 새 상태다. */
+  connectDelegationHook(client: "claude_code" | "codex", enabled: boolean): Promise<ConnectResult & { delegation_hook?: DelegationHookStatus }>;
   guideSkillStatus(): Promise<GuideSkillStatus>;
   guideSkill(action: GuideSkillAction, client?: string): Promise<GuideSkillResult>;
   openGuideSkillFolder(): Promise<{ ok: boolean; path?: string }>;
@@ -886,12 +921,27 @@ export function createSetupApi(bootstrap: BackendBootstrap): SetupApi {
       }),
     importList: () => call("/v1/setup/import/list"),
     connectScan: () => call("/v1/setup/connect/scan"),
+    connectionTargets: () => call("/v1/setup/connect/targets"),
+    connectionReceipts: () => call("/v1/setup/connect/receipts"),
+    connectionPreview: profile => call("/v1/setup/connect/preview", {
+      method: "POST", body: JSON.stringify({ profile_id: profile }),
+    }),
+    connectionApply: (id, match) => call(`/v1/setup/connect/plans/${encodeURIComponent(id)}/connect`, {
+      method: "POST", body: JSON.stringify({ match_model: match }),
+    }),
+    connectionCheck: id => call(`/v1/setup/connect/receipts/${encodeURIComponent(id)}/verify`, { method: "POST" }),
+    connectionUndo: id => call(`/v1/setup/connect/receipts/${encodeURIComponent(id)}`, { method: "DELETE" }),
     connectApply: (client) =>
       call("/v1/setup/connect/apply", { method: "POST", body: JSON.stringify({ client }) }),
     connectRemove: (client) =>
       call("/v1/setup/connect/remove", { method: "POST", body: JSON.stringify({ client }) }),
     connectRestartDesktop: () => call("/v1/setup/connect/restart-desktop", { method: "POST", body: "{}" }),
     connectVerify: () => call("/v1/setup/connect/verify", { method: "POST", body: "{}" }),
+    hermesPreview: () => call("/v1/setup/connect/hermes/preview", { method: "POST", body: "{}" }),
+    hermesConnect: (planId, matchModel) =>
+      call(`/v1/setup/connect/hermes/plans/${encodeURIComponent(planId)}/connect`, { method: "POST", body: JSON.stringify({ match_model: matchModel }) }),
+    connectDelegationHook: (client, enabled) =>
+      call("/v1/setup/connect/delegation-hook", { method: "PUT", body: JSON.stringify({ client, enabled }) }),
     connectHook: (enabled) =>
       call("/v1/setup/connect/hook", { method: "POST", body: JSON.stringify({ enabled }) }),
     guideSkillStatus: () => call("/v1/setup/guide-skill"),

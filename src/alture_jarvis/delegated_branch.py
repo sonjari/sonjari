@@ -33,7 +33,11 @@ _IDENTITY = ("-c", "user.name=Sonjari", "-c", "user.email=sonjari@localhost")
 
 
 def _git(run: Runner, cwd: str | Path, *args: str, input_bytes: bytes | None = None, timeout: float = 60) -> "subprocess.CompletedProcess[bytes]":
-    return run(["git", "-C", str(cwd), *args], input=input_bytes, capture_output=True, timeout=timeout)
+    command = ["git", "-C", str(cwd), *args]
+    try:
+        return run(command, input=input_bytes, capture_output=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return subprocess.CompletedProcess(command, -1, b"", type(exc).__name__.encode())
 
 
 def _text(done: "subprocess.CompletedProcess[bytes]") -> str:
@@ -44,11 +48,57 @@ def _why(done: "subprocess.CompletedProcess[bytes]", limit: int = 300) -> str:
     return " ".join((done.stderr or b"").decode("utf-8", "replace").split())[:limit]
 
 
+class _GitFailure(Exception):
+    def __init__(self, stage: str, done: subprocess.CompletedProcess[bytes]) -> None:
+        self.result = {"ok": False, "error": f"git_{stage}_failed", "detail": _why(done)}
+
+
+def _checked(stage: str, done: subprocess.CompletedProcess[bytes]) -> subprocess.CompletedProcess[bytes]:
+    if done.returncode:
+        raise _GitFailure(stage, done)
+    return done
+
+
+def _head(run: Runner, worktree: str | Path) -> str:
+    return _text(_checked("head", _git(run, worktree, "rev-parse", "--verify", "HEAD")))
+
+
 def _slug(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-")[:40] or "repo"
 
 
-def prepare(folder: str, *, home: Path, run: Runner = subprocess.run, clock: Callable[[], float] = time.time) -> dict[str, Any]:
+def location(top: Path, home: Path, key: str | int) -> tuple[str, Path]:
+    return f"{BRANCH_PREFIX}{key}", home / f"{_slug(top.name)}-{key}"
+
+
+def source_root(folder: Path) -> Path:
+    done = _git(subprocess.run, folder, "rev-parse", "--show-toplevel")
+    if done.returncode:
+        raise ValueError("not_a_git_repo")
+    return Path(_text(done)).resolve(strict=True)
+
+
+def worktree_head(tree: Path) -> Path:
+    # 시작점 시험의 취소 확인 때마다 Git을 띄우지 않도록 이 작업 자리 전용 HEAD를 찾는다.
+    done = _git(subprocess.run, tree, "rev-parse", "--absolute-git-dir")
+    if done.returncode or not _text(done):
+        raise PermissionError("delegated_scope_changed")
+    return Path(_text(done)) / "HEAD"
+
+
+def registered_tree(repo: Path, tree: Path, branch: str) -> bool:
+    listing = _git(subprocess.run, repo, "worktree", "list", "--porcelain", "-z")
+    if listing.returncode:
+        return False
+    for entry in listing.stdout.decode("utf-8", "replace").split("\0\0"):
+        fields = dict(row.split(" ", 1) for row in entry.split("\0") if " " in row)
+        if fields.get("branch") == f"refs/heads/{branch}" and Path(fields.get("worktree", "")) == tree:
+            return True
+    return False
+
+
+def prepare(folder: str, *, home: Path, key: str = "", expected_workspace: Path | None = None,
+            run: Runner = subprocess.run, clock: Callable[[], float] = time.time) -> dict[str, Any]:
     """`folder`(저장소 뿌리나 그 안의 폴더)의 일을 할 새 가지와 작업 자리를 만든다.
 
     돌려주는 것: `ok` · `repo`(저장소 뿌리) · `branch` · `worktree`(가지를 꺼낸 자리) · `workspace`(그 안에서 맡긴 폴더에 해당하는 자리 —
@@ -64,10 +114,17 @@ def prepare(folder: str, *, home: Path, run: Runner = subprocess.run, clock: Cal
     try:
         relative = target.resolve().relative_to(top.resolve())
     except ValueError:
+        if expected_workspace is not None:
+            return {"ok": False, "error": "delegated_target_changed"}
         relative = Path(".")
-    stamp = int(clock())
-    branch = f"{BRANCH_PREFIX}{stamp}"
-    worktree = Path(home) / f"{_slug(top.name)}-{stamp}"
+    if key and (not key.isascii() or not key.isalnum()):
+        raise ValueError("invalid_delegated_workspace_key")
+    stamp = key or int(clock())
+    branch, worktree = location(top, Path(home), stamp)
+    if expected_workspace is not None and (worktree / relative).resolve() != expected_workspace:
+        return {"ok": False, "error": "delegated_target_changed"}
+    if key and (worktree.resolve() != worktree or worktree.exists()):
+        return {"ok": False, "error": "delegated_target_changed"}
     worktree.parent.mkdir(parents=True, exist_ok=True)
     whole = str(relative) in (".", "")
     added = _git(run, top, "worktree", "add", *([] if whole else ["--no-checkout"]), "-b", branch, str(worktree), "HEAD", timeout=300)
@@ -82,12 +139,16 @@ def prepare(folder: str, *, home: Path, run: Runner = subprocess.run, clock: Cal
     # 맡긴 쪽이 아직 커밋하지 않은 추적 파일의 변경을 가져온다. 새로 만든(추적 안 한) 파일은 안 가져온다 —
     # 개발 저장소에는 추적 안 한 출력물·로그가 수천 개씩 있다(이어받기 `_carry_uncommitted` 가 같은 이유로 그렇게 한다).
     diff_args = ["diff", "HEAD", "--binary"] + ([] if whole else ["--", relative.as_posix()])
-    diff = _git(run, top, *diff_args, timeout=120).stdout or b""
-    carried = False
-    if diff.strip():
-        applied = _git(run, worktree, "apply", "--whitespace=nowarn", "-", input_bytes=diff, timeout=120)
-        carried = applied.returncode == 0
-    base = _commit(run, worktree, "맡긴 순간의 상태(커밋 안 된 변경 포함)") if carried else _text(_git(run, worktree, "rev-parse", "HEAD"))
+    try:
+        diff = _checked("source_diff", _git(run, top, *diff_args, timeout=120)).stdout
+        carried = bool(diff and diff.strip())
+        if carried:
+            _checked("apply", _git(run, worktree, "apply", "--whitespace=nowarn", "-", input_bytes=diff, timeout=120))
+            base = _commit(run, worktree, "맡긴 순간의 상태(커밋 안 된 변경 포함)")
+        else:
+            base = _head(run, worktree)
+    except _GitFailure as exc:
+        return {**exc.result, "branch": branch, "worktree": str(worktree)}
     return {
         "ok": True, "repo": str(top), "branch": branch, "worktree": str(worktree),
         "workspace": str(worktree if whole else worktree / relative), "base": base, "carried": carried,
@@ -101,24 +162,34 @@ _NOT_WORK = (":(exclude,glob)**/__pycache__/**", ":(exclude,glob)**/*.pyc", ":(e
 
 def _commit(run: Runner, worktree: str | Path, message: str) -> str:
     """작업 자리의 변경을 그 가지에 커밋하고 커밋 번호를 돌려준다. 바뀐 것이 없으면 지금 머리 그대로."""
-    _git(run, worktree, "add", "-A", "--", ".", *_NOT_WORK, timeout=120)
-    if _git(run, worktree, "diff", "--cached", "--quiet").returncode != 0:
-        run(["git", "-C", str(worktree), *_IDENTITY, "commit", "-m", message], capture_output=True, timeout=120)
-    return _text(_git(run, worktree, "rev-parse", "HEAD"))
+    _checked("add", _git(run, worktree, "add", "-A", "--", ".", *_NOT_WORK, timeout=120))
+    staged = _git(run, worktree, "diff", "--cached", "--quiet")
+    # --quiet의 1만 변경 있음이다. 다른 종료값이면 커밋할 대상을 모른다.
+    if staged.returncode == 1:
+        _checked("commit", _git(run, worktree, *_IDENTITY, "commit", "-m", message, timeout=120))
+    else:
+        _checked("staged_diff", staged)
+    return _head(run, worktree)
 
 
 def finish(worktree: str, base: str, *, message: str, run: Runner = subprocess.run) -> dict[str, Any]:
     """작업 자리의 변경을 가지에 커밋하고, 시작점(`base`)부터 바뀐 것을 요약한다."""
     if not worktree or not Path(worktree).is_dir():
         return {"ok": False, "error": "worktree_missing"}
-    head = _commit(run, worktree, message[:200] or "손자리 작업")
-    names = _text(_git(run, worktree, "diff", "--name-status", f"{base}..{head}")) if base and head else ""
+    if not base:
+        return {"ok": False, "error": "base_missing"}
+    try:
+        head = _commit(run, worktree, message[:200] or "손자리 작업")
+        span = f"{base}..{head}"
+        names = _text(_checked("name_status", _git(run, worktree, "diff", "--name-status", span)))
+        stat = _text(_checked("shortstat", _git(run, worktree, "diff", "--shortstat", span)))
+    except _GitFailure as exc:
+        return exc.result
     changed = []
     for line in names.splitlines():
         parts = line.split("\t")
         if len(parts) >= 2:
             changed.append({"status": parts[0][:1], "path": parts[-1]})
-    stat = _text(_git(run, worktree, "diff", "--shortstat", f"{base}..{head}")) if base and head else ""
     wording = wording_only(run, worktree, base, head, [item["path"] for item in changed if item["status"] == "M"])
     return {"ok": True, "head": head, "changed": changed[:200], "changed_count": len(changed), "stat": stat,
             "wording_only": wording[:60]}

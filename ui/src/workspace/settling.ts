@@ -52,3 +52,17 @@ export function onHeadJobDone(
 export function isSettling(state: PaintState, jobId: string): boolean {
   return Boolean(jobId) && state.settlingJob === jobId;
 }
+
+/**
+ * 뒤에서 끝난 팩(3D · 영상 · 노래)의 결과 글이 대화에 붙었다(`conversation_appended` · 11-26 `runtime._attach_pack_result`).
+ * 지금 **그 대화를 보고 있고**, 이 창에서 답을 쓰는 중(도는 판 · 줄 선 판 · 칠하는 중)이 아니면 대화를 다시 읽는다.
+ * 답을 쓰는 중이면 읽지 않는다 — 흘리던 글을 거두게 된다. 그 판이 끝나면 어차피 대화를 다시 읽으므로 붙은 글은 그때 보인다.
+ * 다른 대화의 글이면 읽지 않는다 — 그 대화를 열 때 보인다.
+ */
+export function reloadOnAppend(
+  state: PaintState, appendedSession: string, viewingSession: string, activeJob: string, queued: number,
+): boolean {
+  if (!appendedSession || appendedSession !== viewingSession) return false;
+  if (activeJob || queued > 0) return false;
+  return !state.apartJob && !state.settlingJob;
+}

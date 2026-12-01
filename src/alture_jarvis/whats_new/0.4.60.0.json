@@ -1,0 +1,22 @@
+{
+  "ko": {
+    "changes": "이번에 고친 것\n- 권한 모드를 바꾸면 브라우저 「읽기만」도 같이 바뀝니다. 「계획」에서만 읽기만 하고, 나머지 모드에서는 글 넣기 · 임시 저장 같은 일을 합니다. 게시 · 결제 · 삭제처럼 되돌릴 수 없는 것은 여전히 먼저 물어봅니다.\n- 새로 깐 Sonjari 의 기본 모드(수동)에서 브라우저가 읽기만 하던 것을 고쳤습니다.\n- 「하지 말 것」 목록 속 말을 「Sonjari 상태 점검」 요청으로 잘못 읽던 것을 고쳤습니다.\n- 3D 를 같은 씨앗으로 다시 구울 때, 큰 씨앗 값이 잘려 다른 모양이 나오던 것을 고쳤습니다.",
+    "tour": "이미 되는데 잘 모르시는 것\n- 클로드 · 코덱스에서 Sonjari 쓰기 — 로그인된 내 크롬으로 사이트를 읽고, 클로드에는 결과만 보냅니다(설정 › 연결).\n- 권한 모드 — 입력칸 아래 권한 단추에서 자동 · 수동 · 편집 자동 수락 · 계획 · 권한 무시를 고릅니다.",
+    "slides": [
+      {
+        "title": "권한 모드 하나로 정해요",
+        "body": "모드를 바꾸면 브라우저가 읽기만 할지, 글을 넣고 저장까지 할지도 같이 바뀝니다. 되돌릴 수 없는 일은 늘 먼저 물어봅니다."
+      }
+    ]
+  },
+  "en": {
+    "changes": "Fixed in this update\n- Changing the permission mode now also changes the browser's read-only setting. Only Plan mode stays read-only; the other modes can type into pages and save drafts. Things you can't undo, such as posting, paying or deleting, still ask you first.\n- Fixed the browser staying read-only in the default (Manual) mode on a fresh install.\n- Fixed words inside a \"don't do\" list being read as a request to check Sonjari's own health.\n- Fixed 3D jobs re-run with the same seed coming out with a different shape when the seed was large.",
+    "tour": "Already there, easy to miss\n- Use Sonjari from Claude or Codex — it reads sites in your signed-in Chrome and sends Claude only the result (Settings › Connect).\n- Permission modes — pick Auto, Manual, Auto-accept edits, Plan or Ignore permissions from the permission button under the message box.",
+    "slides": [
+      {
+        "title": "One switch for permissions",
+        "body": "Changing the mode also decides whether the browser only reads, or can type and save drafts too. Anything you can't undo always asks first."
+      }
+    ]
+  }
+}

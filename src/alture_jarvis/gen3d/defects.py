@@ -107,5 +107,6 @@ def flat_backing(mesh: Mesh) -> dict[str, Any]:
     flag = None
     if axis is not None and share[axis] > BACKING_FLAT_MAX:
         flag = (f"뒤에 얇은 판이 붙었다(앞 · 뒤 면이 한 평면에서 단면의 {share[axis]:.2f}배씩) — 명암 없는 평면 그림을 TRELLIS 가 「판에 붙은 "
-                "부조」로 만든 모양이다. 판을 잘라 쓰기보다 둥근 명암 · 질감을 넣은 그림으로 다시 굽는 편이 낫다(공식 이슈 TRELLIS.2#45)")
+                "부조」로 만든 모양이다. 스탠드 · 키링 · 받침대로 쓸 거면 그대로 써도 되고, 입체 인형 · 피규어가 목표면 둥근 명암 · 질감을 넣은 "
+                "그림(gen_image purpose=for_3d)으로 다시 굽는 편이 낫다(공식 이슈 TRELLIS.2#45 · 11-26 대표: 판 모양을 원하는 사람도 있다)")
     return {"share": share, "axis": axis, "flag": flag}

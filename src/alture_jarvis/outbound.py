@@ -406,10 +406,12 @@ def _unobtained(cell: str) -> str | None:
     text = str(cell or "").strip().strip("*`").strip()
     if not text:
         return None
-    # 「없음」 · 「모름」 단독은 보지 않는다 — 「미리 색인 여부: 없음」처럼 그 자체가 답일 수 있다(옛 · 새 대조 e4fce44f).
-    if _NEGATIVE.match(text) or re.fullmatch(r"(?:unknown|n/?a)\.?", text, re.I):
+    # 「없음」 단독은 보지 않는다 — 「미리 색인 여부: 없음」처럼 그 자체가 답일 수 있다(옛 · 새 대조 e4fce44f).
+    # 「모름」 단독은 11-28 부터 없다는 말로 본다 — 값을 모른다는 뜻이지 답이 아니다(운영 219판 대조 · 잘못 내려간 것 0).
+    core = re.sub(r"[(（][^)）]*[)）]", "", text).strip()
+    unknown = r"(?:unknown|n/?a|모름|모르겠(?:음|다|습니다)|없음\s*\(?\s*확인\s*불가\)?)\.?"
+    if any(_NEGATIVE.match(value) or re.fullmatch(unknown, value, re.I) for value in (text, core)):
         return text[:120]
-    core = re.sub(r"[(（][^)）]*[)）]", "", text)
     # 첫 문장만 본다 — 「열었다. … 16분 이후 부분은 못 읽음」의 답은 「열었다」다(옛 · 새 대조 6699f094).
     # ★ 11-02 27B 시험 3판(2c6406a1): 「③ 명사.txt 내용 / 상자에서 kiwipiepy를 설치하지 못했습니다」가 채움이었다 — 「읽·찾·열·보지 못」만
     #   있었다. 「~하지 못했」 전체와 「불가능」을 넣는다(첫 문장만 보니 뒤 문장의 덧말은 안 걸린다).
@@ -428,6 +430,34 @@ def _nothing_came_back(answer: str, files: list[str] | tuple[str, ...]) -> bool:
         except OSError:
             return False
     return True
+
+
+def _line_values(label: str, answer: str) -> tuple[bool, str | None]:
+    """답 속 「이름: 값」 줄(굵은 이름 · 글머리표 포함) 중 이름이 항목과 같은 줄들의 값 → (진짜 값이 있나, 없다는 말 원문).
+
+    ★ 2026-11-28 대표 PC 판 598069a2(관세율 · 부가세율 · 국내 보증 · GTA6 출시일): 「**관세율:** 확인 못 함」이 줄로 또렷이 있는데도,
+      낱말이 겹치는 느슨한 제목(「## ① 관세 · 부가세」)이 「아래에 내용이 있다」로 채움 판정을 가로챘다(그 아래 첫 줄은 **다른 항목**의
+      「면제 한도: 확인 못 함」). 이름이 붙은 줄이 있으면 그 줄이 제목보다 앞선 증거다.
+    """
+    real, negative = False, None
+    words = r"\s*".join(re.escape(part) for part in label.split())
+    for line in re.finditer(rf"(?im)^\s*(?:[-*•]\s*)?\**{words}\**\s*[:：]\s*\**\s*(.*)$", str(answer or "")):
+        value = line.group(1).strip().strip("*`").strip()
+        if not _filled(value):
+            continue
+        if _unobtained(value):
+            negative = negative or _unobtained(value)
+        else:
+            real = True
+    for line in _KEY_VALUE.finditer(str(answer or "")):
+        key, value = line.group(1), line.group(2).strip().strip("*`").strip()
+        if value.startswith("//") or not _a_slot_name(key, label) or not _covers(label, key) or not _filled(value):
+            continue
+        if _unobtained(value):
+            negative = negative or _unobtained(value)
+        else:
+            real = True
+    return real, negative
 
 
 def check_needs(needs: list[str], answer: str, *, files: list[str] | tuple[str, ...] = ()) -> list[dict[str, Any]]:
@@ -497,13 +527,21 @@ def check_needs(needs: list[str], answer: str, *, files: list[str] | tuple[str, 
                     saw_empty = True
                 if met:
                     break
-        if not met and not partial:
+        # ★ 2026-11-28: 표의 그 이름 줄 · 칸이 이미 「못 찾음」이라고 답했으면 그것이 답이다 — 아래의 제목 · 「이름: 값」 줄(「- **환율**:
+        #   아마존 달러 가격이 없어 환산할 값이 없었습니다」 같은 까닭 글)이 채움으로 뒤집지 못한다(job b9ab24ef 환율).
+        table_negative = bool(negative) and not met and not partial
+        if not met and not partial and not table_negative:
             under = _under_heading(want, answer, label)
             if isinstance(under, str):
                 negative = negative or under
             met = under is True
             saw_empty = saw_empty or under is False
-        if not met and not partial:
+            if met:
+                # 제목 아래 「내용이 있다」는 가장 약한 증거 — 이름이 붙은 줄이 있고 그 값이 전부 「없다는 말」이면 그쪽이 답이다.
+                line_real, line_negative = _line_values(label, answer)
+                if line_negative and not line_real:
+                    met, negative = False, line_negative
+        if not met and not partial and not table_negative:
             words = r"\s*".join(re.escape(part) for part in label.split())
             for line in re.finditer(rf"(?im)^\s*(?:[-*•]\s*)?\**{words}\**\s*[:：]\s*\**\s*(.*)$", str(answer or "")):
                 if _filled(line.group(1)):
@@ -513,7 +551,7 @@ def check_needs(needs: list[str], answer: str, *, files: list[str] | tuple[str, 
                     met = True
                     break
                 saw_empty = True
-        if not met and not partial:
+        if not met and not partial and not table_negative:
             # ★ 「이름: 값」 줄의 이름이 항목 이름과 글자 그대로 같지 않아도 낱말이 다 있으면 그 자리다(`_covers`, 2026-10-19 판 51f35b07
             #   「현재 로그인된 GitHub 계정: `(계정 이름)`」 ↔ 「로그인된 깃허브 계정 이름」). 채움의 증거로만 쓴다 — 빈 값이어도 「없다」로 안 친다.
             for line in _KEY_VALUE.finditer(str(answer or "")):

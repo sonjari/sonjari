@@ -25,8 +25,8 @@ id: 3d/image-to-3d
 
 ## 이렇게 맡기세요
 ```
-gen_3d_check {"image_path": "C:/Users/me/Documents/ship.png"}
-gen_3d {"image_path": "C:/Users/me/Documents/ship.png", "res": 512, "export": ["glb", "3mf"], "size_mm": 100}
+gen_3d_check {"image_path": "<선택한 이미지 경로>"}
+gen_3d {"image_path": "<선택한 이미지 경로>", "res": 512, "export": ["glb", "3mf"], "size_mm": 100}
 gen_3d_status {"job_id": "g3_20261114_..."}
 gen_3d_print {"job_id": "g3_20261114_...", "size_mm": 140}
 ```

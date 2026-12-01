@@ -181,8 +181,13 @@ class SelfCare:
         ★ 재는 방법은 모델을 적용할 때와 **같은 함수**(`setup_profile.micro_bench`, 64토큰)다. 전에는 8토큰으로 재서
           워밍업이 섞여 한 판 안에서도 14.98 / 18.20 으로 흔들렸고(2026-09-18 노트북), 무엇보다 평소 값과 견줄 수 없었다.
         """
+        from .pack_ram import heavy_busy
         from .setup_profile import micro_bench
 
+        # ★ 굽는 동안은 재지 않는다(11-26 밤) — 재기가 모델을 올리고 토큰을 만들어, 굽기가 내린 모델을 카드에 도로 올린다.
+        if heavy_busy():
+            return self._organ("model", "unknown", "그림 · 영상 · 3D 를 굽는 중이라 모델을 재지 않았습니다(끝난 뒤 다시 봅니다).",
+                               {"heavy_work": True}, "")
         base = self.config.ollama_base_url
         data: dict[str, Any] = {}
         try:
@@ -647,6 +652,10 @@ class SelfCare:
         받아 쓴다(8분의 1). 2026-08-20 밤에 내가 두 번 밟은 함정이라 여기서는
         설정값을 그대로 넘긴다.
         """
+        from .pack_ram import heavy_busy
+
+        if heavy_busy():   # 굽는 중에 올리면 굽기와 한 카드를 다툰다(11-26 밤) — 끝난 뒤 데우기 반복이 한 번 올린다
+            return {"skipped": "heavy_work", "reload_sec": 0.0, "num_ctx": self.config.ollama_num_ctx}
         with httpx.Client(timeout=300.0) as client:
             body = {
                 "model": self.config.ollama_model,

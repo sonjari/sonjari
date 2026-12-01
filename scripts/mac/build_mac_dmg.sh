@@ -118,5 +118,19 @@ if [ -n "$NOTARY" ]; then
   COPYFILE_DISABLE=1 tar -C "$STAGE" -czf "$TARBALL" Sonjari.app
   echo "  앱 꾸러미: $TARBALL ($(du -h "$TARBALL" | cut -f1)) — 서명은 PC 에서"
 fi
+# ★ 2026-11-28: 굽는 맥 = 대표가 쓰는 맥. 켜 보기 · 도장이 굽기 사본을 「Sonjari」로 등록해, 판이 더 높은 그 사본이
+#   독 · 스포트라이트에서 /Applications 대신 떴다 → 백엔드는 /Applications(0.4.57)를 읽어 「받을 것 있음」,
+#   떠 있는 사본은 자기가 0.4.60 이라 「없음」 → 「받을 앱 꾸러미가 없습니다」가 계속. 굽기 사본은 등록에서 뺀다.
+LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+for copy in "$APP" "$STAGE/Sonjari.app"; do
+  [ -d "$copy" ] && "$LSREG" -u "$copy" 2>/dev/null || true
+done
+[ -d /Applications/Sonjari.app ] && "$LSREG" -f /Applications/Sonjari.app 2>/dev/null || true
+# ★ 2026-12-02: 등록에서 빼도 사본이 디스크에 남으면 스포트라이트가 다시 등록한다 — 0.4.61 때 대표가 독에서 연 것이 또
+#   굽기 사본(0.4.61)이라 「받을 앱 꾸러미가 없습니다」가 같은 까닭으로 다시 났다. dmg · 앱 꾸러미를 만든 뒤에는 사본을 지운다
+#   (다음 굽기가 다시 만든다 · 필요한 것은 dist/ 에 있다).
+for copy in "$APP" "$STAGE/Sonjari.app"; do
+  [ -d "$copy" ] && rm -rf "$copy"
+done
 echo "[4/4] 끝: $OUT ($(du -h "$OUT" | cut -f1))"
 if [ -z "$SIGN_ID" ]; then echo "서명 · 공증은 하지 않았습니다(애드혹 · 베타)."; fi

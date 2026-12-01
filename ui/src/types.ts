@@ -46,8 +46,15 @@ export interface Approval {
   arguments?: Record<string, unknown>;
   expires_at?: number;
   status?: string;
+  /** 승인 때 뜬 증거(게이트웨이 `proof`) — 발행 카드는 완성 화면 사진(`screenshot`)과 누를 단추 이름(`button`)이 여기 있다(2026-11-26). */
+  proof?: { screenshot?: string; button?: string; url?: string; site?: string };
   /** 사람이 읽을 대상 — 실제 경로와 「바탕화면에 쓰기」 같은 이름표. 백엔드가 보여 줄 때 붙인다(인자와 별개). */
   target?: {
+    /** 레시피 발행 카드(`site_publish` · 2026-11-26). */
+    site?: string;
+    action?: string;
+    hosts?: string[];
+    description?: string;
     path?: string; place?: string; label?: string;
     /** 질문 카드(`ask_user`) — 모델이 묻는 말과 선택지, 추천 번호(없으면 -1). */
     question?: string;
@@ -69,6 +76,9 @@ export interface Approval {
     disk_needed_bytes?: number;
     disk_free_bytes?: number | null;
     disk_ok?: boolean | null;
+    /** 그림 모델 받기 카드(`gen_image` · kind "genimage_models" · 2026-11-26 밤) — 받을 줄 · 받는 중인가. */
+    rows?: { id: string; size: number; license?: string; license_url?: string; state?: string; configured?: boolean }[];
+    fetching?: boolean;
   };
 }
 
@@ -297,6 +307,8 @@ export interface CoworkTakeoverPrepared {
   prompt?: string;
   /** 서버가 받아들인 인계 방향. 채팅 요청의 `handoff_direction` 으로 되실어 보낸다. */
   direction?: HandoffDirection;
+  /** 이어받기 서기 기록(지시 아님). 채팅 요청의 `reference` 칸으로 되실어 보낸다 — 요청 글에 붙이지 않는다. */
+  reference?: string;
 }
 
 /**
@@ -1337,4 +1349,17 @@ export interface McpFreshness {
   stale: boolean;
   app_build: string;
   mcp_builds: string[];
+}
+
+/** 바깥 검색 (12-01 · 백엔드 `external_search.status`). `hidden` 이면 회사가 관리해 이 칸을 보이지 않는다. */
+export interface ExternalSearchStatus {
+  state: "off" | "ready" | "cooldown" | "needs_setup";
+  hidden: boolean;
+  provider: string | null;
+  notice: string;
+  version: number;
+  consented_at: number | null;
+  consent_version: number | null;
+  blocked_until: number | null;
+  providers: { id: string; group: string; name: string }[];
 }

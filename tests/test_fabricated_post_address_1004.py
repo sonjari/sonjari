@@ -10,12 +10,12 @@
 """
 from __future__ import annotations
 
-import inspect
 from typing import Any
 
 import pytest
 
 from alture_jarvis.browser import ADDRESS_REPAIRED_NOTE, BrowserWorker, real_link_for, wrong_item_redirect
+from test_browser_popup_budget_1201 import chromium, session
 
 LOCAL = "https://www.reddit.com/r/LocalLLaMA/comments"
 
@@ -154,19 +154,35 @@ def test_the_wrong_page_is_not_left_on_screen() -> None:
         assert stuck.calls == ["back", "goto:about:blank"]
 
 
-def test_open_swaps_before_going_and_fails_after_landing_elsewhere() -> None:
-    source = inspect.getsource(BrowserWorker._open)
+def test_open_swaps_before_going_and_fails_after_landing_elsewhere(session, monkeypatch) -> None:
+    worker, page, _ = session
+    worker.begin_browser_job("fixture", "글 목록을 찾아줘")
+    asked = f"{LOCAL}/1wq5x2j/who_wants_to_try_a_pi_trick_for_27b_to_reuse_prompt/"
+    listed = _LIST[0]
+    listing = "https://example.test/posts"
+    body = f'<a href="{listed}">글 보기</a>'
+    page.context.route("**/*", lambda route: route.fulfill(content_type="text/html", body=body))
+    page.goto(listing)
+    opened = []
 
-    swap = source.index("self._listed_address_for(page, url)")
-    go = source.index("self._goto_with_dates(page, url)")
-    check = source.index("wrong_item_redirect(url,")
-    visited = source.index("self._mark_visited(url)")
-    assert swap < go < check < visited  # 가기 전에 바꾸고, 간 뒤 확인하고, 그다음에야 「가 본 곳」
-    assert "self._leave_wrong_page(page)" in source
-    assert "address_leads_to_another_post:" in source
-    # 사람이 검토한 절차의 주소는 건드리지 않는다.
-    assert 'repaired = "" if trusted else' in source and "wrong = None if trusted else" in source
-    assert "ADDRESS_REPAIRED_NOTE" in source and "browser_links" in ADDRESS_REPAIRED_NOTE
+    def navigate(tab, url):
+        opened.append(url)
+        tab.goto(url)
+
+    monkeypatch.setattr(worker, "_goto_with_dates", navigate)
+    monkeypatch.setattr(worker, "_search", lambda *_: pytest.fail("현재 목록에 일치하는 글이 있다"))
+    result = worker._open(page, {"url": asked})
+    assert opened == [listed] and page.url == listed
+    assert result["address_repaired"] == {"asked": asked, "opened": listed}
+    assert ADDRESS_REPAIRED_NOTE in result["instruction"]
+
+    page.goto(listing)
+    wrong = listed.replace("LocalLLaMA", "OtherSub").replace(listed.split("/")[-2], "different_post_title")
+    monkeypatch.setattr(worker, "_goto_with_dates", lambda tab, url: tab.goto(wrong))
+    worker._visited.clear()
+    with pytest.raises(RuntimeError, match="address_leads_to_another_post:1abcd9z"):
+        worker._open(page, {"url": listed})
+    assert page.url == listing and not worker._visited
 
 
 # --- 뿌리: 사이트 기억의 안내 ----------------------------------------------------

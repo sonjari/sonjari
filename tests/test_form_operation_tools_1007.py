@@ -177,6 +177,7 @@ class _Ctx:
 def test_the_wait_pumps_events_instead_of_sleeping(worker, monkeypatch) -> None:
     """가짜로도 못 박는다 — 새 탭은 **이벤트가 돌 때만** 목록에 나타난다."""
     first, popup = _FakePage(), _FakePage("https://example.com/new")
+    popup.opener = lambda: first
     worker._context = _Ctx([first])
     worker._page = first
     monkeypatch.setattr(worker, "_bring_to_front", lambda *_a, **_k: None)
@@ -318,6 +319,9 @@ def test_when_the_front_page_has_no_search_either_the_error_does_not_tell_it_to_
     worker._context, worker._page = context, form
     tabs_before = len(context.pages)
 
+    # 위 chromium 고정본이 직접 띄운 헤드리스 창에는 사람이 보는 앞 탭이 없다.
+    worker.config.browser_headless = True
+    worker._connect_mode = "launched"
     with pytest.raises(RuntimeError, match="site_search_box_not_found") as caught:
         worker._site_search(form, {"query": "한솔정밀"})
 

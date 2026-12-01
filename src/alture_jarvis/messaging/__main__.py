@@ -126,6 +126,7 @@ def compose_bridge(data_dir: Path, base_url: str, control_token: str, token: str
     adapter.set_command_handler(runner.command_reply)
     adapter.set_model_handlers(runner)
     adapter.set_access_handler(runner.access_request)
+    adapter.set_approval_click_handler(runner.approval_click)
     return adapter, backend
 
 

@@ -1,0 +1,125 @@
+/* 그림 무대 「현상」 (2026-11-26) — 기계 쪽 찬 흑연 · 뜻만 있는 색(보라 = 일하는 중 · 초록 = 다 됨) · 그림자 깊이. 테두리로 칸을 나누지 않는다.
+   판 이름은 `gis--idle` 처럼 두 줄표 — 한 줄표면 칸 이름(`.gis-…`)과 겹친다(11-26 시안에서 잡음). */
+.gis {
+  display: flex; flex-direction: column; justify-content: center; gap: 12px; width: 100%; height: 100%; min-height: 360px;
+  container-type: size;   /* 칸 크기를 무대 높이 · 폭 둘 다에 맞추려고(세로 그림이 화면 밖으로 길어지지 않게) */
+}
+.gis-frame {
+  /* 칸은 처음부터 그림 비율 — 흐림이 이 안에서만 걷힌다(다 그린 순간 칸 모양이 바뀌면 화면이 「툭」 바뀐다 · 11-26 시안에서 봄). */
+  /* 폭은 무대 폭과 「무대 높이에서 아래 글 자리를 뺀 높이 × 비율」 가운데 작은 쪽 — 가로 · 정사각 · 세로 모두 칸 안에 다 들어온다. */
+  position: relative; flex: none; aspect-ratio: var(--gis-w, 1) / var(--gis-h, 1); overflow: hidden;
+  width: min(100cqw, calc((100cqh - var(--gis-below, 64px)) * var(--gis-w, 1) / var(--gis-h, 1)));
+  margin: 0 auto; background: rgb(var(--machine-2)); border-radius: var(--r-3); box-shadow: var(--lift-2);
+}
+.gis--idle { --gis-below: 150px; }
+.gis-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+
+/* ── 현상: 한 걸음이 한 장. 걸음이 바뀔 때만 0.6초 가라앉는다(계속 흐르지 않는다). 중간 그림은 엔진이 실제로 내준 것. */
+.gis-preview { transform: scale(1.04); transition: filter 600ms var(--ease), opacity 600ms var(--ease); }
+/* 완성 그림 — 마지막 중간 그림 위로 0.8초에 흐림→또렷. 중간 그림이 없던 판도 같은 0.8초(흉내 낸 걸음은 없다). */
+.gis-final { animation: gis-develop 800ms var(--ease) both; }
+@keyframes gis-develop { from { opacity: 0; filter: blur(14px) brightness(.85); } }
+/* 첫 걸음 전 · 미리보기 없는 판: 그림 칸이 어둡게 숨 쉰다. 그림이 있는 척하지 않는다. */
+.gis-frame--wait { animation: gis-wait 2.4s ease-in-out infinite; }
+@keyframes gis-wait { 50% { background: rgb(var(--machine-3)); } }
+
+/* 보라 선 한 줄 — 「손자리가 일하는 중」 뜻 하나만. 다 되면 초록(확인됐다). */
+.gis-line {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 2px; transform-origin: left center;
+  background: rgb(var(--brand)); transition: transform 600ms var(--ease), background-color var(--t-enter) var(--ease);
+}
+.gis-line[data-done] { background: rgb(var(--ok)); }
+
+/* ── 상태 · 숫자: 계기판 글씨(고정폭). 숫자는 영수증이지 장식이 아니다. */
+.gis-status {
+  position: absolute; left: 16px; top: 14px; z-index: 2; display: flex; align-items: center; gap: 8px;
+  font-family: var(--font-mono); font-size: var(--fs-2); color: rgb(var(--m-text-1));
+  padding: 4px 10px; border-radius: var(--r-1); background: rgb(var(--machine-1) / .72);
+}
+.gis-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.gis-dot.work { background: rgb(var(--brand)); animation: gis-breathe 2.4s ease infinite; }
+.gis-dot.done { background: rgb(var(--ok)); }
+.gis-dot.fail { background: rgb(var(--m-text-3)); }
+@keyframes gis-breathe { 50% { opacity: .5; } }
+.gis-error {
+  position: absolute; left: 16px; right: 16px; top: 52px; z-index: 2; margin: 0; max-height: 4.5em; overflow: hidden;
+  font: var(--fs-2) / 1.5 var(--font-mono); color: rgb(var(--m-text-2));
+}
+.gis-facts {
+  display: flex; align-items: baseline; gap: 14px; padding: 0 4px;
+  font-family: var(--font-mono); font-size: var(--fs-2); color: rgb(var(--m-text-2)); white-space: nowrap;
+}
+.gis-prompt {
+  flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis;
+  font-family: var(--font-ui); font-size: var(--fs-3); color: rgb(var(--m-text-1));
+}
+.gis-notice { margin: 0; padding: 0 4px; font: var(--fs-2) var(--font-ui); color: rgb(var(--m-text-2)); }
+
+/* 다 그린 뒤 할 일 — 그림 위 오른쪽 아래. 「내려받기」가 첫 단추(그림이 나온 뒤 가장 흔한 다음 수). */
+.gis-acts { position: absolute; right: 12px; bottom: 12px; z-index: 3; display: flex; gap: 6px; animation: gis-in var(--t-enter) var(--ease) both; }
+@keyframes gis-in { from { opacity: 0; transform: translateY(4px); } }
+.gis-act {
+  border: 0; border-radius: var(--r-1); padding: 7px 12px; cursor: pointer;
+  font: var(--fw-mid) var(--fs-2) var(--font-ui); color: rgb(var(--m-text-1));
+  background: rgb(var(--machine-1) / .78); box-shadow: var(--lift-1); backdrop-filter: blur(6px);
+}
+.gis-act:hover { background: rgb(var(--machine-3)); }
+.gis-act.primary { background: rgb(var(--m-text-1)); color: rgb(var(--machine-1)); }
+.gis-act.primary:hover { background: rgb(var(--text-1)); }
+.gis-act:disabled { opacity: .45; cursor: default; }
+.gis-act:focus-visible { outline: 2px solid rgb(var(--brand-bright)); outline-offset: 2px; }
+
+/* ── 대기 무대: 빈 칸이 고른 크기 비율 그대로 선다 · 그 아래 설명 칸과 크기 · 그리기. */
+.gis-canvas { background: rgb(var(--machine-1)); box-shadow: inset 0 0 0 1px rgb(var(--machine-line)), var(--lift-1); transition: aspect-ratio var(--t-stage) var(--ease); }
+.gis-canvas-size { position: absolute; right: 14px; top: 12px; font: var(--fs-1) var(--font-mono); color: rgb(var(--m-text-3)); }
+.gis-refs { position: absolute; left: 12px; bottom: 12px; display: flex; gap: 8px; align-items: flex-end; }
+.gis-ref { position: relative; width: 64px; height: 64px; border-radius: var(--r-1); overflow: hidden; box-shadow: var(--lift-1); }
+.gis-ref img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.gis-ref button {
+  position: absolute; right: 3px; top: 3px; width: 20px; height: 20px; border: 0; border-radius: 50%; cursor: pointer;
+  font: var(--fs-2) / 1 var(--font-ui); color: rgb(var(--m-text-1)); background: rgb(var(--machine-1) / .8);
+}
+.gis-ref-add {
+  display: flex; flex-direction: column; gap: 2px; align-items: flex-start; border: 0; cursor: pointer;
+  padding: 8px 12px; border-radius: var(--r-1); background: rgb(var(--machine-3)); box-shadow: var(--lift-1);
+  font: var(--fw-mid) var(--fs-2) var(--font-ui); color: rgb(var(--m-text-1));
+}
+.gis-ref-add small { font: var(--fs-1) var(--font-ui); color: rgb(var(--m-text-3)); }
+.gis-ref-add:hover { background: rgb(var(--machine-line)); }
+.gis-compose { display: flex; flex-direction: column; gap: 8px; }
+.gis-input {
+  width: 100%; box-sizing: border-box; resize: none; border: 0; border-radius: var(--r-2); padding: 10px 12px;
+  font: var(--fs-3) / 1.5 var(--font-ui); color: rgb(var(--m-text-1)); background: rgb(var(--machine-2)); box-shadow: var(--lift-1);
+}
+.gis-input::placeholder { color: rgb(var(--m-text-3)); }
+.gis-input:focus-visible { outline: 2px solid rgb(var(--brand-bright) / .6); outline-offset: 0; }
+.gis-compose-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.gis-shapes { display: flex; gap: 4px; padding: 3px; border-radius: var(--r-1); background: rgb(var(--machine-2)); }
+.gis-shape {
+  display: flex; align-items: center; gap: 7px; border: 0; border-radius: 6px; padding: 5px 10px; cursor: pointer;
+  background: transparent; font: var(--fs-2) var(--font-ui); color: rgb(var(--m-text-2));
+}
+/* 크기 단추의 작은 칸 — 그 크기의 실제 비율(정사각 · 가로 · 세로)을 그대로 그린다. */
+.gis-shape i { display: block; height: 14px; max-width: 24px; border-radius: 2px; box-shadow: inset 0 0 0 1.5px currentColor; }
+.gis-shape[aria-checked="true"] { background: rgb(var(--machine-line-strong)); color: rgb(var(--m-text-1)); }
+.gis-shape:hover { color: rgb(var(--m-text-1)); }
+.gis-shape:focus-visible { outline: 2px solid rgb(var(--brand-bright)); outline-offset: 1px; }
+.gis-draw { padding: 8px 18px; }
+
+/* 리허설 조종(개발 모드 리허설에서만 뜬다) */
+.gis-rehearsal {
+  position: absolute; right: 12px; top: 12px; z-index: 3; display: flex; align-items: center; gap: 4px;
+  padding: 3px; border-radius: var(--r-1); background: rgb(var(--machine-3)); box-shadow: var(--lift-1);
+}
+.gis-rehearsal button {
+  border: 0; border-radius: 6px; padding: 5px 10px; background: transparent; cursor: pointer;
+  font: var(--fs-2) var(--font-ui); color: rgb(var(--m-text-2));
+}
+.gis-rehearsal button:hover { color: rgb(var(--m-text-1)); }
+.gis-rehearsal button:focus-visible { outline: 2px solid rgb(var(--brand-bright)); outline-offset: 1px; }
+.gis-rehearsal small { padding: 0 6px; font: var(--fs-1) var(--font-ui); color: rgb(var(--m-text-3)); }
+
+@media (prefers-reduced-motion: reduce) {
+  .gis-preview, .gis-line, .gis-canvas { transition: none; }
+  .gis-final, .gis-frame--wait, .gis-dot.work, .gis-acts { animation: none; }
+}

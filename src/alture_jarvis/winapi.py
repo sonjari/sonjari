@@ -75,6 +75,19 @@ SIGNATURES: dict[tuple[str, str], tuple[Any, Any]] = {
     ("user32", "WindowFromPoint"): (_V, (wt.POINT,)),
     # ── kernel32 ──
     ("kernel32", "CloseHandle"): (wt.BOOL, (_V,)),
+    ("kernel32", "CreateFileW"): (_V, (wt.LPCWSTR, wt.DWORD, wt.DWORD, _V, wt.DWORD, wt.DWORD, _V)),
+    ("kernel32", "GetDriveTypeW"): (wt.UINT, (wt.LPCWSTR,)),
+    ("kernel32", "GetFinalPathNameByHandleW"): (wt.DWORD, (_V, wt.LPWSTR, wt.DWORD, wt.DWORD)),
+    ("kernel32", "GetFileInformationByHandleEx"): (wt.BOOL, (_V, ctypes.c_int, _V, wt.DWORD)),
+    ("kernel32", "SetFileInformationByHandle"): (wt.BOOL, (_V, ctypes.c_int, _V, wt.DWORD)),
+    ("kernel32", "GetVolumeInformationByHandleW"): (
+        wt.BOOL, (_V, wt.LPWSTR, wt.DWORD, _V, _V, _V, wt.LPWSTR, wt.DWORD)),
+    ("kernel32", "GetProcessTimes"): (wt.BOOL, (_V, _V, _V, _V, _V)),
+    ("kernel32", "CreateJobObjectW"): (_V, (_V, wt.LPCWSTR)),
+    ("kernel32", "AssignProcessToJobObject"): (wt.BOOL, (_V, _V)),
+    ("kernel32", "SetInformationJobObject"): (wt.BOOL, (_V, ctypes.c_int, _V, wt.DWORD)),
+    ("kernel32", "QueryInformationJobObject"): (wt.BOOL, (_V, ctypes.c_int, _V, wt.DWORD, _V)),
+    ("kernel32", "TerminateJobObject"): (wt.BOOL, (_V, wt.UINT)),
     ("kernel32", "GetCurrentThreadId"): (wt.DWORD, ()),
     ("kernel32", "GetTickCount"): (wt.DWORD, ()),
     ("kernel32", "GetUserDefaultUILanguage"): (wt.WORD, ()),
@@ -96,6 +109,13 @@ SIGNATURES: dict[tuple[str, str], tuple[Any, Any]] = {
     # ── 그 밖 ──
     ("advapi32", "GetTokenInformation"): (wt.BOOL, (_V, ctypes.c_int, _V, wt.DWORD, _V)),
     ("advapi32", "OpenProcessToken"): (wt.BOOL, (_V, wt.DWORD, _V)),
+    ("advapi32", "ConvertSidToStringSidW"): (wt.BOOL, (_V, _V)),
+    ("advapi32", "ConvertStringSecurityDescriptorToSecurityDescriptorW"): (wt.BOOL, (wt.LPCWSTR, wt.DWORD, _V, _V)),
+    ("advapi32", "SetFileSecurityW"): (wt.BOOL, (wt.LPCWSTR, wt.DWORD, _V)),
+    ("ntdll", "NtCreateFile"): (
+        ctypes.c_long, (_V, wt.DWORD, _V, _V, _V, wt.ULONG, wt.ULONG, wt.ULONG, wt.ULONG, _V, wt.ULONG)),
+    ("ntdll", "NtSetInformationFile"): (ctypes.c_long, (_V, _V, _V, wt.ULONG, ctypes.c_int)),
+    ("ntdll", "RtlNtStatusToDosError"): (wt.ULONG, (ctypes.c_long,)),
     ("ntdll", "NtQuerySystemInformation"): (ctypes.c_long, (wt.ULONG, _V, wt.ULONG, _V)),
     ("ntdll", "NtQueryInformationProcess"): (ctypes.c_long, (_V, wt.ULONG, _V, wt.ULONG, _V)),
     ("ntdll", "NtSetInformationProcess"): (ctypes.c_long, (_V, wt.ULONG, _V, wt.ULONG)),

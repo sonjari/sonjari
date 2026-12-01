@@ -26,6 +26,10 @@ _DROP = re.compile(r"dropped\s+(\d+)\s+(?:floater|more)\s+comps")
 _DONE = re.compile(r"^\s*done in\s+([\d.]+)s\s+->")
 _DECIMATE = re.compile(r"decimate_qem_gpu\(target=(\d+)\)")
 # 경로가 들어간 단계 이름(`preprocess D:/…/ship.png (512)` · `write D:/…/x.glb`)은 파일 이름만 남긴다 — 화면 · 영수증에 사용자 폴더가 안 새게.
+# 색칠 해상도(11-28): 1024 모양 칸이 크면 실행기가 색칠을 512 로 낮춘다 — 단계 이름에 `(res-512 texture on res-1024 mesh)` · 끝줄에 `PBR voxels=N @res512`.
+_PBR_RES = re.compile(r"PBR voxels=\d+\s+@res(\d+)")
+_MESH_RES = re.compile(r"(?:decoded voxels\s+@res|mesh\s+@res)(\d+)")
+_TEX_DROP = re.compile(r"\(res-(\d+)\s+texture\s+on\s+res-(\d+)\s+mesh\)")
 _PATHISH = re.compile(r"(?:[A-Za-z]:)?[\\/][^\s()]+")
 
 
@@ -53,6 +57,9 @@ class StageTracker:
     floaters_dropped: int | None = None
     exe_sec: float | None = None
     decimate_target: int | None = None
+    mesh_res: int | None = None
+    texture_res: int | None = None
+    texture_drop_note: str | None = None
     tail: list[str] = field(default_factory=list)
 
     def feed(self, line: str) -> None:
@@ -62,6 +69,14 @@ class StageTracker:
         if "[trellis:dbg]" not in text:
             self.tail.append(text)
             del self.tail[:-30]
+        if (m := _TEX_DROP.search(text)):
+            self.texture_drop_note = m.group(0).strip("()")
+            self.texture_res = int(m.group(1))
+            self.mesh_res = int(m.group(2))
+        if (m := _PBR_RES.search(text)):
+            self.texture_res = int(m.group(1))
+        if (m := _MESH_RES.search(text)) and self.mesh_res is None:
+            self.mesh_res = int(m.group(1))
         stage = _STAGE.match(text)
         if stage and not text.lstrip().startswith("[flow]"):
             index = int(stage.group(1))
@@ -112,3 +127,15 @@ class StageTracker:
         if self.sub:
             out["sub"] = dict(self.sub)
         return out
+
+
+def texture_res_report(requested: int | None, mesh_res: int | None, texture_res: int | None, note: str | None = None) -> tuple[dict[str, Any], str | None]:
+    """영수증 칸 + (낮아졌을 때) 사람 말 한 줄. 못 읽은 값은 None(모름)으로 두고 요청 값을 대신 적지 않는다."""
+    block: dict[str, Any] = {"requested": requested, "mesh_res": mesh_res, "texture_res": texture_res}
+    if note:
+        block["log_note"] = note
+    floor = [v for v in (requested, mesh_res) if v]
+    if texture_res is None or not floor or texture_res >= max(floor):
+        return block, None
+    block["dropped"] = True
+    return block, f"색칠은 {texture_res} 로 떨어졌습니다(요청·모양 {max(floor)} 인데 실행기가 낮췄다)"

@@ -34,6 +34,9 @@ from typing import Any, Iterable, Mapping
 from urllib.parse import quote
 
 from .secret_scrub import _PLACEHOLDER, looks_random
+from .unicode_text import scalar_text
+
+MASK_FAILED = "[결과 가림 실패. 원문을 보관하지 않았습니다.]"
 
 #: 이보다 짧은 값은 배우지 않는다 — 짧은 값은 멀쩡한 글에도 우연히 나온다.
 MIN_VALUE_CHARS = 8
@@ -63,7 +66,7 @@ _KEY_SHAPED = re.compile(
     r"^(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|xox[abprs]-[A-Za-z0-9-]{10,}|"
     r"(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|hf_[A-Za-z0-9]{30,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})$"
 )
-#: 걷지 않고 지나갈 글 — 그림 같은 큰 덩어리.
+#: 보관할 때 한 번에 살필 글자 수. 모양만 세는 검사에는 전체 상한이다.
 _SKIP_OVER_CHARS = 2_000_000
 #: 비밀처럼 보이는 긴 글자를 셀 때 보는 낱말. 해시 표기 뒤의 것은 뺀다(`sha512-…` 는 무결성 값이다).
 _LONG_TOKEN = re.compile(r"(?<![A-Za-z0-9_+/=-])[A-Za-z0-9_+/=-]{32,200}(?![A-Za-z0-9_+/=-])")
@@ -238,13 +241,66 @@ class KnownSecrets:
 
     def hide(self, text: str) -> tuple[str, int]:
         """글에서 아는 값을 가린다 → (가린 글, 가린 곳 수)."""
-        if not isinstance(text, str) or len(text) < MIN_VALUE_CHARS or len(text) > _SKIP_OVER_CHARS or text.startswith("data:"):
+        if not isinstance(text, str) or len(text) < MIN_VALUE_CHARS or text.startswith("data:"):
             return text, 0
         pattern, labels = self._compiled()
         if pattern is None:
             return text, 0
-        hidden, count = pattern.subn(lambda found: marker(labels.get(found.group(0), "비밀")), text)
-        return hidden, count
+        return self._hide_text(text, pattern, labels, max(map(len, labels)))
+
+    @staticmethod
+    def _hide_text(text, pattern, labels, longest):
+        if len(text) <= _SKIP_OVER_CHARS:
+            return pattern.subn(lambda m: marker(labels[m[0]]), text)
+        pieces = []
+        start = copied = count = 0
+        while start < len(text):
+            stop = min(len(text), start + _SKIP_OVER_CHARS)
+            # 다음 조각까지 걸친 값도 한 번만 가린다. 긴 변형이 짧은 값보다 우선한다.
+            for match in pattern.finditer(text, start, min(len(text), stop + longest - 1)):
+                if match.start() >= stop:
+                    break
+                pieces.extend((text[copied:match.start()], marker(labels[match[0]])))
+                copied = match.end()
+                count += 1
+            start = max(stop, copied)
+        if not count:
+            return text, 0
+        pieces.append(text[copied:])
+        return "".join(pieces), count
+
+    def for_storage(self, value):
+        """파일용은 데이터 주소와 사전 키도 본다. JSON 이스케이프 전에 원래 값으로 비교한다."""
+        pattern, labels = self._compiled()
+        if pattern is None:
+            return value
+        longest = max(map(len, labels))
+
+        def scrub(item):
+            if isinstance(item, str):
+                masked, count = self._hide_text(scalar_text(item), pattern, labels, longest)
+                if count and pattern.search(masked):
+                    raise ValueError("redaction_incomplete")
+                return masked
+            if isinstance(item, Mapping):
+                output = {}
+                changed = False
+                for key, child in item.items():
+                    masked = scrub(key)
+                    if masked in output:
+                        raise ValueError("redacted_keys_collide")
+                    rewritten = scrub(child)
+                    changed |= masked is not key or rewritten is not child
+                    output[masked] = rewritten
+                return output if changed else item
+            if isinstance(item, (list, tuple)):
+                children = [scrub(child) for child in item]
+                if all(a is b for a, b in zip(children, item)):
+                    return item
+                return tuple(children) if isinstance(item, tuple) else children
+            return item
+
+        return scrub(value)
 
     def hide_in(self, value: Any) -> tuple[Any, int]:
         """도구 결과(딕셔너리·목록·글)의 글자 칸을 전부 지나며 가린다 → (같은 모양의 결과, 가린 곳 수).
