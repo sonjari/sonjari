@@ -205,3 +205,20 @@ def test_mv_assemble_returns_a_reason_for_a_bad_table_not_a_crash(tmp_path: Path
     not_video.write_text("x")
     out = tools.mv_check({"video": str(not_video), "cuts": _cuts(2)})
     assert out["ok"] is False and "파일이 아니다" in out["error"]
+
+
+def test_mv_assemble_names_the_bad_table_even_without_ffmpeg(tmp_path: Path, monkeypatch) -> None:
+    """12-02 공개 CI(ffmpeg 없음): 표 흠보다 「ffmpeg 가 없다」가 먼저 나와 고칠 곳을 잘못 알려 줬다."""
+    song = tmp_path / "s.wav"
+    song.write_bytes(b"RIFF")
+    clip = tmp_path / "a.mp4"
+    clip.write_bytes(b"x")
+    tools = GenVideoTools(_Config(tmp_path), resolve=lambda raw: Path(raw), packs=_Packs(True))
+
+    def no_ffmpeg():
+        raise OSError("ffmpeg 가 없다")
+
+    monkeypatch.setattr(tools, "_ffmpeg", no_ffmpeg)
+    bad = [{"shot": "A", "file": str(clip), "t0": 0, "t1": 3}, {"shot": "A", "file": str(clip), "t0": 3, "t1": 6}]
+    out = tools.mv_assemble({"song": str(song), "cuts": bad})
+    assert out["ok"] is False and "같은 장면 두 번" in out["error"]

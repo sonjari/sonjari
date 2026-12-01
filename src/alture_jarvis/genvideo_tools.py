@@ -716,6 +716,10 @@ class GenVideoTools:
         try:
             song = self._media(arguments.get("song"), AUDIO_EXT, "song")
             cuts = self._mv_cuts(arguments.get("cuts"))
+            # 표의 흠을 ffmpeg 찾기보다 먼저 본다 — ffmpeg 가 없는 PC 에서도 고칠 것은 표라고 알려 준다(12-02 공개 CI)
+            found = mv.validate_cuts(cuts)
+            if found["errors"]:
+                return {"ok": False, "error": "컷 표에 흠: " + " · ".join(found["errors"])}
             exe = self._ffmpeg()
             stem = "".join(ch for ch in str(arguments.get("name") or "mv") if ch.isalnum() or ch in "-_")[:40] or "mv"
             folder = self.runner.out_root / "mv"

@@ -1,3 +1,4 @@
+import time
 import sqlite3
 from contextlib import closing
 from types import SimpleNamespace
@@ -65,7 +66,12 @@ def test_real_chromium_targets_survive_a_worker_reconnect(tmp_path):
     with sync_playwright() as pw:
         context = pw.chromium.launch_persistent_context(profile, headless=True, args=["--remote-debugging-port=0"])
         try:
-            port = (profile / "DevToolsActivePort").read_text().splitlines()[0]
+            # 크롬은 이 파일을 띄운 뒤에 쓴다 — 느린 CI 에서는 바로 읽으면 아직 없다(12-02 공개 CI).
+            active = profile / "DevToolsActivePort"
+            deadline = time.monotonic() + 10
+            while not active.is_file() and time.monotonic() < deadline:
+                time.sleep(0.1)
+            port = active.read_text().splitlines()[0]
             first = _worker(tmp_path, browser_max_tabs=3)
             first._context = context
             personal = context.pages[0]

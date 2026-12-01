@@ -23,7 +23,11 @@ ENTER = ("browser_press", {"ref": "j2", "key": "Enter"})
 @lru_cache(maxsize=None)
 def baseline_method(module, cls, name):
     filename = module.__name__.rsplit(".", 1)[-1] + ".py"
-    source = subprocess.check_output(["git", "show", "cecda267:tools/alture-jarvis/src/alture_jarvis/" + filename])
+    try:
+        source = subprocess.check_output(["git", "show", "cecda267:tools/alture-jarvis/src/alture_jarvis/" + filename],
+                                         stderr=subprocess.DEVNULL)
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        pytest.skip("옛 커밋과 대조하는 시험 — 모노레포 기록이 있는 곳에서만 돈다(공개 저장소엔 그 기록이 없다)")
     owner = next(node for node in ast.parse(source).body if isinstance(node, ast.ClassDef) and node.name == cls)
     method = next(node for node in owner.body if isinstance(node, ast.FunctionDef) and node.name == name)
     namespace = vars(module).copy()

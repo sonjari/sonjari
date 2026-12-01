@@ -101,6 +101,7 @@ dependencies = [
 test = [
   "httpx>=0.27.0",
   "pytest>=8.3.0",
+  "opencv-python-headless>=4.10.0",  # 3D · 영상 팩 시험이 그림 처리를 실제로 돈다(공개 CI 12-02)
 ]
 vision = [
   "numpy>=1.26.0",

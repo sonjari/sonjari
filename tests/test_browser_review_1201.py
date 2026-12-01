@@ -233,7 +233,11 @@ def test_original_exception(monkeypatch, fault):
 
 def head_method(module, cls, name):
     filename = module.__name__.split(".")[-1] + ".py"
-    source = subprocess.check_output(["git", "show", "6ba4f6babb17f1b09cead3d26cd0108f393e26cc:tools/alture-jarvis/src/alture_jarvis/" + filename]).decode()
+    try:
+        source = subprocess.check_output(["git", "show", "6ba4f6babb17f1b09cead3d26cd0108f393e26cc:tools/alture-jarvis/src/alture_jarvis/" + filename],
+                                         stderr=subprocess.DEVNULL).decode()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        pytest.skip("옛 커밋과 대조하는 시험 — 모노레포 기록이 있는 곳에서만 돈다(공개 저장소엔 그 기록이 없다)")
     owner = next(n for n in ast.parse(source).body if isinstance(n, ast.ClassDef) and n.name == cls)
     node = next(n for n in owner.body if isinstance(n, ast.FunctionDef) and n.name == name)
     ns = vars(module).copy()
