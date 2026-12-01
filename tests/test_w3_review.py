@@ -130,6 +130,24 @@ def test_selected_profile_and_local_disable(service, monkeypatch):
     assert not delegate_install.claude_status(service, project)["enabled"]
 
 
+def test_project_hook_scan_requires_a_local_project(service, monkeypatch):
+    for toggle in switches(service):
+        assert toggle(True)["ok"]
+    from pathlib import Path
+    reads = []
+    load = delegate_install._load_json
+
+    def read(path):
+        if str(path).startswith(("//", "\\\\")):
+            reads.append(path)
+            return {}
+        return load(path)
+
+    monkeypatch.setattr(delegate_install, "_load_json", read)
+    result = delegate_install.claude_status(service, Path("//fixture.invalid/project"))
+    assert result["reason"] == "project_unknown" and not reads
+
+
 def events(service, sid="old"):
     def send(event, **fields):
         return hook.handle(service.config.data_dir, dict(session_id=sid, hook_event_name=event, **fields))

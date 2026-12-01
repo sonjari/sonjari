@@ -88,6 +88,10 @@ def test_public_packages_and_marketplace(tmp_path):
     subprocess.run([sys.executable, str(ROOT / "scripts/build_agent_plugins.py"), str(dest)], check=True)
     def read(path):
         return json.loads((dest / path).read_bytes())
+    version = json.loads((ROOT / "ui/src-tauri/tauri.conf.json").read_bytes())["version"]
+    for path in ("plugin/.claude-plugin/plugin.json", "plugin/.codex-plugin/plugin.json",
+                 "hermes/plugin.json", "antigravity/plugin.json"):
+        assert read(path)["version"] == version, path
     mcp = read("hermes/mcp.json")
     assert set(mcp) == {"$schema", "mcpServers"} and mcp["$schema"].endswith("/1.0.0/mcp.schema.json")
     assert mcp["mcpServers"]["sonjari"] == {"type": "stdio", "command": "sonjari-mcp", "args": ["-m", "alture_jarvis.mcp_server"]}

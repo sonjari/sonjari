@@ -130,6 +130,18 @@ def test_manifest_rejections(inspect, package, where, key, value):
     rejected(inspect(root))
 
 
+def test_parser_diagnostic_stays_out_of_preview(monkeypatch, package):
+    from alture_jarvis import extension_check
+
+    def fail(*_):
+        raise ValueError("fixture parser diagnostic")
+
+    monkeypatch.setattr(extension_check, "parse_manifest", fail)
+    report = extension_check.inspect_extension(package[0])
+    assert report["status"] == "blocked"
+    assert report["errors"] == ["manifest_validation_failed"]
+
+
 @pytest.mark.parametrize("path", [
     "../secret", "/secret", "C:/secret", "C:secret", "//host/share", "file:stream",
     "SKILL.MD", "LONGNA~1.md", "NUL.txt", "server.py.", r"..\secret", "./SKILL.md",

@@ -5502,6 +5502,7 @@ class BrowserAgent:
     def _mend_step_claims(
         self, asked: str, answer: str, steps: list[dict[str, Any]], messages: list[dict[str, Any]], job_id: str,
         read_documents: list[tuple[str, str]], forbidden_before: list[dict[str, str]],
+        *, seen_numbers: set[str] | None = None,
     ) -> tuple[str, str]:
         """답 줄을 걸음 기록 · 읽은 글과 맞대어 고친다 (2026-11-26 · `step_claims` 설명) → (고친 답, 답 끝에 붙일 안내 — 없으면 빈 글).
 
@@ -5509,6 +5510,9 @@ class BrowserAgent:
         ③ 「적지 마」 위반 — 다시 쓰기로 이미 한 번 돌려보냈다. 그래도 남으면 경고만(바꿀 값을 코드가 모른다).
         """
         english = reply_language(answer) == "en"
+        if "고객센터" in answer and (seen_numbers or any(m.get("role") == "tool" for m in messages)):
+            seen = numbers_read_in(messages) | evidence_numbers_in_body({"text": asked}) | (seen_numbers or set())
+            answer = _step_claims.mend_support_numbers(answer, seen)
         answer, failed_hits = _step_claims.failed_steps_said_done(answer, steps, english=english)
         answer, account_hits = _step_claims.ungrounded_account_lines(
             answer, _step_claims.tool_texts_of(messages), english=english)
@@ -12847,7 +12851,8 @@ class BrowserAgent:
         step_claim_note = ""
         if not (ended_on_promise or no_closing_answer):
             answer, step_claim_note = self._mend_step_claims(
-                asked, answer, steps, messages, job_id, read_documents, forbidden_before)
+                asked, answer, steps, messages, job_id, read_documents, forbidden_before,
+                seen_numbers=tool_numbers_body)
         # 재합성으로 답의 항목 수나 이름이 바뀔 수 있다. 초안 대조표를 그대로 쓰면
         # 고친 답을 옛 답의 성적표로 채점한다.
         final_grounding_note = self._grounding_with_carry(answer, messages, steps, job_id, prior_answer if carried_labels else "")

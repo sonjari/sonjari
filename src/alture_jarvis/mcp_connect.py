@@ -39,6 +39,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tomllib
@@ -277,10 +278,15 @@ def _read_config_version(path: Path) -> tuple[bytes, _FileVersion | None]:
         before = path.lstat()
     except FileNotFoundError:
         return b"", None
-    if not stat.S_ISREG(before.st_mode) or before.st_nlink > 1:
+    if (not stat.S_ISREG(before.st_mode) or before.st_nlink > 1 or
+            getattr(before, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
         raise OSError("expected an unshared regular config file")
     try:
-        data = path.read_bytes()
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path, flags), "rb") as source:
+            if not os.path.samestat(before, os.fstat(source.fileno())):
+                raise _ConfigChanged
+            data = source.read()
         after = path.lstat()
     except FileNotFoundError as exc:
         raise _ConfigChanged from exc
@@ -302,20 +308,21 @@ def _atomic_write(path: Path, text: str, *, newline: str | None = None) -> None:
       (서기 훅도 이 함수로 `~/.claude/settings.json` 을 쓴다). 그래서 짧게 몇 번 다시 하고, 끝내 안 되면 임시 파일을 지우고 그대로 알린다.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".jarvis-tmp")
-    temp.write_text(text, encoding="utf-8", newline=newline)
-    for wait in (*_REPLACE_RETRY_SEC, None):
-        try:
-            temp.replace(path)
-            return
-        except PermissionError:
-            if wait is None:
-                try:
-                    temp.unlink()
-                except OSError:
-                    pass
-                raise
-            time.sleep(wait)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".jarvis-tmp")
+    temp = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as stream:
+            stream.write(text)
+        for wait in (*_REPLACE_RETRY_SEC, None):
+            try:
+                temp.replace(path)
+                return
+            except PermissionError:
+                if wait is None:
+                    raise
+                time.sleep(wait)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def _load_json(path: Path) -> dict[str, Any] | None:
@@ -845,10 +852,11 @@ class ConnectService:
         path = candidates[0]
         reason = ""
         if selected is not None:
-            if selected in [str(p) for p in candidates]:
-                path = Path(selected)
-            else:
+            candidate = next((p for p in candidates if str(p) == selected), None)
+            if candidate is None:
                 reason = "invalid_config_path"
+            else:
+                path = candidate
         elif len(candidates) > 1:
             reason = "config_path_required"
         cli = self.which("hermes")
@@ -874,7 +882,11 @@ class ConnectService:
         if not reason:
             try:
                 stamp = hc.binding(self, path)
-                raw, version = _read_config_version(path)
+                if "parent" in stamp:
+                    with hc._pin(path.parent, stamp["parent"], stamp) as directory:
+                        raw, version = _read_config_version(directory / path.name)
+                else:
+                    raw, version = b"", None
                 original = raw.decode("utf-8")
                 receipt = hc.ownership(self, path, stamp, version, _hermes_mapping(original))
                 if hc.binding(self, path) != stamp:
@@ -1238,7 +1250,7 @@ class ConnectService:
                                             json.dumps({"type": "stdio", **entry}, ensure_ascii=False),
                                             "--scope", "user"])
             if done.returncode != 0:
-                return {"ok": False, "error": "cli_failed", "detail": (done.stderr or done.stdout)[-300:]}
+                return {"ok": False, "error": "cli_failed", "returncode": done.returncode, "detail": (done.stderr or done.stdout)[-300:]}
             check = _run_cli(self.run, cli, ["mcp", "get", SERVER_NAME])
             return {"ok": check.returncode == 0, "error": "" if check.returncode == 0 else "not_visible_after_add"}
         return {"ok": False, "error": "unknown_client"}
@@ -1321,8 +1333,10 @@ class ConnectService:
 
         try:
             count = asyncio.run(asyncio.wait_for(_probe(), timeout))
-        except Exception as exc:  # noqa: BLE001 — 실패 이유가 화면에 가야 한다
-            return {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+        except TimeoutError:
+            return {"ok": False, "error": "mcp_probe_timeout"}
+        except Exception as exc:  # noqa: BLE001 — 실패 이유가 화면에 가야 한다(이 PC 안 · 열쇠 있는 API 에만 답한다 · CodeQL 오탐 근거 12-02)
+            return {"ok": False, "error": "mcp_probe_failed", "detail": f"{type(exc).__name__}: {str(exc)[:200]}"}
         return {"ok": count > 0, "tool_count": count}
 
     # ---- 선택: 클로드 코드가 돌아왔을 때 알려 주는 훅 --------------------------

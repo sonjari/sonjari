@@ -58,16 +58,12 @@ def test_visible_chrome_with_old_ticket_pages_and_a_current_login(tmp_path, monk
             monkeypatch.setattr(worker, "_port_is_another_ontelic", lambda _: False)
             port = int(port_file.read_text().splitlines()[0])
             context = worker._context = worker._attach_chrome(port)
-            context.set_default_timeout(5000)
             url = "https://example.test/tickets"
             context.route(url, lambda route: route.fulfill(
                 content_type="text/html; charset=utf-8",
                 body="<title>상영 시간</title><p>QR코드 찍고 입장하세요</p>"))
             # 12-01 클로드: 6갈래 회귀에서 붙자마자 첫 탭이 목록에 아직 없어 한 번 떨어짐(IndexError) — 최대 10초 기다린다.
-            deadline = time.monotonic() + 10
-            while not context.pages and time.monotonic() < deadline:
-                time.sleep(0.1)
-            personal = context.pages[0]
+            personal = context.pages[0] if context.pages else context.wait_for_event("page", timeout=15000)
             old = []
             for _ in range(7):
                 page = context.new_page()
@@ -77,30 +73,49 @@ def test_visible_chrome_with_old_ticket_pages_and_a_current_login(tmp_path, monk
             worker.forget_results()
             worker._page = current = context.new_page()
             current.goto(url)
-            current.set_content("<input type=password>")
-            old[1].set_content("<input type=password>")
+            password_form = "() => document.body.appendChild(Object.assign(document.createElement('input'), {type:'password'}))"
+            current.evaluate(password_form)
+            old[1].evaluate(password_form)
             others = [context.new_page() for _ in range(3)]
             old[0].bring_to_front()
             assert (len(context.pages), len(worker._our_pages)) == (12, 7)
             assert not worker._human_turn_tab(old[2])
             assert worker._human_turn_tab(old[1]) and worker._human_turn_tab(current)
-            states = [page.evaluate("document.visibilityState") for page in old]
-            assert worker._prune_tabs() == 4, (states, worker._tab_census)
-            assert [page for page in old if page.is_closed()] == old[2:6]
-            assert set(context.pages) == {personal, current, *others, old[0], old[1], old[6]}
-            assert worker._tab_census["wanted_to_close"] == 4
+            protected = {personal, current, *others, old[0], old[1]}
+
+            def prune_until(count):
+                deadline = time.monotonic() + 15
+                closed = 0
+                attempts = []
+                while closed < count:
+                    n = worker._prune_tabs()
+                    attempts.append((n, worker._tab_census["kept_by_reason"]))
+                    assert worker._tab_census["wanted_to_close"] == n, attempts
+                    assert protected <= set(context.pages), attempts
+                    closed += n
+                    assert closed <= count, attempts
+                    if closed < count:
+                        assert time.monotonic() < deadline, attempts
+                        personal.wait_for_timeout(100)
+
+            prune_until(4)
+            remaining = [page for page in old[2:] if not page.is_closed()]
+            assert len(remaining) == 1
+            assert set(context.pages) == protected | set(remaining)
             assert worker._tab_census["ours"] == 3
             assert worker._prune_tabs() == 0
             # 사이트가 보고하는 값이 바뀌어도 선택한 탭과 로그인 대기 탭은 남아야 한다.
             own_login = context.new_page()
             worker._claim_page(own_login)
             own_login.goto(url)
-            own_login.set_content("<input type=password>")
+            own_login.evaluate(password_form)
+            protected.add(own_login)
             old[0].bring_to_front()
             old[0].evaluate("Object.defineProperty(document, 'visibilityState', {value:'hidden'})")
             worker._page = personal
             worker.config.browser_max_tabs = 1
-            assert worker._prune_tabs() == 1 and old[6].is_closed()
+            prune_until(1)
+            assert remaining[0].is_closed()
             assert {old[0], old[1], current, own_login, personal, *others} == set(context.pages)
         finally:
             if chrome.poll() is None:

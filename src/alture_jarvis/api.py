@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .config import JarvisConfig
-from .extension_manifest import Identifier, Version, relative_path
+from .extension_manifest import ExtensionProblem, Identifier, Version, relative_path
 from .outbound import outbound_job_view
 from . import host_guard, peer_guard
 from . import ui_i18n
@@ -2957,8 +2957,8 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
             raise HTTPException(status_code=403, detail="loopback_only")
         try:
             relative_path(extension_id)  # Windows 장치 이름도 경로를 만들기 전에 거절한다.
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from None
+        except ValueError:
+            raise HTTPException(status_code=400, detail="invalid_extension_id") from None
         folder = runtime.config.documents_dir / "extensions" / extension_id / version
         if draft:
             try:
@@ -2967,8 +2967,10 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
                 raise HTTPException(status_code=400, detail="확장 폴더 또는 파일을 읽을 수 없습니다.") from None
             except (UnicodeError, json.JSONDecodeError, RecursionError):
                 raise HTTPException(status_code=400, detail="manifest의 인코딩이나 구문을 확인하세요.") from None
-            except ValueError as exc:
+            except ExtensionProblem as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from None
+            except ValueError:
+                raise HTTPException(status_code=400, detail="manifest_validation_failed") from None
         return {**inspect_extension(folder), "folder": str(folder), "can_allow": False}
 
     @app.get("/v1/settings/external-search", dependencies=[Depends(require_token)])

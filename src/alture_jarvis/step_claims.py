@@ -219,6 +219,26 @@ def _handles_in(value: str) -> list[str]:
             if handle.casefold() not in _NOT_HANDLE and re.search(r"[A-Za-z]", handle)]
 
 
+_SUPPORT_NUMBER = re.compile(
+    r"(고객센터(?:\*\*)?[ \t]*(?:(?:전화번호|번호|전화)[ \t]*)?[:：(（]?[ \t]*)"
+    r"(1[568][0-9]{2})[ -]?([0-9]{4})(?![0-9])"
+)
+
+
+def mend_support_numbers(answer: str, seen: set[str]) -> str:
+    """자료의 숫자만으로도 반박할 수 있는 고객센터 대표번호를 보류한다."""
+    def replace(match):
+        label, first, last = match.groups()
+        if first + last in seen or {first, str(int(last))} <= seen:
+            return match[0]
+        return label + "번호 확인 못 함"
+
+    lines = answer.split("\n")
+    fenced = _in_code_fence(lines)
+    return "\n".join(line if fenced[i] else _SUPPORT_NUMBER.sub(replace, line)
+                     for i, line in enumerate(lines))
+
+
 def account_grounded(handle: str, tool_texts: list[tuple[str, str]]) -> bool:
     """이 아이디가 이 판의 **내 계정** 근거에 있나 — 계정 읽기 도구 결과, 또는 「프로필」 옆의 `/@아이디` · `@아이디`."""
     needle = handle.casefold()

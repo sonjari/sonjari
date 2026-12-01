@@ -1,6 +1,6 @@
 {
   "name": "sonjari",
-  "version": "0.4.45",
+  "version": "0.4.61",
   "description": "Delegate tasks using the local browser and files to the Sonjari desktop app.",
   "skills": "./codex-skills",
   "interface": {

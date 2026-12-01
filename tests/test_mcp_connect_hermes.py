@@ -217,3 +217,20 @@ def test_concurrent_clicks_share_one_backup(service):
         results = list(pool.map(service.apply, ("hermes", "hermes")))
     assert all(r["ok"] for r in results) and sum(len(r["backups"]) for r in results) == 1
     assert yaml.safe_load(path.read_bytes()) == {"mcp_servers": {SERVER_NAME: service.entry()}}
+
+def test_config_write_uses_its_own_staging_file(tmp_path):
+    path = tmp_path / "config.json"
+    sibling = tmp_path / "config.json.jarvis-tmp"
+    sibling.write_bytes(b"other writer")
+    mcp_connect._atomic_write(path, "new")
+    assert path.read_text() == "new" and sibling.read_bytes() == b"other writer"
+
+
+def test_verify_transport_failure_returns_reason_code(monkeypatch):
+    async def failed(awaitable, timeout):
+        awaitable.close()
+        raise OSError("fixture diagnostic text")
+
+    monkeypatch.setattr(mcp_connect.asyncio, "wait_for", failed)
+    assert mcp_connect.ConnectService._verify_entry({}, 1) == {
+        "ok": False, "error": "mcp_probe_failed", "detail": "OSError: fixture diagnostic text"}

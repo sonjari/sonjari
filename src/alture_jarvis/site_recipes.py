@@ -1394,7 +1394,21 @@ class SiteRecipeTools:
         if action is None:
             raise RecipeError(f"{site}에 '{action_name}' 절차가 없다 — 있는 것: {sorted(recipe.actions)}")
         params = self._named_values(recipe, site, action_name, params)
-        missing = sorted(self._params_of(recipe, action_name) - set(params))
+        # 이미 설치한 글 임시저장 레시피도 같은 {image} 자리를 쓴다.
+        threads_draft = (site == "threads_draft" and action_name in {"run", "run_topic"}
+                         and bool(recipe.hosts) and set(recipe.hosts) <= {"threads.com", "www.threads.com"})
+        steps = action["steps"]
+        skipped_uploads = {
+            i for i, step in enumerate(steps)
+            if threads_draft and not str(params.get("image") or "").strip()
+            and step.get("do") == "upload" and step.get("files") == "{image}"
+        }
+        required = self._params_of(recipe, action_name, skip=skipped_uploads)
+        if threads_draft and "text" in required and "text" not in params and "body" not in required:
+            body = params.get("body")
+            if isinstance(body, str) and body.strip():
+                params = {**params, "text": body}
+        missing = sorted(required - set(params))
         if missing:
             # Guessing a missing value is how a post gets published with a
             # placeholder title in it.
@@ -1405,6 +1419,9 @@ class SiteRecipeTools:
         listing: dict[str, Any] | None = None
         healed_from = len(self._healed)
         for index, step in enumerate(action["steps"]):
+            if index in skipped_uploads:
+                steps_done.append({"step": index, "do": "upload", "skipped": "no_image"})
+                continue
             if str(step.get("do") or "") == PUBLISH_STEP:
                 # ★ 여기서 누르지 않는다. 발행은 `site_publish` 가 **새 승인**(완성 화면 사진 카드)을 받은 뒤에만 누른다 —
                 #   site_run 을 시작할 때 받은 승인으로 넘어가지 않는다(설계 §2).
@@ -2000,10 +2017,12 @@ class SiteRecipeTools:
         return out
 
     @staticmethod
-    def _params_of(recipe: SiteRecipe, action_name: str) -> set[str]:
+    def _params_of(recipe: SiteRecipe, action_name: str, *, skip=()) -> set[str]:
         """Every {placeholder} the action's steps refer to."""
         found: set[str] = set()
-        for step in (recipe.actions.get(action_name) or {}).get("steps", []):
+        for index, step in enumerate((recipe.actions.get(action_name) or {}).get("steps", [])):
+            if index in skip:
+                continue
             for key in ("value", "url", "files"):
                 found.update(_PLACEHOLDER.findall(str(step.get(key) or "")))
             if step.get("url_key"):

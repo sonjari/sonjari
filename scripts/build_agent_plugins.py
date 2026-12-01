@@ -31,6 +31,7 @@ def build(output: Path):
     template = ROOT / "plugin"
     plugin = output / "plugin"
     manifest = json.loads((template / ".claude-plugin/plugin.json").read_bytes())
+    manifest["version"] = json.loads((ROOT / "ui/src-tauri/tauri.conf.json").read_bytes())["version"]
     name = manifest["name"]
     metadata = {"name": name, "version": manifest["version"], "description":
                 "Delegate tasks using the local browser and files to the Sonjari desktop app."}

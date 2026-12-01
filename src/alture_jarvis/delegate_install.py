@@ -1,5 +1,6 @@
 """Opt-in connection settings. The hook itself has no dependency on the application."""
 
+import json
 import re
 import time
 import sqlite3
@@ -61,14 +62,26 @@ def claude_status(service, project_dir=None):
         if not project_dir:
             return {**answer, "reason": "project_unknown"}
         root = Path(project_dir)
-        if not root.is_absolute():
+        if not root.is_absolute() or root.anchor.startswith(("//", "\\\\")) or ".." in root.parts:
             return {**answer, "reason": "project_unknown"}
         disabled = data.get("disableAllHooks", False)
-        for filename in ("settings.json", "settings.local.json"):
-            override = _load_json(root / ".claude" / filename)
-            if override is None:
-                return {**answer, "reason": "project_config_not_json"}
-            disabled = override.get("disableAllHooks", disabled)
+        from .human_turn_files import pinned
+
+        try:
+            with pinned(root / ".claude") as folder:
+                for filename in ("settings.json", "settings.local.json"):
+                    try:
+                        with folder.reader(filename) as stream:
+                            override = json.loads(stream.read().decode("utf-8-sig") or "{}")
+                    except FileNotFoundError:
+                        continue
+                    except (UnicodeError, ValueError):
+                        return {**answer, "reason": "project_config_not_json"}
+                    if not isinstance(override, dict):
+                        return {**answer, "reason": "project_config_not_json"}
+                    disabled = override.get("disableAllHooks", disabled)
+        except FileNotFoundError:
+            pass  # A project can inherit the profile without any local settings.
         if not disabled:
             directory = service.config.data_dir
             generation = delegate_hook._generation(directory, delegate_hook.digest(str(path.resolve())))
