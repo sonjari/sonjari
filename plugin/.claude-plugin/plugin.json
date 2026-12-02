@@ -1,7 +1,6 @@
 {
   "name": "sonjari",
   "displayName": "Sonjari",
-  "version": "0.4.45",
   "description": "Lets Claude hand token-heavy work (browsing in your logged-in Chrome, reading many pages, narrow coding jobs) to Sonjari, a free local AI on your own GPU. Only answers and sources come back. Requires the Sonjari app for Windows (NVIDIA GPU), connected from its Settings › Connect.",
   "author": {
     "name": "Sonjari",
@@ -23,5 +22,6 @@
     "spreadsheet",
     "gpu",
     "windows"
-  ]
+  ],
+  "version": "0.4.62"
 }

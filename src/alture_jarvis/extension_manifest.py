@@ -101,11 +101,15 @@ class ExtensionManifest(_Licensed):
     checks: list[Check] = Field(min_length=2)
 
 
+class ExtensionProblem(ValueError):
+    """A fixed validation reason suitable for displaying in the preview."""
+
+
 def _unique(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError("manifest에 중복 JSON 키가 있습니다.")
+            raise ExtensionProblem("manifest에 중복 JSON 키가 있습니다.")
         result[key] = value
     return result
 
@@ -117,18 +121,18 @@ def relative_path(name: str, *, locked: Collection[str] | None = None) -> str:
                 or not part.isprintable() or part != unicodedata.normalize("NFKC", part)
                 or re.search(r'[\\:*?"<>|~]', part) or PureWindowsPath(part).is_reserved()
                 for part in parts)):
-        raise ValueError("안전한 패키지 상대경로가 필요합니다.")
+        raise ExtensionProblem("안전한 패키지 상대경로가 필요합니다.")
     if locked is not None and name not in locked:
         if any(key.casefold() == name.casefold() for key in locked):
-            raise ValueError("경로의 대소문자가 잠금과 다릅니다.")
-        raise ValueError("잠긴 파일 경로가 필요합니다.")
+            raise ExtensionProblem("경로의 대소문자가 잠금과 다릅니다.")
+        raise ExtensionProblem("잠긴 파일 경로가 필요합니다.")
     return name
 
 
 def decode_manifest(raw: bytes) -> dict:
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
     if not isinstance(data, dict):
-        raise ValueError("manifest 형식 오류입니다.")
+        raise ExtensionProblem("manifest 형식 오류입니다.")
     return data
 
 
@@ -142,28 +146,28 @@ def validate_manifest(data: dict, root: Path) -> ExtensionManifest:
     except ValidationError as exc:
         first = exc.errors(include_input=False, include_url=False)[0]
         if first["loc"] == ("id",):
-            raise ValueError("ID 형식 오류입니다.") from None
-        raise ValueError("manifest 형식 오류입니다.") from None
+            raise ExtensionProblem("ID 형식 오류입니다.") from None
+        raise ExtensionProblem("manifest 형식 오류입니다.") from None
     if m.id in _RESERVED or m.id.startswith(MCP_SERVER_NAME + "-"):
-        raise ValueError("공식·예약 ID입니다.")
+        raise ExtensionProblem("공식·예약 ID입니다.")
     if (m.id, m.version) != (root.parent.name, root.name):
-        raise ValueError("폴더의 ID와 판이 manifest와 다릅니다.")
+        raise ExtensionProblem("폴더의 ID와 판이 manifest와 다릅니다.")
     if not all(s.isprintable() and s.strip() for s in (m.name, m.summary)):
-        raise ValueError("표시 문구는 한 줄 평문이어야 합니다.")
+        raise ExtensionProblem("표시 문구는 한 줄 평문이어야 합니다.")
 
     names = set(m.files)
     for name in names:
         relative_path(name)
     if MANIFEST.casefold() in {name.casefold() for name in names}:
-        raise ValueError("manifest 자체는 파일 잠금에서 제외합니다.")
+        raise ExtensionProblem("manifest 자체는 파일 잠금에서 제외합니다.")
     if m.entry not in names or m.skill not in names or m.skill.split("/")[-1] != "SKILL.md":
-        raise ValueError("엔트리와 SKILL.md를 정확한 이름으로 잠가야 합니다.")
+        raise ExtensionProblem("엔트리와 SKILL.md를 정확한 이름으로 잠가야 합니다.")
     suffixes = (".py",) if m.runtime == "python" else (".js", ".mjs", ".cjs")
     if not m.entry.endswith(suffixes) or m.server.executable != m.runtime:
-        raise ValueError("선언한 런타임과 엔트리가 다릅니다.")
+        raise ExtensionProblem("선언한 런타임과 엔트리가 다릅니다.")
     arg = relative_path(m.server.argv[0])
     cwd = m.server.cwd
     target = arg if cwd == "." else f"{relative_path(cwd)}/{arg}"
     if arg.startswith("-") or target != m.entry:
-        raise ValueError("서버 argv는 cwd 기준으로 잠긴 엔트리 하나를 가리켜야 합니다.")
+        raise ExtensionProblem("서버 argv는 cwd 기준으로 잠긴 엔트리 하나를 가리켜야 합니다.")
     return m

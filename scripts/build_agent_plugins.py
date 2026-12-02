@@ -31,6 +31,7 @@ def build(output: Path):
     template = ROOT / "plugin"
     plugin = output / "plugin"
     manifest = json.loads((template / ".claude-plugin/plugin.json").read_bytes())
+    manifest["version"] = json.loads((ROOT / "ui/src-tauri/tauri.conf.json").read_bytes())["version"]
     name = manifest["name"]
     metadata = {"name": name, "version": manifest["version"], "description":
                 "Delegate tasks using the local browser and files to the Sonjari desktop app."}
@@ -67,6 +68,8 @@ def build(output: Path):
     })
     _json(hermes / "mcp.json", {"$schema": schema + "mcp.schema.json",
                                 "mcpServers": {name: {"type": "stdio", **transport}}})
+    # 헤르메스 목록 규칙 13: 위험 공개는 PR 설명과 꾸러미 README 둘 다에(12-02)
+    _text(hermes / "README.md", (ROOT / "packaging/agent_plugins/hermes-README.md").read_text(encoding="utf-8"))
 
     agy = output / "antigravity"
     _json(agy / "plugin.json", {"$schema": "https://antigravity.google/schemas/v1/plugin.json",

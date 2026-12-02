@@ -404,8 +404,8 @@ def change(service, plan, *, add, match_model=False, adapter=None, receipt_only=
         return failure("config_changed", backups)
     except (ValueError, yaml.YAMLError, RecursionError):
         return failure("edit_unsupported" if adapter else "yaml_edit_unsupported", backups)
-    except mc._ConfigAclError as exc:
-        return {**failure("config_write_failed", backups), "status": "error", "detail": str(exc)}
+    except mc._ConfigAclError:
+        return {**failure("config_write_failed", backups), "status": "error", "detail": "원본 파일의 접근 권한을 보존할 수 없습니다."}
     except (OSError, sqlite3.Error):
         return {**failure("config_write_failed", backups), "status": "error"}
 

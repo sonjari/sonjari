@@ -124,7 +124,8 @@ def configure_project(q, original, mirror):
 
 
 def symbols(q):
-    root = Path.cwd() / "sources"
+    # Compare server locations and the private mirror using the same physical path spelling.
+    root = Path.cwd().resolve() / "sources"
     root.mkdir()
     original = Path(q["root"])
     allowed = set(q["files"])

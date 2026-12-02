@@ -12,7 +12,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from .extension_license import inspect_licenses
-from .extension_manifest import MANIFEST, decode_manifest, parse_manifest, relative_path, validate_manifest
+from .extension_manifest import ExtensionProblem, MANIFEST, decode_manifest, parse_manifest, relative_path, validate_manifest
 
 if os.name == "nt":
     import ctypes
@@ -37,7 +37,7 @@ class _Snapshot:
         files = {MANIFEST: raw, **contents}
         hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
         if any(hashes[name] != pin.sha256 for name, pin in pins.items()):
-            raise ValueError("파일 지문이 잠금과 다릅니다.")
+            raise ExtensionProblem("파일 지문이 잠금과 다릅니다.")
         inventory = json.dumps(sorted(hashes.items()), ensure_ascii=True, separators=(",", ":"))
         return cls(MappingProxyType(files), hashlib.sha256(inventory.encode("ascii")).hexdigest())
 
@@ -51,12 +51,12 @@ def _metadata(path: Path, *, directory=False):
     info = path.lstat()
     if (stat.S_ISLNK(info.st_mode) or
             getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-        raise ValueError("심볼릭 링크·정션·재분석 지점은 검사할 수 없습니다.")
+        raise ExtensionProblem("심볼릭 링크·정션·재분석 지점은 검사할 수 없습니다.")
     if directory:
         if not stat.S_ISDIR(info.st_mode):
-            raise ValueError("폴더를 선택해야 합니다.")
+            raise ExtensionProblem("폴더를 선택해야 합니다.")
     elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        raise ValueError("공유 하드링크·특수 파일은 검사할 수 없습니다.")
+        raise ExtensionProblem("공유 하드링크·특수 파일은 검사할 수 없습니다.")
     return info
 
 
@@ -64,15 +64,15 @@ def _local_root(folder) -> Path:
     root = Path(folder)
     if (not root.is_absolute() or root.anchor.startswith(("\\\\", "//"))
             or ".." in root.parts or any("~" in part for part in root.parts)):
-        raise ValueError("로컬 폴더의 원래 절대경로가 필요합니다.")
+        raise ExtensionProblem("로컬 폴더의 원래 절대경로가 필요합니다.")
     if os.name == "nt" and kernel32.GetDriveTypeW(root.anchor) not in (2, 3, 6):
-        raise ValueError("로컬 드라이브의 폴더가 필요합니다.")
+        raise ExtensionProblem("로컬 드라이브의 폴더가 필요합니다.")
     for parent in reversed((root, *root.parents)):
         _metadata(parent, directory=True)
     if os.name == "nt":
         physical = root.resolve(strict=True)
         if physical.parts[1:] != root.parts[1:]:
-            raise ValueError("폴더 이름의 대소문자 또는 짧은 별칭이 다릅니다.")
+            raise ExtensionProblem("폴더 이름의 대소문자 또는 짧은 별칭이 다릅니다.")
         return physical
     return root
 
@@ -85,7 +85,7 @@ def _open_checked(path):
             final = ctypes.create_unicode_buffer(32768)
             length = kernel32.GetFinalPathNameByHandleW(msvcrt.get_osfhandle(handle.fileno()), final, len(final), 0)
             if not 0 < length < len(final) or final.value.removeprefix("\\\\?\\") != str(path):
-                raise ValueError("열린 파일의 실제 경로가 다릅니다.")
+                raise ExtensionProblem("열린 파일의 실제 경로가 다릅니다.")
             yield handle
     else:
         with ExitStack() as stack:
@@ -100,18 +100,18 @@ def _open_checked(path):
 
 def _read(path, info, limit):
     if info.st_size > limit:
-        raise ValueError("정적 검사 바이트 상한을 넘었습니다.")
+        raise ExtensionProblem("정적 검사 바이트 상한을 넘었습니다.")
     with _open_checked(path) as handle:
         opened = os.fstat(handle.fileno())
         if not os.path.samestat(info, opened) or opened.st_nlink != 1:
-            raise ValueError("검사 중 파일이 바뀌었습니다.")
+            raise ExtensionProblem("검사 중 파일이 바뀌었습니다.")
         if os.name == "nt":
             extension_streams.check_file(handle)
         data = handle.read(limit + 1)
         after = os.fstat(handle.fileno())
     if (len(data) != info.st_size or after.st_mtime_ns != info.st_mtime_ns
             or not os.path.samestat(after, _metadata(path))):
-        raise ValueError("검사 중 파일이 바뀌었습니다.")
+        raise ExtensionProblem("검사 중 파일이 바뀌었습니다.")
     return data
 
 
@@ -131,18 +131,18 @@ def _locked_contents(root, m):
             for child in children:
                 entries += 1
                 if entries > _MAX_ENTRIES:
-                    raise ValueError("정적 검사 파일 수 상한을 넘었습니다.")
+                    raise ExtensionProblem("정적 검사 파일 수 상한을 넘었습니다.")
                 name = relative_path(prefix + child.name)
                 key = child.name.casefold()
                 if key in seen:
-                    raise ValueError("대소문자가 충돌하는 파일입니다.")
+                    raise ExtensionProblem("대소문자가 충돌하는 파일입니다.")
                 seen.add(key)
                 path = folder / child.name
                 if name in allowed_dirs:
                     before = _metadata(path, directory=True)
                     walk(path, name + "/")
                     if not os.path.samestat(before, _metadata(path, directory=True)):
-                        raise ValueError("검사 중 폴더가 바뀌었습니다.")
+                        raise ExtensionProblem("검사 중 폴더가 바뀌었습니다.")
                 elif name in declared:
                     info = _metadata(path)
                     if name != MANIFEST:
@@ -150,10 +150,10 @@ def _locked_contents(root, m):
                         contents[name] = data
                         total += len(data)
                 else:
-                    raise ValueError("잠금에 없는 파일·폴더가 있습니다.")
+                    raise ExtensionProblem("잠금에 없는 파일·폴더가 있습니다.")
     walk(root, "")
     if contents.keys() != m.files.keys():
-        raise ValueError("잠긴 파일이 없거나 이름의 대소문자가 다릅니다.")
+        raise ExtensionProblem("잠긴 파일이 없거나 이름의 대소문자가 다릅니다.")
     return contents
 
 
@@ -168,10 +168,10 @@ def draft_manifest(folder: Path) -> dict:
     draft = decode_manifest(_manifest_bytes(root))
     pins = draft.get("files")
     if not isinstance(pins, dict) or not pins:
-        raise ValueError("files에 파일별 상대경로와 라이선스를 먼저 선언하세요.")
+        raise ExtensionProblem("files에 파일별 상대경로와 라이선스를 먼저 선언하세요.")
     for pin in pins.values():
         if not isinstance(pin, dict) or not pin.get("license"):
-            raise ValueError("files에 각 파일의 라이선스를 선언하세요.")
+            raise ExtensionProblem("files에 각 파일의 라이선스를 선언하세요.")
         pin["sha256"] = "0" * 64
     manifest = validate_manifest(draft, root)
     for name, data in _locked_contents(root, manifest).items():
@@ -199,11 +199,11 @@ def inspect_extension(folder: Path) -> _Preview:
         for label, values in (("읽기", p.read), ("쓰기", p.write), ("망 목적지", p.network),
                               ("추가 실행", p.exec)):
             if any(not v.isprintable() for v in values):
-                raise ValueError("요청 권한은 한 줄 평문이어야 합니다.")
+                raise ExtensionProblem("요청 권한은 한 줄 평문이어야 합니다.")
             report["permission_lines"].append(f"{label} 요청 · {len(values)}건 / 실제 부여 없음")
         report["permission_lines"].append(f"요청 시간 상한 · {m.limits.seconds}초 / 실행 전")
         if p.write or p.network or p.exec:
-            raise ValueError("이 판은 쓰기·망·추가 실행 권한 요청을 차단합니다.")
+            raise ExtensionProblem("이 판은 쓰기·망·추가 실행 권한 요청을 차단합니다.")
         for name in p.read:
             relative_path(name, locked=m.files)
 
@@ -219,6 +219,8 @@ def inspect_extension(folder: Path) -> _Preview:
         report["errors"].append("선택한 폴더 또는 잠긴 파일을 읽을 수 없습니다.")
     except (UnicodeError, json.JSONDecodeError, RecursionError):
         report["errors"].append("선언 문서의 인코딩이나 구문을 읽을 수 없습니다.")
-    except ValueError as exc:
+    except ExtensionProblem as exc:
         report["errors"].append(str(exc))
+    except ValueError:
+        report["errors"].append("manifest_validation_failed")
     return report

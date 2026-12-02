@@ -8,6 +8,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,11 +23,13 @@ def _load_builder():
     return module
 
 
-def test_the_manifest_has_a_valid_distinctive_name_and_license() -> None:
-    manifest = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+def test_the_manifest_has_a_valid_distinctive_name_and_license(tmp_path: Path) -> None:
+    subprocess.run([sys.executable, str(ROOT / "scripts/build_agent_plugins.py"), str(tmp_path)], check=True)
+    plugin = tmp_path / "plugin"
+    manifest = json.loads((plugin / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
     assert re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?", manifest["name"])
     assert manifest["name"] not in {"claude", "anthropic", "official", "plugin", "mcp", "test"}
-    assert manifest["license"] == "Apache-2.0" and (PLUGIN / "LICENSE").is_file()
+    assert manifest["license"] == "Apache-2.0" and (plugin / "LICENSE").is_file()
     assert manifest.get("description") and manifest.get("version") and manifest.get("author")
     assert manifest["displayName"].isascii() and manifest["author"]["name"].isascii()
 

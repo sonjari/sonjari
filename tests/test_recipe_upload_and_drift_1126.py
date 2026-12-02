@@ -99,11 +99,53 @@ def test_several_files_are_split_on_the_bar(tmp_path: Path) -> None:
     assert [a for n, a in worker.calls if n == "browser_file_upload"][0]["paths"] == ["a.png", "b.png"]
 
 
+@pytest.mark.parametrize("image", [None, "", "cover.png"])
+def test_threads_draft_optional_image(tmp_path: Path, image) -> None:
+    data = _post_recipe()
+    data["name"] = "threads_draft"
+    data["hosts"] = ["threads.com"]
+    steps = data["actions"]["run"]["steps"]
+    steps[0]["url"] = "https://www.threads.com/"
+    steps.append({"do": "click", "target": "save", "expect": {"kind": "text_disappears", "value": "Save draft?"}})
+    data["targets"]["save"] = ["#save"]
+    worker = Worker({*LIVE, "#save"})
+    params = {"text": "draft"}
+    if image is not None:
+        params["image"] = image
+    result = _tools(tmp_path, worker, data).run({"site": "threads_draft", "action": "run", "params": params})
+    assert result["status"] == "done" and result["steps"][-1]["verified"]
+    assert [a["paths"] for n, a in worker.calls if n == "browser_file_upload"] == ([["cover.png"]] if image else [])
+    if not image:
+        assert result["steps"][2]["skipped"] == "no_image"
+        assert not any(a.get("visible") is False for n, a in worker.calls if n == "browser_find_selector")
+
+
 def test_upload_without_the_file_value_does_not_run(tmp_path: Path) -> None:
     worker = Worker(set(LIVE))
     with pytest.raises(RecipeError, match="값이 없다"):
         _tools(tmp_path, worker, _post_recipe()).run({"site": "demo_post", "action": "run", "params": {"text": "x"}})
     assert not any(n == "browser_file_upload" for n, _ in worker.calls)
+
+
+def test_threads_draft_uses_supplied_body_without_guessing_text(tmp_path: Path) -> None:
+    data = _post_recipe()
+    data.update(name="threads_draft", hosts=["threads.com"])
+    data["actions"]["run"]["steps"][0]["url"] = "https://www.threads.com/"
+    worker = Worker(set(LIVE))
+    tools = _tools(tmp_path, worker, data)
+    def run(params):
+        return tools.run({"site": "threads_draft", "action": "run", "params": params})
+
+    for params, expected in (({"body": "draft body"}, "draft body"),
+                             ({"body": "second", "text": "first"}, "first")):
+        worker.calls.clear()
+        run(params)
+        assert [a["value"] for n, a in worker.calls if n == "browser_fill"] == [expected]
+    for params in ({}, {"body": " "}, {"body": ["unexpected"]}):
+        worker.calls.clear()
+        with pytest.raises(RecipeError, match="text"):
+            run(params)
+        assert not worker.calls
 
 
 def test_upload_in_a_procedure_that_is_not_l2_is_refused_at_load(tmp_path: Path) -> None:

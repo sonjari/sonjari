@@ -1,8 +1,8 @@
 <h1 align="center">Sonjari (손자리)</h1>
 
 <p align="center">
-  <b>A free local AI agent for Windows and Mac that Claude hands work to.</b><br>
-  It does the work in your own Chrome, files and graphics card, and sends back the result with where it looked.
+  <b>A free local AI agent for Windows and Mac that the AI you already use hands work to.</b><br>
+  Claude, Codex, Cursor, Hermes or Antigravity keeps the thinking. Sonjari does the work in your own Chrome, files and graphics card, and sends back the result with where it looked.
 </p>
 
 <p align="center">
@@ -34,8 +34,8 @@ https://github.com/user-attachments/assets/415a77b1-6126-45cb-afd3-88bf71ddbea9
 Your AI keeps the thinking. Sonjari takes the slow, expensive part and does it on your own machine.
 
 <table>
-<tr><td><b>Takes work from Claude, Codex or Cursor</b></td><td>One MCP call hands over a whole job. Pages are read on your machine, so your AI's context and usage limit are spared. <a href="docs/guide/mcp.md">MCP guide</a></td></tr>
-<tr><td><b>Works in your logged-in Chrome</b></td><td>Opens, clicks and reads sites as you, and you can watch and step in. It stops at login, CAPTCHA and payment and hands the screen to you. <a href="docs/guide/browser.md">Browser</a></td></tr>
+<tr><td><b>Takes work from the AI you already use</b></td><td>Claude Code, Claude Desktop, Codex, Cursor, Hermes, Gemini CLI and Antigravity. One button connects it, adds a short how-to skill so that AI knows when to hand work over, and backs up your settings; Disconnect puts them back. Pages are read on your machine, so your AI's context and usage limit are spared. <a href="docs/guide/mcp.md">MCP guide</a></td></tr>
+<tr><td><b>Works in your logged-in Chrome</b></td><td>Opens, clicks and reads sites as you, and you can watch and step in. It stops at login, CAPTCHA and payment and hands the screen to you. One job, one tab: it closes the extra tabs it opened and leaves yours alone, and it finds pages through a search instead of guessing addresses. <a href="docs/guide/browser.md">Browser</a></td></tr>
 <tr><td><b>Makes things on your graphics card</b></td><td>Packs add 3D models and print files, video drafts and a Unity editor link. Off until Claude asks to turn one on. <a href="#packs-it-makes-things-too">Packs</a></td></tr>
 <tr><td><b>Leaves a receipt</b></td><td>Every run keeps its steps, the pages it read and where each value came from. Numbers no tool returned are flagged. <a href="#why-you-can-check-it">Why you can check it</a></td></tr>
 <tr><td><b>Takes orders from your phone</b></td><td>Message your own Discord bot; the PC at home does the job. Approvals stay on the PC. <a href="docs/guide/remote.md">Discord</a></td></tr>
@@ -54,7 +54,7 @@ Two minutes, then one button connects it to the AI you already use.
 |---|---|
 | **Windows** | [Microsoft Store](https://apps.microsoft.com/detail/9N458V8HPTR2) — free, updates itself |
 | **Mac** (Apple Silicon, macOS 13+) | [Download the .dmg](https://github.com/sonjari/sonjari/releases/latest) — signed and notarized by Apple |
-| **Connect to Claude** | Press **Connect** in the app (Claude Code, Claude Desktop, Codex, Cursor). By hand: [MCP guide](docs/guide/mcp.md) |
+| **Connect to Claude** | Press **Connect** in the app (Claude Code, Claude Desktop, Codex, Cursor, Hermes, Gemini CLI, Antigravity). By hand: [MCP guide](docs/guide/mcp.md) |
 
 On first launch the wizard measures the machine, picks a model that fits, downloads it and runs it once.
 Have a Windows PC at home and a Mac on the go? Pair them, and the Mac uses the PC's graphics card.
@@ -100,7 +100,7 @@ usage limit.
 
 ```mermaid
 flowchart LR
-    CC["Claude Code · Codex · Cursor"] -->|"sonjari_task (MCP)"| S["Sonjari<br/>on this machine"]
+    CC["Claude · Codex · Cursor ·<br/>Hermes · Antigravity"] -->|"sonjari_task (MCP)"| S["Sonjari<br/>on this machine"]
     S -->|"only the result + a receipt"| CC
     L["Conversation logs"] -->|"scribe, while idle"| K["Cards: decided ·<br/>dropped · left to do"]
     K -->|"after compaction"| CC
@@ -149,6 +149,7 @@ flowchart LR
 - **It shows where it looked.** Every run leaves its steps, the pages it read and where each value came from.
 - **It flags what it cannot back up.** A number no tool returned is marked, and a job that did not finish says where it stopped.
 - **You press the irreversible buttons.** Sending, publishing, paying and deleting wait for an approval card in the app.
+- **Search stays in your Chrome by default.** An outside search service is used only after you add your own key (Tavily, Exa or Brave).
 
 Every number we have, including the runs that went badly: [What we measured](docs/guide/measurements.md).
 
@@ -168,24 +169,12 @@ with your PC and the PC's graphics card does it. The video pack is Windows only.
 
 Want one sooner? Say so in [Discussions](https://github.com/sonjari/sonjari/discussions).
 
-## Read more
-
-| I want to … | Read |
-|---|---|
-| see how the maintainers use it day to day, with real numbers | [How we use it](docs/guide/workflows.md) |
-| use Sonjari from Claude Code, Codex or Cursor | [MCP guide](docs/guide/mcp.md) |
-| know exactly what leaves my PC when another AI uses Sonjari | [What leaves your PC](docs/guide/privacy.md) |
-| understand which model I got and what to do if it does not fit | [How Sonjari picks a model](docs/guide/models.md) |
-| add know-how or a whole field — skills, skill packs, domain packs (games, video) | [Skills and packs](docs/guide/packs.md) |
-| see every measurement and its limits | [What we measured](docs/guide/measurements.md) |
-| read the rules it keeps — local first, no meter, honest results, you press the irreversible buttons | [Principles](docs/why.md) |
-
 ## Documentation
 
 | I want to … | Read |
 |---|---|
 | see how the maintainers use it day to day, with real numbers | [How we use it](docs/guide/workflows.md) |
-| use Sonjari from Claude Code, Codex or Cursor | [MCP guide](docs/guide/mcp.md) |
+| use Sonjari from Claude Code, Codex, Cursor or another agent | [MCP guide](docs/guide/mcp.md) |
 | know exactly what leaves my PC when another AI uses Sonjari | [What leaves your PC](docs/guide/privacy.md) |
 | understand which model I got and what to do if it does not fit | [How Sonjari picks a model](docs/guide/models.md) |
 | add know-how or a whole field — skills, skill packs, domain packs (games, video) | [Skills and packs](docs/guide/packs.md) |

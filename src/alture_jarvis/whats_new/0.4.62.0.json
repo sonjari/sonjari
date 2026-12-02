@@ -1,0 +1,8 @@
+{
+  "ko": {
+    "changes": "이번에 고친 것\n- 임시 저장을 시킬 때 파일 경로에 「발행」이 들어 있거나 「게시 단추는 누르지 마」라고 적으면, 발행 요청으로 잘못 읽던 것을 고쳤습니다.\n- 저장 단추를 직접 눌러 임시 저장한 판은, 저장이 정말 됐는지까지 보고 알려 줍니다.\n- 읽은 페이지에 없던 연락처 번호를 답에 쓰지 않습니다. 못 찾았으면 「번호 확인 못 함」이라고 씁니다."
+  },
+  "en": {
+    "changes": "Fixed in this update\n- A draft-save request was read as a publish request when the file path contained the word for \"publish\" or the request said not to press the post button. Fixed.\n- When Sonjari saves a draft by pressing the save button itself, it now checks that the draft was really saved before saying so.\n- Contact numbers that were not on the pages Sonjari read no longer appear in answers. If it could not find one, it says so."
+  }
+}

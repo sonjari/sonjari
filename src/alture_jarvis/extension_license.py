@@ -5,7 +5,7 @@ import hashlib
 import re
 from pathlib import PurePosixPath
 
-from .extension_manifest import ExtensionManifest
+from .extension_manifest import ExtensionProblem, ExtensionManifest
 from .extension_metadata import (
     NOTICE_LIMIT,
     license_texts,
@@ -39,32 +39,32 @@ def _check_expression(expression, choice, verified):
     """AND가 OR보다 먼저 결합한다. 선택은 모든 필수 항을 만족해야 한다."""
     tokens = _TOKEN.findall(expression)
     if "".join(tokens) != re.sub(r"\s+", "", expression) or not tokens:
-        raise ValueError("해석할 수 없는 SPDX 식")
+        raise ExtensionProblem("해석할 수 없는 SPDX 식")
     has_or = "OR" in tokens
     selected = choice.selected if choice else ""
     if has_or and not (choice and selected == "MIT" and verified):
-        raise ValueError("OR 선택과 지원하는 허용 분기의 고지 증빙 필요")
+        raise ExtensionProblem("OR 선택과 지원하는 허용 분기의 고지 증빙 필요")
     if choice and not has_or:
-        raise ValueError("OR가 없는 라이선스 선택")
+        raise ExtensionProblem("OR가 없는 라이선스 선택")
     pos = 0
     leaves = []
 
     def atom():
         nonlocal pos
         if pos >= len(tokens):
-            raise ValueError("SPDX 항 누락")
+            raise ExtensionProblem("SPDX 항 누락")
         token = tokens[pos]
         pos += 1
         if token == "(":
             value = alternatives()
             if pos >= len(tokens) or tokens[pos] != ")":
-                raise ValueError("SPDX 괄호 오류")
+                raise ExtensionProblem("SPDX 괄호 오류")
             pos += 1
             return value
         if token in (")", "AND", "OR"):
-            raise ValueError("SPDX 항 오류")
+            raise ExtensionProblem("SPDX 항 오류")
         if token not in (_ALLOWED | _LGPL | _GPL):
-            raise ValueError("지원하지 않는 SPDX 식별자")
+            raise ExtensionProblem("지원하지 않는 SPDX 식별자")
         leaves.append(token)
         return token == selected if has_or else token in _ALLOWED | _LGPL
 
@@ -88,7 +88,7 @@ def _check_expression(expression, choice, verified):
 
     allowed = alternatives()
     if pos != len(tokens) or not allowed:
-        raise ValueError("금지·불명 라이선스 또는 명시한 선택과 불일치")
+        raise ExtensionProblem("금지·불명 라이선스 또는 명시한 선택과 불일치")
     return [selected] if has_or else leaves
 
 
@@ -104,10 +104,10 @@ def inspect_licenses(m: ExtensionManifest, contents, report: dict) -> None:
     def collect(dep, parents):
         scope = set(dep.files)
         if not scope <= m.files.keys() or len(scope) != len(dep.files):
-            raise ValueError("의존성 파일 잠금이 없거나 중복됩니다.")
+            raise ExtensionProblem("의존성 파일 잠금이 없거나 중복됩니다.")
         for name in scope:
             if name in owners and owners[name] != dep:
-                raise ValueError("동봉 파일의 의존성 소유자가 충돌합니다.")
+                raise ExtensionProblem("동봉 파일의 의존성 소유자가 충돌합니다.")
             owners[name] = dep
         chain = (*parents, f"{dep.name}@{dep.version}")
         components.append((dep, chain))
@@ -123,7 +123,7 @@ def inspect_licenses(m: ExtensionManifest, contents, report: dict) -> None:
             directory = PurePosixPath(name).parent
             metadata_files.add(name)
             if directory in metadata and metadata[directory] != values:
-                raise ValueError("같은 구성요소의 동봉 메타데이터가 충돌합니다.")
+                raise ExtensionProblem("같은 구성요소의 동봉 메타데이터가 충돌합니다.")
             metadata[directory] = values
 
     def nearest_component(file):
@@ -164,7 +164,7 @@ def inspect_licenses(m: ExtensionManifest, contents, report: dict) -> None:
                 return False
         data = contents[choice.notice]
         if len(data) > NOTICE_LIMIT:
-            raise ValueError("라이선스 고지 크기 상한을 넘었습니다.")
+            raise ExtensionProblem("라이선스 고지 크기 상한을 넘었습니다.")
         digest = m.files[choice.notice].sha256
         if digest not in notice_cache:
             notice_cache[digest] = _mit_notice(data)
@@ -183,9 +183,9 @@ def inspect_licenses(m: ExtensionManifest, contents, report: dict) -> None:
         label = (" (" + ", ".join(known) + ")") if known else ""
         try:
             if observed is not None and observed != record.license:
-                raise ValueError("동봉 라이선스 메타데이터와 잠금 선언이 충돌합니다.")
+                raise ExtensionProblem("동봉 라이선스 메타데이터와 잠금 선언이 충돌합니다.")
             active = _check_expression(expression, choice, evidence(record, component, file))
-        except ValueError as exc:
+        except ExtensionProblem as exc:
             level = "blocked"
             report["errors"].append(f"{role}{label} — {exc}")
         else:
@@ -213,11 +213,11 @@ def inspect_licenses(m: ExtensionManifest, contents, report: dict) -> None:
             signals.add(expression)
             if component:
                 if (component.name, component.version, component.license) != values:
-                    raise ValueError("동봉 구성요소의 이름·판·라이선스가 의존성 잠금과 다릅니다.")
+                    raise ExtensionProblem("동봉 구성요소의 이름·판·라이선스가 의존성 잠금과 다릅니다.")
             elif "node_modules" in path.parts:
                 report["errors"].append("동봉 Node 구성요소의 의존성 잠금이 없습니다.")
             elif package_dir == PurePosixPath(".") and (m.id, m.version, m.license) != values:
-                raise ValueError("최상위 패키지 메타데이터가 manifest와 다릅니다.")
+                raise ExtensionProblem("최상위 패키지 메타데이터가 manifest와 다릅니다.")
         for expression in sorted(signals):
             if expression != pin.license:
                 review(name, pin, component, "동봉 고지", name, observed=expression)

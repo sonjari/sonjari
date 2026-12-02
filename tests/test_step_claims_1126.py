@@ -249,6 +249,19 @@ def test_agent_mends_lines_and_appends_notes() -> None:
     assert agent.events.published[0][0] == "agent_step_claims"  # type: ignore[attr-defined]
 
 
+def test_contact_number_requires_digits_in_the_request_or_read_evidence():
+    agent = _agent()
+    answer = "고객센터(1599-0123)로 문의하세요."
+    for prompt, text, expected in (
+        ("문의처를 확인해", "자료를 찾지 못했습니다.", "고객센터(번호 확인 못 함)로 문의하세요."),
+        ("문의처를 확인해", "연락처 1599-0123", answer),
+        ("15990123 연락처로 안내해", "", answer),
+    ):
+        messages = [{"role": "tool", "tool_name": "browser_read", "content": text}]
+        actual, _ = agent._mend_step_claims(prompt, answer, [], messages, "job", [], [])
+        assert actual == expected
+
+
 def test_agent_sends_back_once_then_warns_if_still_there() -> None:
     agent = _agent()
     answer = "희망 연봉은 4,200만 원입니다."

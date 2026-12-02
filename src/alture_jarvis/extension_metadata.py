@@ -7,7 +7,7 @@ import tomllib
 from email.parser import BytesHeaderParser
 from pathlib import PurePosixPath
 
-from .extension_manifest import _unique
+from .extension_manifest import ExtensionProblem, _unique
 
 NOTICE_LIMIT = 64 * 1024
 _META_LIMIT = 512 * 1024
@@ -30,7 +30,7 @@ def package_metadata(name, data):
             leaf == "metadata" and path.parent.name.lower().endswith(".dist-info")):
         return None
     if len(data) > _META_LIMIT:
-        raise ValueError("동봉 패키지 메타데이터가 크기 상한을 넘었습니다.")
+        raise ExtensionProblem("동봉 패키지 메타데이터가 크기 상한을 넘었습니다.")
     try:
         if leaf == "package.json":
             meta = json.loads(data.decode("utf-8"), object_pairs_hook=_unique)
@@ -48,7 +48,7 @@ def package_metadata(name, data):
             raise ValueError
         return values
     except (AttributeError, ValueError, TypeError):
-        raise ValueError("동봉 패키지의 이름·판·라이선스를 확인할 수 없습니다.") from None
+        raise ExtensionProblem("동봉 패키지의 이름·판·라이선스를 확인할 수 없습니다.") from None
 
 
 def license_texts(name, data):
@@ -56,14 +56,14 @@ def license_texts(name, data):
     expressions = set()
     if notice_name(name):
         if len(data) > NOTICE_LIMIT:
-            raise ValueError("라이선스 고지 크기 상한을 넘었습니다.")
+            raise ExtensionProblem("라이선스 고지 크기 상한을 넘었습니다.")
         text = data.removeprefix(b"\xef\xbb\xbf").decode("utf-8")
         for match in _GNU.finditer(text):
             family = {None: "GPL", "AFFERO ": "AGPL", "LESSER ": "LGPL", "LIBRARY ": "LGPL"}[
                 match.group(1).upper() if match.group(1) else None]
             version = re.search(r"(?im)^\s*version\s+([123](?:\.[01])?)\b", text[match.end():])
             if not version:
-                raise ValueError("GNU 라이선스 고지의 판을 확인할 수 없습니다.")
+                raise ExtensionProblem("GNU 라이선스 고지의 판을 확인할 수 없습니다.")
             number = version[1] if "." in version[1] else version[1] + ".0"
             expressions.add(f"{family}-{number}-only")
         if re.search(r"(?im)^\s*MIT Licen[sc]e\s*$", text) or "Permission is hereby granted, free of charge," in text:
@@ -76,11 +76,11 @@ def license_texts(name, data):
                 expressions.add(license)
     for match in _HEADERS.finditer(data):
         if match.end(1) - match.start(1) > 256:
-            raise ValueError("동봉 SPDX 고지가 너무 깁니다.")
+            raise ExtensionProblem("동봉 SPDX 고지가 너무 깁니다.")
         value = match[1].decode("ascii").strip().removesuffix("*/").removesuffix("-->").strip()
         expressions.add(value)
         if len(expressions) > 32:
-            raise ValueError("동봉 SPDX 고지 수가 상한을 넘었습니다.")
+            raise ExtensionProblem("동봉 SPDX 고지 수가 상한을 넘었습니다.")
     if notice_name(name) and not expressions:
-        raise ValueError("동봉 고지에서 라이선스를 확인할 수 없습니다.")
+        raise ExtensionProblem("동봉 고지에서 라이선스를 확인할 수 없습니다.")
     return expressions

@@ -1,4 +1,6 @@
+import ctypes
 import os
+import tempfile
 from pathlib import Path
 import sys
 import time
@@ -27,9 +29,6 @@ def test_alias_resolves_only_to_its_own_definition(tmp_path, monkeypatch, langua
     for name, text in (("a", definition), ("b", definition), ("main", use)):
         (tmp_path / (name + ext)).write_text(text, encoding="utf-8")
     result = cs.semantic(tmp_path, tmp_path / ("main"+ext), dict(line=2, column=1, symbol="quote"), tmp_path.iterdir())
-    if result["status"] == "unresolved" and os.environ.get("GITHUB_ACTIONS") == "true":
-        # 12-02 공개 CI: 그날 새로 깐 pyright 가 별칭을 못 풂(이 PC 의 판은 풂) — 원인 확인 전, next_round 에 올림.
-        pytest.skip("공개 CI 의 언어 서버 판에서 별칭을 못 풂 — 원인 확인 전")
     assert result["status"] == "resolved", result
     assert {row["file"] for row in result["definitions"]} == {"a"+ext}
     assert any(row["file"] == "main"+ext and row["line"] == 2 for row in result["references"])
@@ -38,6 +37,19 @@ def test_alias_resolves_only_to_its_own_definition(tmp_path, monkeypatch, langua
     (tmp_path / config).write_text("{}")
     scoped = cs.semantic(tmp_path, tmp_path / ("main"+ext), dict(line=2, column=1, symbol="quote"), tmp_path.iterdir())
     assert scoped["status"] == "candidates" and scoped["scope"] == "project_configuration_not_loaded"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows DOS path spelling")
+def test_python_definition_with_short_temp_directory(tmp_path, monkeypatch):
+    folder = tmp_path / "long temporary directory name"
+    folder.mkdir()
+    short = ctypes.create_unicode_buffer(32768)
+    n = ctypes.windll.kernel32.GetShortPathNameW(str(folder), short, len(short))
+    if not 0 < n < len(short) or short.value == str(folder):
+        pytest.skip("volume has no short alias")
+    monkeypatch.setattr(tempfile, "tempdir", short.value)
+    test_alias_resolves_only_to_its_own_definition(
+        tmp_path, monkeypatch, "python", ".py", "def price(): return 1", "from a import price as quote\nquote()")
 
 
 @pytest.mark.parametrize("cancel", [False, True])

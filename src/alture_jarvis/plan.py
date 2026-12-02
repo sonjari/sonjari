@@ -122,6 +122,10 @@ _COUNT = re.compile(
 _NEGATION = re.compile(r"(하지\s*마|하지\s*말|말고|말아|않(?:게|고|도록)|금지|빼고|제외"
                        r"|지\s*(?:는|도)?\s*(?:마(?![가-힣])|마세요|마라|말아|말고))")
 _NEGATION_WINDOW = 20
+_DISABLED_BUTTONS = re.compile(
+    r"(?:단추|버튼)\s*\([^()\n]{1,100}\)\s*(?:은|는|을|를)?\s*"
+    r"누르지\s*(?:않|마|말)"
+)
 
 
 #: 사람이 **적을 내용을 불러준** 표현 — 「…라고 적어」·「내용은 '…'」.
@@ -2404,7 +2408,10 @@ def _extract_all(
             # ★ **파일 이름 속 낱말은 이름이지 시킨 일이 아니다** (2026-10-04 밤 판 98ae0a6b). 「…엑셀 파일 「커뮤니티_게시규칙.xlsx」로
             #   만들어 줘」의 「게시」가 발행 요구로 잡혀, 규칙을 다 읽고 파일까지 만든 판이 「발행 — 실행 안 됨 · 일부만 끝냄」으로 나갔다.
             #   이름의 **몸통 안**에서만 걸린 것을 건너뛴다 — 확장자까지 걸친 것(「index.html 을 만들어 띄워」)은 그대로 요구다.
-            match = next((m for m in pattern.finditer(compact)
+            action_text = compact
+            if tool == "naver_blog_publish":
+                action_text = _DISABLED_BUTTONS.sub(lambda m: " " * len(m[0]), _without_file_paths(compact))
+            match = next((m for m in pattern.finditer(action_text)
                           if not _inside_a_file_name(compact, m.start(), m.end())
                           and not _in_prohibited_list(banned, m.start())), None)
         # "발행은 하지 마" 의 '발행' 은 요구가 아니다. 뽑으면 시키지도 않은 것을
@@ -3547,6 +3554,41 @@ def _recipe_that_did(target: str, steps: list[dict[str, Any]]) -> str:
     return ""
 
 
+def _manual_thread_draft(steps: list[dict[str, Any]]) -> tuple[bool, str] | None:
+    expected_text = ""
+    filled_url = ""
+    receipt = None
+    for step in steps:
+        tool = step.get("tool")
+        args = step.get("arguments") or {}
+        ev = step.get("evidence") or {}
+        if not isinstance(args, dict) or not isinstance(ev, dict):
+            continue
+        if tool == "site_run":
+            filled_url = expected_text = ""
+            params = args.get("params")
+            if (not step.get("ok") and args.get("site") == "threads_draft"
+                    and args.get("action") in ("run", "run_topic") and isinstance(params, dict)):
+                text = params.get("text")
+                expected_text = text if isinstance(text, str) else ""
+        elif tool in {"browser_open", "browser_close", "browser_switch_tab", "browser_back"}:
+            filled_url = ""
+        elif tool == "browser_fill":
+            filled_url = ""
+            url = ev.get("url")
+            if (expected_text and step.get("ok") and ev.get("action") == "filled" and args.get("value") == expected_text
+                    and url in ("https://www.threads.com/", "https://threads.com/")):
+                filled_url = url
+        elif (tool == "browser_click" and filled_url and step.get("ok") and ev.get("url") == filled_url
+              and ev.get("action") == "clicked" and ev.get("label") == "저장"):
+            expect = args.get("expect")
+            if (ev.get("verified") is True and isinstance(expect, dict) and expect.get("kind") == "text_disappears"
+                    and expect.get("value") == "임시 저장하시겠어요?"):
+                return True, "저장 후 임시 저장 확인창 닫힘"
+            receipt = False, "저장 누름 · 임시 저장본 확인 필요"
+    return receipt
+
+
 def check(
     requirements: list[Requirement],
     *,
@@ -3987,6 +4029,11 @@ def check(
             if saved_by:
                 out.append((req, True, f"레시피 {saved_by} 로 완료"))
                 continue
+            if not ok and req.target == "naver_blog_save_draft":
+                receipt = _manual_thread_draft(steps)
+                if receipt is not None:
+                    out.append((req, *receipt))
+                    continue
             out.append((req, ok, "완료" if ok else "실행 안 됨"))
     return out
 

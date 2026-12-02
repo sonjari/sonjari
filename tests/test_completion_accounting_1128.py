@@ -29,6 +29,16 @@ HANDED_3D = _step("gen_3d", job_id="g3_a", result_attaches=True)
 THREE_D = "귀여운 곰 3D 모델 파일로 만들어 줘"
 
 
+def test_draft_path_and_prohibited_publish_buttons_are_not_publish_requests():
+    prompt = (r"C:\work\발행\글.json 의 글을 임시 저장해라. "
+              "마지막 단추(공유하기 · 게시 · 보내기)는 누르지 않는다.")
+    def actions(text):
+        return {r.target for r in plan.extract(text) if r.kind == "action"}
+
+    assert actions(prompt) == {"naver_blog_save_draft"}
+    assert "naver_blog_publish" in actions(prompt + " 그 뒤 검토한 다른 글을 발행해.")
+
+
 def _artifact_ok(prompt: str, steps: list[dict[str, Any]]) -> tuple[bool, str]:
     reqs = [r for r in plan.extract(prompt) if r.kind == "artifact"]
     assert reqs, "산출물 요구가 서야 시험이 된다"
@@ -102,6 +112,21 @@ def _action(prompt: str, steps: list[dict[str, Any]]) -> tuple[bool, str]:
 def test_a_done_draft_recipe_fulfils_the_draft_requirement() -> None:
     ok, saw = _action(SAVE, [_step("site_run", site="threads_draft", action="run", status="done")])
     assert ok and "threads_draft" in saw
+
+
+def test_manual_draft_save_reports_the_click_and_checks_its_effect():
+    previous = _step("site_run", ok=False)
+    previous["arguments"] = {"site": "threads_draft", "action": "run", "params": {"text": "fixture text"}}
+    fill = _step("browser_fill", action="filled", url="https://www.threads.com/")
+    fill["arguments"] = {"value": "fixture text"}
+    click = _step("browser_click", action="clicked", url="https://www.threads.com/", label="저장", verified=False)
+    assert _action(SAVE, [previous, fill, click]) == (False, "저장 누름 · 임시 저장본 확인 필요")
+    click["evidence"]["verified"] = True
+    click["arguments"] = {"expect": {"kind": "text_disappears", "value": "임시 저장하시겠어요?"}}
+    assert _action(SAVE, [previous, fill, click]) == (True, "저장 후 임시 저장 확인창 닫힘")
+    assert _action(SAVE, [previous, click]) == (False, "실행 안 됨")
+    click["evidence"]["url"] = "https://example.test/"
+    assert _action(SAVE, [previous, fill, click]) == (False, "실행 안 됨")
 
 
 def test_the_naver_tool_still_fulfils_it_the_old_way() -> None:

@@ -4,6 +4,7 @@ import msvcrt
 import struct
 from ctypes import wintypes
 
+from .extension_manifest import ExtensionProblem
 from .winapi import kernel32
 
 _DEFAULT_STREAM = "::$DATA".encode("utf-16le")
@@ -25,23 +26,23 @@ def _check_streams(handle):
                     and kernel32.GetVolumeInformationByHandleW(handle, None, 0, None, None, ctypes.byref(flags), None, 0)
                     and not flags.value & 0x40000):  # FILE_NAMED_STREAMS
                 return
-            raise ValueError("파일 스트림 목록을 확인할 수 없습니다.")
+            raise ExtensionProblem("파일 스트림 목록을 확인할 수 없습니다.")
         size *= 2
     else:
-        raise ValueError("파일 스트림 목록이 너무 큽니다.")
+        raise ExtensionProblem("파일 스트림 목록이 너무 큽니다.")
 
     offset = 0
     while offset + 24 <= size:
         step, length = struct.unpack_from("<II", buffer, offset)
         start = offset + 24  # FILE_STREAM_INFO.StreamName
         if length != len(_DEFAULT_STREAM) or buffer[start:start + length] != _DEFAULT_STREAM:
-            raise ValueError("이름 있는 파일 스트림은 허용하지 않습니다.")
+            raise ExtensionProblem("이름 있는 파일 스트림은 허용하지 않습니다.")
         if step == 0:
             return
         if step < 24 + length:
             break
         offset += step
-    raise ValueError("파일 스트림 목록이 손상되었습니다.")
+    raise ExtensionProblem("파일 스트림 목록이 손상되었습니다.")
 
 
 def check_file(file):
@@ -52,7 +53,7 @@ def check_directory(path):
     # FILE_READ_ATTRIBUTES, 공유 R/W/D, OPEN_EXISTING, BACKUP_SEMANTICS | OPEN_REPARSE_POINT
     handle = kernel32.CreateFileW(str(path), 0x80, 7, None, 3, 0x02200000, None)
     if handle == ctypes.c_void_p(-1).value:
-        raise ValueError("폴더 스트림을 확인할 수 없습니다.")
+        raise ExtensionProblem("폴더 스트림을 확인할 수 없습니다.")
     try:
         _check_streams(handle)
     finally:
