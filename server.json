@@ -8,13 +8,13 @@
     "source": "github"
   },
   "websiteUrl": "https://github.com/sonjari/sonjari",
-  "version": "0.4.53",
+  "version": "0.4.62",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/sonjari/sonjari/releases/download/v0.4.53-mac/sonjari-mcp-0.4.53.mcpb",
-      "version": "0.4.53",
-      "fileSha256": "187c721fc38e1315b4c34d46dd25e52cd0046e498f4cdc08369639dd9018f3ba",
+      "identifier": "https://github.com/sonjari/sonjari/releases/download/v0.4.62-mac/sonjari-mcp-0.4.62.mcpb",
+      "version": "0.4.62",
+      "fileSha256": "1ddcf3a10bb0e9437d29348f52dced42844fe42c2e8387623de90f975b338444",
       "transport": {
         "type": "stdio"
       }

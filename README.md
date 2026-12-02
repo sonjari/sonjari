@@ -32,13 +32,20 @@ https://github.com/user-attachments/assets/415a77b1-6126-45cb-afd3-88bf71ddbea9
 ## What it does
 
 Your AI keeps the thinking. Sonjari takes the slow, expensive part and does it on your own machine.
+We don't replace your AI subscription. We make it worth more.
+
+**No meter.** Sonjari has no usage-based billing and charges nothing per token. What it does not cover: your AI's own
+subscription, your electricity and hardware, an outside search service if you add your own key, and the licence for the
+3D, video and song packs if your company is larger than the free terms allow.
 
 <table>
 <tr><td><b>Takes work from the AI you already use</b></td><td>Claude Code, Claude Desktop, Codex, Cursor, Hermes, Gemini CLI and Antigravity. One button connects it, adds a short how-to skill so that AI knows when to hand work over, and backs up your settings; Disconnect puts them back. Pages are read on your machine, so your AI's context and usage limit are spared. <a href="docs/guide/mcp.md">MCP guide</a></td></tr>
 <tr><td><b>Works in your logged-in Chrome</b></td><td>Opens, clicks and reads sites as you, and you can watch and step in. It stops at login, CAPTCHA and payment and hands the screen to you. One job, one tab: it closes the extra tabs it opened and leaves yours alone, and it finds pages through a search instead of guessing addresses. <a href="docs/guide/browser.md">Browser</a></td></tr>
-<tr><td><b>Makes things on your graphics card</b></td><td>Packs add 3D models and print files, video drafts and a Unity editor link. Off until Claude asks to turn one on. <a href="#packs-it-makes-things-too">Packs</a></td></tr>
-<tr><td><b>Leaves a receipt</b></td><td>Every run keeps its steps, the pages it read and where each value came from. Numbers no tool returned are flagged. <a href="#why-you-can-check-it">Why you can check it</a></td></tr>
+<tr><td><b>Makes things on your graphics card</b></td><td>Packs add 3D models and print files, video drafts, song candidates, a Unity editor link and 3ds Max animation help. Off until Claude asks to turn one on. <a href="#packs-it-makes-things-too">Packs</a></td></tr>
+<tr><td><b>Repeats what worked</b></td><td>A clean run can be saved as a recipe: the steps, plus what should be on the screen after each one. You review the draft first. Next time Sonjari follows it, checks every step and stops where a check fails. <a href="docs/guide/recipes.md">Recipes</a></td></tr>
+<tr><td><b>Leaves a receipt you can check</b></td><td>Not a promise that the answer is right — a record to check it against. Every run keeps its steps, the pages it read and where each value came from. Numbers no tool returned are listed apart, and an unfinished job says what is left. Failures people report become tests that keep running: <a href="GROWTH.md">GROWTH.md</a>. Every measured round, the bad ones too: <a href="EXAM.md">EXAM.md</a></td></tr>
 <tr><td><b>Takes orders from your phone</b></td><td>Message your own Discord bot; the PC at home does the job. Approvals stay on the PC. <a href="docs/guide/remote.md">Discord</a></td></tr>
+<tr><td><b>Extensions (in development)</b></td><td>A spec for your own MCP extension (<code>sonjari-ext.json</code>: files pinned by hash, licences, the permissions it asks for), two examples, and a checker that previews a folder you made yourself. Running extensions is not switched on yet: it waits until isolation is proven on that OS. <a href="examples/extensions">Examples</a></td></tr>
 </table>
 
 On its own it works too. One sentence in, an Excel file out: Sonjari opens GitHub Trending, reads the top three Python
@@ -46,17 +53,54 @@ repositories and saves name, stars and description as a table. Shown at about 9x
 
 https://github.com/user-attachments/assets/91763b31-fe72-4614-b574-b3457ef0518c
 
+## Add it to the AI you already use
+
+Your AI hands over a whole task, not single clicks. Sonjari does it on your PC and sends back the result.
+
+```mermaid
+flowchart LR
+    U["You"] --> A["Your AI<br/>Claude Code · Claude Desktop · Codex ·<br/>Cursor · Hermes · Gemini CLI · Antigravity"]
+    A -->|"one whole task<br/>sonjari_task (MCP)"| S["Sonjari on your PC"]
+    S --> W["local model · your Chrome ·<br/>your files · packs"]
+    S -->|"result + sources + receipt"| A
+```
+
+| Your AI | Connect button (Windows · Mac) | Other ways | Official catalog |
+|---|---|---|---|
+| Claude Code | ✅ | plugin (adds the how-to skill only; the connection itself still comes from **Connect**): `claude plugin marketplace add sonjari/sonjari` then `claude plugin install sonjari@sonjari-plugins` | Anthropic plugin directory: not listed |
+| Claude Desktop | ✅ | an `.mcpb` bundle is in [`packaging/mcpb`](packaging/mcpb) | — |
+| Codex | ✅ | plugin: `codex plugin marketplace add sonjari/sonjari` then `codex plugin add sonjari@sonjari-plugins` | not submitted |
+| Cursor | ✅ | by hand: [MCP guide](docs/guide/mcp.md) | — |
+| Hermes | ✅ | plugin package, Windows, Hermes 0.22.0 or newer: `hermes plugins install sonjari/sonjari#hermes` then `hermes plugins enable sonjari` | submitted, under review |
+| Gemini CLI | ✅ | by hand: [MCP guide](docs/guide/mcp.md) | — |
+| Antigravity | ✅ | a package is in [`antigravity/`](antigravity), not tested yet | marketplace interest form sent |
+
+On a Mac the Connect paths exist in the code, but they have not each been tried on a Mac yet.
+
+**Connect** is in **Settings › Connect**. It backs up the original settings first, then adds Sonjari and a short how-to
+skill so that AI knows when to hand work over. **Disconnect** puts the settings back. Paths per app: [MCP guide](docs/guide/mcp.md#connect).
+The server is also listed in the official MCP Registry as `io.github.sonjari/sonjari`.
+
+**Optional, Claude Code:** a small hook can add one line suggesting a hand-over when Claude has started reading several
+web pages for a research job. It is off until you turn it on, and you can turn it off again.
+[What it watches](docs/guide/mcp.md#optional-a-hand-over-hint-in-claude-code)
+
 ## Install
 
-Two minutes, then one button connects it to the AI you already use.
+The app installs in a few minutes. On first launch it picks a model that fits your machine and downloads it — several GB,
+so that part depends on your connection. Then one button connects it to the AI you already use.
 
 | | |
 |---|---|
 | **Windows** | [Microsoft Store](https://apps.microsoft.com/detail/9N458V8HPTR2) — free, updates itself |
 | **Mac** (Apple Silicon, macOS 13+) | [Download the .dmg](https://github.com/sonjari/sonjari/releases/latest) — signed and notarized by Apple |
-| **Connect to Claude** | Press **Connect** in the app (Claude Code, Claude Desktop, Codex, Cursor, Hermes, Gemini CLI, Antigravity). By hand: [MCP guide](docs/guide/mcp.md) |
+| **Connect your AI** | Press **Connect** in the app (Claude Code, Claude Desktop, Codex, Cursor, Hermes, Gemini CLI, Antigravity). By hand: [MCP guide](docs/guide/mcp.md) |
 
-On first launch the wizard measures the machine, picks a model that fits, downloads it and runs it once.
+**Setup is automatic.** On first launch the wizard measures the machine, picks a model and a context size that fit,
+downloads it, and loads it for real to check it fits before saving the choice. If it does not fit, it tries a smaller
+context, then offers two ways out: close the programs using the graphics card, or take a smaller model.
+[How it picks](docs/guide/models.md)
+
 Have a Windows PC at home and a Mac on the go? Pair them, and the Mac uses the PC's graphics card.
 
 ## Packs: it makes things, too
@@ -85,10 +129,13 @@ Right: what actually came out.
 | [Video](docs/guide/packs.md#video-pack) | storyboard → draft cuts, each checked (still · too dark · broken frames · sound) | ✅ | — | RTX 3060 12GB |
 | [Unity](packs/game) | reads and changes an open Unity editor, with undo | ✅ | ✅ | Unity |
 | [Video reading](packs/video) | reads a reference video scene by scene into a table | ✅ | ✅ | — |
+| [Song](docs/guide/packs.md#song-pack) | lyrics and a style line → several song candidates with length and loudness; redraw one stretch | ✅ | — | RTX 3060 12GB |
+| [Animator](packs/animator) | 3ds Max game animation with Claude: motion library onto Biped, offset loops (tail, hair, cloth), pose sheets, video → blocking draft; some parts in Blender too; several tools marked testing | ✅ | partly (no video → pose tools) | — |
 
-From 0.4.49 on, the 3D and video packs are under [PolyForm Noncommercial](https://polyformproject.org/licenses/noncommercial/1.0.0) or [PolyForm Small Business](https://polyformproject.org/licenses/small-business/1.0.0) 1.0.0,
+The 3D, video and song packs are under [PolyForm Noncommercial](https://polyformproject.org/licenses/noncommercial/1.0.0) or [PolyForm Small Business](https://polyformproject.org/licenses/small-business/1.0.0) 1.0.0,
 your pick: free for personal and noncommercial use, and for companies with fewer than 100 people and less than US$1M revenue a year
-(2019 dollars, inflation-adjusted). Larger companies: [get in touch](https://github.com/sonjari/sonjari/discussions). The app and the other packs stay Apache-2.0.
+(2019 dollars, inflation-adjusted). Larger companies: [get in touch](https://github.com/sonjari/sonjari/discussions). 3D and video moved to these terms in 0.4.49; the song pack
+has had them from its first version. The app and the other packs (Unity, video reading, animator) stay Apache-2.0. The animator pack's pose models are marked Apache-2.0, but part of their training data is research or noncommercial only; see its [pack file](packs/animator/pack.json).
 
 ## Why it is built as a subagent
 
@@ -100,8 +147,9 @@ usage limit.
 
 ```mermaid
 flowchart LR
-    CC["Claude · Codex · Cursor ·<br/>Hermes · Antigravity"] -->|"sonjari_task (MCP)"| S["Sonjari<br/>on this machine"]
-    S -->|"only the result + a receipt"| CC
+    CC["Your AI (7 supported)"] -->|"sonjari_task over MCP<br/>+ how-to skill"| S["Sonjari<br/>on this machine"]
+    S --> W["local model · your Chrome ·<br/>files · packs"]
+    S -->|"only the result + sources + receipt"| CC
     L["Conversation logs"] -->|"scribe, while idle"| K["Cards: decided ·<br/>dropped · left to do"]
     K -->|"after compaction"| CC
 ```
@@ -119,6 +167,7 @@ Same price task, Claude Code (`claude-sonnet-5`) in charge, 27 rows per way:
 | The whole task handed to Sonjari | $0.075–0.090 |
 
 Small numbers, some rows graded by hand, and slower: 6–7 minutes a task against about 1.5 for Claude alone.
+These are API costs. How much of a subscription's usage limit this saves has not been measured yet.
 Every caveat: [What we measured](docs/guide/measurements.md#with-claude-code--same-task-clean-setup).
 
 - **Picks up where Claude Code stopped at a usage limit.** It finds which conversation stopped and how far it got.
@@ -148,6 +197,8 @@ flowchart LR
 
 - **It shows where it looked.** Every run leaves its steps, the pages it read and where each value came from.
 - **It flags what it cannot back up.** A number no tool returned is marked, and a job that did not finish says where it stopped.
+- **It keeps to what you said.** "Don't press …" is enforced on the click itself, and a search form whose selected
+  conditions differ from your request is held once with the difference spelled out. [Checks along the way](docs/guide/browser.md#checks-along-the-way)
 - **You press the irreversible buttons.** Sending, publishing, paying and deleting wait for an approval card in the app.
 - **Search stays in your Chrome by default.** An outside search service is used only after you add your own key (Tavily, Exa or Brave).
 

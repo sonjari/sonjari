@@ -1,8 +1,8 @@
-# Use Sonjari from Claude Code, Codex and Cursor (MCP)
+# Use Sonjari from Claude Code, Codex, Cursor and other agents (MCP)
 
 **English** · [한국어](mcp.ko.md)
 
-Sonjari runs on your PC with a local model. Another AI — Claude Code, Claude Desktop, Codex or Cursor — can hand it a whole
+Sonjari runs on your PC with a local model. Another AI — Claude Code, Claude Desktop, Codex, Cursor, Hermes, Gemini CLI or Antigravity — can hand it a whole
 task over [MCP](https://modelcontextprotocol.io): "find these on the web and put them in a spreadsheet", "fix this test in
 my repo". Sonjari reads the pages and files **on this PC**, so that text never enters the other AI's context window. The
 other AI gets back the answer, the files it made, the sources it read, and what it could not confirm.
@@ -27,9 +27,12 @@ file first, then adds one entry named `sonjari`.
 | App | Where the entry goes | How |
 |---|---|---|
 | Claude Code | user scope (`claude mcp add-json … --scope user`) | through the `claude` command — Sonjari does not edit `.claude.json` by hand |
-| Claude Desktop | `%APPDATA%\Claude\claude_desktop_config.json` → `mcpServers` (Store build of Claude: the same file under its package folder too) | file edit, original backed up |
+| Claude Desktop | `%APPDATA%\Claude\claude_desktop_config.json` → `mcpServers` (Store build of Claude: the same file under its package folder too); Mac: `~/Library/Application Support/Claude/claude_desktop_config.json` | file edit, original backed up |
 | Cursor | `~/.cursor/mcp.json` → `mcpServers` | file edit, original backed up |
 | Codex | `codex mcp add` if available, otherwise `~/.codex/config.toml` → `[mcp_servers.sonjari]` | CLI or file edit |
+| Hermes | `config.yaml` → `mcp_servers`, in `~/.hermes` (Windows: `%LOCALAPPDATA%\hermes`); each Hermes profile is listed separately | file edit, original backed up |
+| Gemini CLI | `~/.gemini/settings.json` | file edit, original backed up |
+| Antigravity | `~/.gemini/config/mcp_config.json` | file edit, original backed up |
 
 Restart the app after connecting (Claude Desktop has to be fully closed — Sonjari offers to wait for that).
 
@@ -41,6 +44,21 @@ Connecting also installs a short usage guide for the other AI:
 | Codex | `~/.codex/sonjari-guide.md` | `~/.codex/AGENTS.md` |
 | Cursor | — (user rules live inside the app; Sonjari shows text to paste) | — |
 | Claude Desktop | — (apps cannot install skills there) — call the `sonjari_guide` tool once instead | — |
+| Hermes | `skills/sonjari-guide/SKILL.md` next to the `config.yaml` it connected | — |
+| Gemini CLI · Antigravity | `skills/sonjari-guide/SKILL.md` next to the config file it connected | `~/.gemini/GEMINI.md` (both read this one file) |
+
+**Disconnect** removes the entry and the guide again. Hermes also has a plugin package: `hermes plugins install
+sonjari/sonjari#hermes`, then `hermes plugins enable sonjari` (Hermes 0.22.0 or newer, Windows only for now; the Sonjari app
+must be installed first).
+
+### Optional: a hand-over hint in Claude Code
+
+Off until you turn it on in Sonjari's connect settings, and you can turn it off again. When it is on, a small Claude Code
+hook watches for one pattern: you asked for research, comparison or a summary, and Claude has already read two different
+public pages with its own web tools. Then it adds one line suggesting that the rest could go to `sonjari_task`. It stays
+quiet if you said to do it directly or not to hand it over, if Sonjari is not connected, and after two hints in a session.
+The hook makes no network calls, does not read the transcript and keeps only hashes of page addresses. For Codex the same
+switch adds one note to `~/.codex/AGENTS.md` instead.
 
 ### By hand
 
