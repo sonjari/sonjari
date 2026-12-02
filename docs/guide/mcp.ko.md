@@ -1,8 +1,8 @@
-# 클로드 코드, 코덱스, 커서에서 손자리 쓰기 (MCP)
+# 클로드 코드 · 코덱스 · 커서 같은 다른 AI 에서 손자리 쓰기 (MCP)
 
 [English](mcp.md) · **한국어**
 
-손자리는 내 PC 에서 로컬 모델로 돕니다. 클로드 코드, 클로드 데스크톱, 코덱스, 커서 같은 다른 AI 가
+손자리는 내 PC 에서 로컬 모델로 돕니다. 클로드 코드, 클로드 데스크톱, 코덱스, 커서, 헤르메스, 제미나이 CLI, 안티그래비티 같은 다른 AI 가
 [MCP](https://modelcontextprotocol.io) 로 손자리에게 일을 통째로 맡길 수 있습니다. 「웹에서 찾아서 엑셀로 정리해 줘」나 「내 저장소의
 이 시험 좀 고쳐 줘」 같은 일입니다. 손자리는 페이지와 파일을 이 PC 에서 읽기 때문에, 그 본문이 맡긴 AI 의 대화 창에 들어가지 않습니다.
 맡긴 AI 는 답과 만든 파일, 읽은 출처, 확인하지 못한 것만 돌려받습니다.
@@ -27,9 +27,12 @@
 | 앱 | 항목이 들어가는 곳 | 방법 |
 |---|---|---|
 | 클로드 코드 | 사용자 범위 (`claude mcp add-json … --scope user`) | `claude` 명령으로 넣습니다. `.claude.json` 을 직접 고치지는 않습니다 |
-| 클로드 데스크톱 | `%APPDATA%\Claude\claude_desktop_config.json` 의 `mcpServers` (스토어판 클로드는 패키지 폴더 안의 같은 파일에도) | 파일을 고치고, 원본은 백업합니다 |
+| 클로드 데스크톱 | `%APPDATA%\Claude\claude_desktop_config.json` 의 `mcpServers` (스토어판 클로드는 패키지 폴더 안의 같은 파일에도). 맥은 `~/Library/Application Support/Claude/claude_desktop_config.json` | 파일을 고치고, 원본은 백업합니다 |
 | 커서 | `~/.cursor/mcp.json` 의 `mcpServers` | 파일을 고치고, 원본은 백업합니다 |
 | 코덱스 | `codex mcp add` 가 있으면 그걸로, 없으면 `~/.codex/config.toml` 의 `[mcp_servers.sonjari]` | 명령이나 파일 수정 |
+| 헤르메스 | `~/.hermes`(윈도우는 `%LOCALAPPDATA%\hermes`) 의 `config.yaml` 안 `mcp_servers`. 헤르메스 프로필이 여럿이면 따로따로 보입니다 | 파일을 고치고, 원본은 백업합니다 |
+| 제미나이 CLI | `~/.gemini/settings.json` | 파일을 고치고, 원본은 백업합니다 |
+| 안티그래비티 | `~/.gemini/config/mcp_config.json` | 파일을 고치고, 원본은 백업합니다 |
 
 연결한 다음에는 그 앱을 다시 켜 주세요. 클로드 데스크톱은 완전히 꺼야 하는데, 손자리가 꺼질 때까지 기다려 줍니다.
 
@@ -41,6 +44,20 @@
 | 코덱스 | `~/.codex/sonjari-guide.md` | `~/.codex/AGENTS.md` |
 | 커서 | 없음 (사용자 규칙이 앱 안에 있어서, 붙여 넣을 글을 보여 드립니다) | 없음 |
 | 클로드 데스크톱 | 없음 (다른 앱이 스킬을 넣을 수 없습니다). 대신 처음에 `sonjari_guide` 도구를 한 번 부르면 됩니다 | 없음 |
+| 헤르메스 | 연결한 `config.yaml` 옆의 `skills/sonjari-guide/SKILL.md` | 없음 |
+| 제미나이 CLI · 안티그래비티 | 연결한 설정 파일 옆의 `skills/sonjari-guide/SKILL.md` | `~/.gemini/GEMINI.md` (둘이 이 파일 하나를 같이 읽습니다) |
+
+**풀기**를 누르면 넣은 항목과 사용법을 다시 걷어 냅니다. 헤르메스는 플러그인 꾸러미로도 넣을 수 있습니다.
+`hermes plugins install sonjari/sonjari#hermes` 다음에 `hermes plugins enable sonjari` 입니다. 헤르메스 0.22.0 이상,
+지금은 윈도우만 됩니다. 손자리 앱은 먼저 깔아 두어야 합니다.
+
+### 고를 수 있는 것: 클로드 코드에 「넘겨 보세요」 한 줄
+
+켜기 전에는 꺼져 있습니다. 손자리의 연결 설정에서 켜고, 언제든 다시 끌 수 있습니다. 켜 두면 클로드 코드에 작은 훅이 하나 붙어
+한 가지만 봅니다. 조사 · 비교 · 정리를 시켰는데 클로드가 제 웹 도구로 서로 다른 공개 페이지를 벌써 두 장 읽었을 때입니다.
+그때 「남은 조사는 `sonjari_task` 로 넘길 수 있다」는 한 줄을 붙입니다. 「직접 해」 · 「넘기지 마」라고 했거나, 손자리가 연결돼 있지 않거나,
+한 세션에서 이미 두 번 말했으면 조용히 있습니다. 이 훅은 바깥으로 연결하지 않고, 대화 기록을 읽지 않으며, 페이지 주소도 해시로만 남깁니다.
+코덱스는 같은 스위치가 `~/.codex/AGENTS.md` 에 안내 한 줄을 넣는 것으로 대신합니다.
 
 ### 직접 설정할 때
 

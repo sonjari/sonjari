@@ -1,7 +1,7 @@
 {
   "name": "sonjari",
   "displayName": "Sonjari",
-  "description": "Lets Claude hand token-heavy work (browsing in your logged-in Chrome, reading many pages, narrow coding jobs) to Sonjari, a free local AI on your own GPU. Only answers and sources come back. Requires the Sonjari app for Windows (NVIDIA GPU), connected from its Settings › Connect.",
+  "description": "Lets Claude hand token-heavy work (browsing in your logged-in Chrome, reading many pages, narrow coding jobs) to Sonjari, a free local AI on your own GPU. Only answers and sources come back. Requires the Sonjari app for Windows (NVIDIA GPU) or Mac (Apple Silicon), connected from its Settings › Connect.",
   "author": {
     "name": "Sonjari",
     "url": "https://github.com/sonjari"

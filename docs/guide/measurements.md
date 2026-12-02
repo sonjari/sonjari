@@ -101,4 +101,4 @@ Where it falls short:
 - **Times above are from an RTX 3090.** A real 12 GB card is slower. A local model is slower than cloud AI in general.
 - **Takeover:** finding the stopped session is measured; how often it then *finishes* the job is not. It is listed as "takes over",
   not "finishes".
-- **Windows and NVIDIA only.** No macOS, Linux or AMD/Intel GPU builds yet.
+- **Measured on Windows with NVIDIA cards.** That was the only build when these numbers were taken; for what runs where today, see the [README](../../README.md#install).
