@@ -4,7 +4,12 @@ import importlib.util
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
+if not (ROOT / "scripts/export_public.py").exists():
+    # 내보내기 스크립트는 모노레포에만 있다 — 공개 저장소 CI 에서는 건너뛴다(12-02 PR #56 오류 2건)
+    pytest.skip("export_public.py 는 모노레포에만 있다", allow_module_level=True)
 spec = importlib.util.spec_from_file_location("export_public_guard", ROOT / "scripts/export_public.py")
 export_public = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(export_public)
