@@ -89,7 +89,7 @@ def test_public_packages_and_marketplace(tmp_path):
     def read(path):
         return json.loads((dest / path).read_bytes())
     version = json.loads((ROOT / "ui/src-tauri/tauri.conf.json").read_bytes())["version"]
-    for path in ("plugin/.claude-plugin/plugin.json", "plugin/.codex-plugin/plugin.json",
+    for path in ("plugin/.claude-plugin/plugin.json", "codex/.codex-plugin/plugin.json",
                  "hermes/plugin.json", "antigravity/plugin.json"):
         assert read(path)["version"] == version, path
     mcp = read("hermes/mcp.json")
@@ -103,14 +103,36 @@ def test_public_packages_and_marketplace(tmp_path):
                  "No usage telemetry", "Tavily, Exa or Brave"):
         assert line in hermes_readme, line
     assert b"unsupported_numbers" in (dest / "antigravity/rules/AGENTS.md").read_bytes()
+    # 공개 저장소에는 packaging/public/ 이 없고 README 가 뿌리에 있다(내보내기가 틀을 뿌리로 옮김) — 두 곳 다에서 돈다(12-03).
+    readmes = ROOT / "packaging/public" if (ROOT / "packaging/public/README.md").is_file() else ROOT
+    for guide in (dest / "antigravity/README.md", readmes / "README.md", readmes / "README.ko.md"):
+        body = guide.read_text(encoding="utf-8")
+        assert re.findall(r"agy plugin install ([^\s`]+)", body) == [
+            "https://github.com/sonjari/sonjari/tree/main/antigravity"]
+        assert "sonjari-mcp" in body and "PATH" in body
     marketplace = read(".claude-plugin/marketplace.json")
     assert marketplace["name"] and marketplace["owner"]["name"]
     [entry] = marketplace["plugins"]
     assert entry["source"] == "./plugin"
-    assert entry["name"] == read("plugin/.claude-plugin/plugin.json")["name"] == read("plugin/.codex-plugin/plugin.json")["name"]
-    manifest = read("plugin/.codex-plugin/plugin.json")
-    assert manifest["skills"].startswith("./")
-    for path in (dest / "antigravity/skills", dest / "hermes/skills", dest / "plugin" / manifest["skills"]):
+    assert entry["name"] == read("plugin/.claude-plugin/plugin.json")["name"] == read("codex/.codex-plugin/plugin.json")["name"]
+    # 12-03: 코덱스는 따로 된 꾸러미(codex/)를 코덱스 마켓플레이스로 깐다 — OpenAI 제출 규칙 plugin_skills_path_unsupported:
+    #   스킬은 꾸러미 뿌리의 skills/ 여야 한다. 클로드 꾸러미(plugin/)에는 코덱스 것이 남지 않는다(스킬 이름이 같아 부딪힘).
+    codex_market = read(".agents/plugins/marketplace.json")
+    assert codex_market["name"] == marketplace["name"]  # `codex plugin add sonjari@sonjari-plugins` 그대로
+    [codex_entry] = codex_market["plugins"]
+    assert codex_entry["name"] == entry["name"] and codex_entry["source"] == {"source": "local", "path": "./codex"}
+    assert not (dest / "plugin/.codex-plugin").exists() and not (dest / "plugin/codex-skills").exists()
+    manifest = read("codex/.codex-plugin/plugin.json")
+    assert manifest["skills"] == "./skills/"
+    assert manifest["repository"] == "https://github.com/sonjari/sonjari"
+    assert manifest["license"] == "Apache-2.0"
+    assert manifest["author"]["name"] == "Sonjari"
+    assert manifest["requires_local_executor"] is True
+    assert 0 < len(manifest["interface"]["shortDescription"]) <= 30
+    icon = manifest["interface"]["composerIcon"]
+    assert icon == "./assets/icon.png"
+    assert (dest / "codex" / icon).read_bytes() == (ROOT / "plugin/.claude-plugin/icon.png").read_bytes()
+    for path in (dest / "antigravity/skills", dest / "hermes/skills", dest / "codex" / manifest["skills"]):
         skill, = path.glob("*/SKILL.md")
         body = skill.read_text(encoding="utf-8")
         assert yaml.safe_load(body.split("---", 2)[1])["name"] == skill.parent.name

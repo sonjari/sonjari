@@ -70,9 +70,9 @@ flowchart LR
 | 클로드 데스크톱 | ✅ | [`packaging/mcpb`](packaging/mcpb) 에 `.mcpb` 꾸러미가 있음 | — |
 | 코덱스 | ✅ | 플러그인: `codex plugin marketplace add sonjari/sonjari` 다음 `codex plugin add sonjari@sonjari-plugins` | 신청 안 함 |
 | 커서 | ✅ | 직접 넣기: [MCP 안내](docs/guide/mcp.ko.md) | — |
-| 헤르메스 | ✅ | 플러그인 꾸러미(윈도우 · 헤르메스 0.22.0 이상): `hermes plugins install sonjari/sonjari#hermes` 다음 `hermes plugins enable sonjari` | 신청함 · 검토 중 |
+| 헤르메스 | ✅ | 플러그인 꾸러미(윈도우 · 헤르메스 0.22.0 이상): `hermes plugins install sonjari/sonjari#hermes` 다음 `hermes plugins enable sonjari` | 목록에 올라감(윈도우) · [plugin-catalog/sonjari.yaml](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/sonjari.yaml) |
 | 제미나이 CLI | ✅ | 직접 넣기: [MCP 안내](docs/guide/mcp.ko.md) | — |
-| 안티그래비티 | ✅ | [`antigravity/`](antigravity) 에 꾸러미가 있지만 아직 시험 안 함 | 마켓플레이스 관심 신청서 보냄 |
+| 안티그래비티 | ✅ | 윈도우 먼저. `agy plugin install https://github.com/sonjari/sonjari/tree/main/antigravity`. 맥 agy 1.5.5에서는 설치되지만 앱이 `sonjari-mcp`를 PATH에 넣지 않아 MCP가 켜지지 않습니다. | 마켓플레이스 관심 신청서 보냄 |
 
 맥에서도 연결하는 길은 코드에 있지만, 맥에서 하나하나 연결해 본 것은 아직입니다.
 

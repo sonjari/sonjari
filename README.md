@@ -71,9 +71,9 @@ flowchart LR
 | Claude Desktop | ✅ | an `.mcpb` bundle is in [`packaging/mcpb`](packaging/mcpb) | — |
 | Codex | ✅ | plugin: `codex plugin marketplace add sonjari/sonjari` then `codex plugin add sonjari@sonjari-plugins` | not submitted |
 | Cursor | ✅ | by hand: [MCP guide](docs/guide/mcp.md) | — |
-| Hermes | ✅ | plugin package, Windows, Hermes 0.22.0 or newer: `hermes plugins install sonjari/sonjari#hermes` then `hermes plugins enable sonjari` | submitted, under review |
+| Hermes | ✅ | plugin package, Windows, Hermes 0.22.0 or newer: `hermes plugins install sonjari/sonjari#hermes` then `hermes plugins enable sonjari` | listed (Windows) · [plugin-catalog/sonjari.yaml](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/sonjari.yaml) |
 | Gemini CLI | ✅ | by hand: [MCP guide](docs/guide/mcp.md) | — |
-| Antigravity | ✅ | a package is in [`antigravity/`](antigravity), not tested yet | marketplace interest form sent |
+| Antigravity | ✅ | Windows first. `agy plugin install https://github.com/sonjari/sonjari/tree/main/antigravity`. On macOS, agy 1.5.5 installs the package, but the app leaves `sonjari-mcp` off PATH and MCP cannot start. | marketplace interest form sent |
 
 On a Mac the Connect paths exist in the code, but they have not each been tried on a Mac yet.
 

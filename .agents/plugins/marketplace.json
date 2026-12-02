@@ -1,0 +1,20 @@
+{
+  "name": "sonjari-plugins",
+  "interface": {
+    "displayName": "Sonjari"
+  },
+  "plugins": [
+    {
+      "name": "sonjari",
+      "source": {
+        "source": "local",
+        "path": "./codex"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
