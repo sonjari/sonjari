@@ -13,6 +13,8 @@
   <a href="https://github.com/sonjari/sonjari/releases/latest"><img alt="Mac download" src="https://img.shields.io/badge/Mac-%EB%B0%9B%EA%B8%B0-555555"></a>
   <a href="https://glama.ai/mcp/servers/sonjari/sonjari"><img alt="sonjari MCP server on Glama" src="https://glama.ai/mcp/servers/sonjari/sonjari/badges/score.svg" height="20"></a>
   <a href="https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/sonjari.yaml"><img alt="헤르메스 플러그인 목록 등재" src="https://img.shields.io/badge/%ED%97%A4%EB%A5%B4%EB%A9%94%EC%8A%A4%20%ED%94%8C%EB%9F%AC%EA%B7%B8%EC%9D%B8%20%EB%AA%A9%EB%A1%9D-%EB%93%B1%EC%9E%AC-6E40C9"></a>
+  <a href="https://registry.modelcontextprotocol.io/v0/servers?search=io.github.sonjari/sonjari"><img alt="공식 MCP 레지스트리 등재" src="https://img.shields.io/badge/%EA%B3%B5%EC%8B%9D%20MCP%20%EB%A0%88%EC%A7%80%EC%8A%A4%ED%8A%B8%EB%A6%AC-%EB%93%B1%EC%9E%AC-2F6FEB"></a>
+  <a href="https://github.com/punkpeye/awesome-mcp-servers"><img alt="awesome-mcp-servers 등재" src="https://img.shields.io/badge/awesome--mcp--servers-%EB%93%B1%EC%9E%AC-FC60A8"></a>
 </p>
 
 <p align="center">

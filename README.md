@@ -13,6 +13,8 @@
   <a href="https://github.com/sonjari/sonjari/releases/latest"><img alt="Mac download" src="https://img.shields.io/badge/Mac-download-555555"></a>
   <a href="https://glama.ai/mcp/servers/sonjari/sonjari"><img alt="sonjari MCP server on Glama" src="https://glama.ai/mcp/servers/sonjari/sonjari/badges/score.svg" height="20"></a>
   <a href="https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/sonjari.yaml"><img alt="Listed in the Hermes plugin catalog" src="https://img.shields.io/badge/Hermes%20plugin%20catalog-listed-6E40C9"></a>
+  <a href="https://registry.modelcontextprotocol.io/v0/servers?search=io.github.sonjari/sonjari"><img alt="Listed in the official MCP Registry" src="https://img.shields.io/badge/MCP%20Registry-listed-2F6FEB"></a>
+  <a href="https://github.com/punkpeye/awesome-mcp-servers"><img alt="Listed in awesome-mcp-servers" src="https://img.shields.io/badge/awesome--mcp--servers-listed-FC60A8"></a>
 </p>
 
 <p align="center">
