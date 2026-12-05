@@ -12,6 +12,7 @@
   <a href="https://apps.microsoft.com/detail/9N458V8HPTR2"><img alt="Microsoft Store" src="https://img.shields.io/badge/Microsoft%20Store-free-107C10"></a>
   <a href="https://github.com/sonjari/sonjari/releases/latest"><img alt="Mac download" src="https://img.shields.io/badge/Mac-download-555555"></a>
   <a href="https://glama.ai/mcp/servers/sonjari/sonjari"><img alt="sonjari MCP server on Glama" src="https://glama.ai/mcp/servers/sonjari/sonjari/badges/score.svg" height="20"></a>
+  <a href="https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/sonjari.yaml"><img alt="Listed in the Hermes plugin catalog" src="https://img.shields.io/badge/Hermes%20plugin%20catalog-listed-6E40C9"></a>
 </p>
 
 <p align="center">
