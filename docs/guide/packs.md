@@ -145,6 +145,20 @@ The game pack is the first one:
 | Built on | [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) (MIT), [ACE-Step 1.5 GGUF](https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF) turbo (MIT). Voice cloning (timbre reference) is not used |
 | Measured | RTX 3060 12GB: a 160 s song in 16–20 s. The same seed and settings give the same song again. Windows only |
 
+### Animator pack
+
+| | |
+|---|---|
+| What it does | 3ds Max game animation with Claude: a motion library (company work, downloaded `.bip`, video drafts) searched in words and put onto a Biped; offset loops for tail, hair and cloth; reference pose sheets; video → Biped blocking draft; after applying, a clipping checklist and an arm auto-fix (testing). Some parts work in Blender too |
+| Tools it adds | `anim_offset_read`, `anim_offset_plan`, `anim_library_add`, `anim_library_find`, `anim_library_tag`, `anim_library_apply`, `anim_habit`, `anim_parts`, `anim_pose_sheet`, `anim_video_to_biped`, `anim_fit_check`, `anim_fit_fix`, `anim_blender_check`, `anim_blender_fix`, `anim_blender_block`, `anim_blender_setup`, `anim_balance_check`, `anim_key_align` |
+| How it works | Sonjari never calls Max itself. Claude sends one script line through [3dsmax-mcp](https://github.com/cl0nazepamm/3dsmax-mcp) (MIT) `execute_maxscript`; Max writes the keys to a file without changing the scene, and Sonjari computes and writes a script back. The maths is fixed code (no model), the Biped body is skipped, and keys travel only as files, so Claude's limit wears down less |
+| Writes | a working folder under `Documents/Sonjari/animator` (motion library, pose sheets, scripts, results, pose models); 3ds Max scene keys only after you say yes, through that one line. Offset loops undo with one Ctrl+Z; applying and blocking undo from the scene saved before (Edit › Fetch) |
+| Runs | no Max launch: 3dsmax-mcp runs the line in the open Max, and you run `3dsmaxbatch` yourself for whole folders. Pose reading on this PC's CPU (onnxruntime). Blender only if installed, once per check, fix or blocking, no window, `--factory-startup` |
+| Network | the pose models (about 525 MB) once, after you read the notice and agree (download.openmmlab.com · huggingface.co/Soykaf/RTMW3D-x, sha256 checked). Blender from blender.org only if you agree (sha256 checked). Max scenes, motions and videos never leave this PC |
+| Built on | [rtmlib](https://github.com/Tau-J/rtmlib) 0.0.16, pre/post-processing trimmed (Apache-2.0); [RTMPose · YOLOX](https://github.com/open-mmlab/mmpose) and [RTMW3D-x](https://huggingface.co/Soykaf/RTMW3D-x), downloaded by you — marked Apache-2.0, but part of their training data is research or noncommercial only |
+| Licence | Apache-2.0, like the app. See the [pack file](../../packs/animator/pack.json) |
+| Measured | not yet. Windows ✅, Mac partly (no video → pose tools) |
+
 Licence for these two packs (from 0.4.49): free for personal and noncommercial use, and for companies with fewer than 100 people and less
 than US$1M revenue a year — [PolyForm Noncommercial](https://polyformproject.org/licenses/noncommercial/1.0.0) or [PolyForm Small Business](https://polyformproject.org/licenses/small-business/1.0.0) 1.0.0, your pick.
 
