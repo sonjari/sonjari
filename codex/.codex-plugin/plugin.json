@@ -1,0 +1,17 @@
+{
+  "name": "sonjari",
+  "version": "0.4.62",
+  "description": "Delegate tasks using the local browser and files to the Sonjari desktop app.",
+  "repository": "https://github.com/sonjari/sonjari",
+  "license": "Apache-2.0",
+  "author": {
+    "name": "Sonjari"
+  },
+  "skills": "./skills/",
+  "requires_local_executor": true,
+  "interface": {
+    "displayName": "Sonjari",
+    "shortDescription": "Use your browser and files",
+    "composerIcon": "./assets/icon.png"
+  }
+}
