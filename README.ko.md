@@ -128,7 +128,7 @@ flowchart LR
 | 유니티 | 열려 있는 유니티 에디터를 읽고 고치고, 되돌리기까지 | ✅ | ✅ | 유니티 |
 | 영상 읽기 | 참고 영상을 장면 단위로 읽어 표로 | ✅ | ✅ | — |
 | [노래](docs/guide/packs.ko.md#노래-팩) | 가사와 스타일 글 → 노래 후보 여러 곡과 곡마다 길이 · 소리 흐름 · 한 구간만 다시 그리기 | ✅ | — | RTX 3060 12GB |
-| [애니메이터](packs/animator) | 클로드와 같이 하는 3ds Max 게임 애니메이션. 모션 창고에서 찾아 바이페드에 입히기 · 엇박자 루프(꼬리 · 머리카락 · 옷자락) · 포즈 시트 · 영상 → 블로킹 초안. 일부는 블렌더에서도 · 여러 기능이 시험 중 | ✅ | 일부(영상 → 자세 도구는 안 됨) | — |
+| [애니메이터](docs/guide/packs.ko.md#애니메이터-팩) | 클로드와 같이 하는 3ds Max 게임 애니메이션. 모션 창고에서 찾아 바이페드에 입히기 · 엇박자 루프(꼬리 · 머리카락 · 옷자락) · 포즈 시트 · 영상 → 블로킹 초안. 일부는 블렌더에서도 · 여러 기능이 시험 중 | ✅ | 일부(영상 → 자세 도구는 안 됨) | — |
 
 3D · 영상 · 노래 팩은 [PolyForm Noncommercial](https://polyformproject.org/licenses/noncommercial/1.0.0) 과 [PolyForm Small Business](https://polyformproject.org/licenses/small-business/1.0.0) 1.0.0 중 맞는 쪽을 고르시면 됩니다.
 개인 · 비상업 용도, 그리고 100명 미만이면서 연 매출 100만 달러(2019년 달러 · 물가 반영) 미만인 회사는 무료입니다. 그보다 큰 회사는 [연락 주세요](https://github.com/sonjari/sonjari/discussions).

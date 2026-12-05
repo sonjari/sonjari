@@ -140,6 +140,20 @@ flowchart TB
 | 바탕 | [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp)(MIT), [ACE-Step 1.5 GGUF](https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF) turbo(MIT). 남의 목소리를 따라 하는 기능(음색 참조)은 쓰지 않습니다 |
 | 잰 숫자 | RTX 3060 12GB: 160초 곡 한 곡 16~20초. 같은 씨앗과 설정이면 같은 곡이 다시 나옵니다. 윈도우만 됩니다 |
 
+### 애니메이터 팩
+
+| | |
+|---|---|
+| 하는 일 | 클로드와 같이 하는 3ds Max 게임 애니메이션. 모션 창고(회사 작업물 · 받아 온 `.bip` · 영상 초안)를 말로 찾아 바이페드에 입히기, 엇박자 루프(꼬리 · 머리카락 · 옷자락), 레퍼런스 포즈 시트, 영상 → 바이페드 블로킹 초안, 입힌 뒤 뚫림 점검표와 팔 자동 수정(시험 중). 일부는 블렌더에서도 됩니다 |
+| 더해지는 도구 | `anim_offset_read`, `anim_offset_plan`, `anim_library_add`, `anim_library_find`, `anim_library_tag`, `anim_library_apply`, `anim_habit`, `anim_parts`, `anim_pose_sheet`, `anim_video_to_biped`, `anim_fit_check`, `anim_fit_fix`, `anim_blender_check`, `anim_blender_fix`, `anim_blender_block`, `anim_blender_setup`, `anim_balance_check`, `anim_key_align` |
+| 도는 방식 | 손자리는 맥스를 직접 부르지 않습니다. 클로드가 [3dsmax-mcp](https://github.com/cl0nazepamm/3dsmax-mcp)(MIT)의 `execute_maxscript` 로 한 줄을 보내면 맥스가 키를 파일로 쓰고(장면은 안 바뀝니다) 손자리가 계산해 쓰기 스크립트를 만듭니다. 계산은 정해진 코드(모델 없음)이고, 바이페드 몸은 건너뛰며, 키는 파일로만 오가서 클로드 한도가 덜 닳습니다 |
+| 쓰는 곳 | `내 문서/Sonjari/animator` 아래 작업 폴더(모션 창고 · 포즈 시트 · 스크립트 · 계산 결과 · 관절 부품). 3ds Max 장면의 키는 사람이 「해」라고 한 뒤 그 한 줄로만 씁니다. 엇박자는 Ctrl+Z 한 번, 입히기 · 블로킹은 입히기 전 장면 보관(편집 › 가져오기)으로 되돌립니다 |
+| 실행 | 맥스를 띄우지 않습니다. 열린 맥스에는 3dsmax-mcp 가 한 줄을 돌리고, 폴더 일괄은 사람이 `3dsmaxbatch` 를 돌립니다. 관절 읽기는 이 PC CPU 에서(onnxruntime). 블렌더는 깔려 있을 때만, 점검 · 고치기 · 블로킹마다 한 번, 창 없이 `--factory-startup` 으로 |
+| 인터넷 | 관절 부품(약 525MB)을 안내문을 읽고 동의했을 때 한 번만 받습니다(download.openmmlab.com · huggingface.co/Soykaf/RTMW3D-x, sha256 확인). 블렌더는 동의했을 때만 blender.org 에서 받습니다(sha256 확인). 맥스 장면 · 동작 · 영상은 이 PC 밖으로 나가지 않습니다 |
+| 바탕 | [rtmlib](https://github.com/Tau-J/rtmlib) 0.0.16 전처리 · 후처리를 줄여 옮김(Apache-2.0), [RTMPose · YOLOX](https://github.com/open-mmlab/mmpose) · [RTMW3D-x](https://huggingface.co/Soykaf/RTMW3D-x) 는 사용자가 직접 받음 — Apache-2.0 표기지만 학습 데이터 일부가 연구 · 비상업용입니다 |
+| 라이선스 | 앱 본체와 같은 Apache-2.0. 자세한 것은 [팩 파일](../../packs/animator/pack.json) |
+| 잰 숫자 | 아직 없습니다. 윈도우 ✅, 맥은 일부(영상 → 자세 도구는 안 됨) |
+
 3D · 영상 · 노래 팩의 라이선스(0.4.49 부터 · 노래 팩은 처음부터): 개인 · 비상업 용도, 그리고 100명 미만이면서 연 매출 100만 달러 미만인 회사는 무료입니다.
 [PolyForm Noncommercial](https://polyformproject.org/licenses/noncommercial/1.0.0) 과 [PolyForm Small Business](https://polyformproject.org/licenses/small-business/1.0.0) 1.0.0 중 맞는 쪽을 고르시면 됩니다.
 

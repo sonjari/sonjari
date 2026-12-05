@@ -130,7 +130,7 @@ Right: what actually came out.
 | [Unity](packs/game) | reads and changes an open Unity editor, with undo | ✅ | ✅ | Unity |
 | [Video reading](packs/video) | reads a reference video scene by scene into a table | ✅ | ✅ | — |
 | [Song](docs/guide/packs.md#song-pack) | lyrics and a style line → several song candidates with length and loudness; redraw one stretch | ✅ | — | RTX 3060 12GB |
-| [Animator](packs/animator) | 3ds Max game animation with Claude: motion library onto Biped, offset loops (tail, hair, cloth), pose sheets, video → blocking draft; some parts in Blender too; several tools marked testing | ✅ | partly (no video → pose tools) | — |
+| [Animator](docs/guide/packs.md#animator-pack) | 3ds Max game animation with Claude: motion library onto Biped, offset loops (tail, hair, cloth), pose sheets, video → blocking draft; some parts in Blender too; several tools marked testing | ✅ | partly (no video → pose tools) | — |
 
 The 3D, video and song packs are under [PolyForm Noncommercial](https://polyformproject.org/licenses/noncommercial/1.0.0) or [PolyForm Small Business](https://polyformproject.org/licenses/small-business/1.0.0) 1.0.0,
 your pick: free for personal and noncommercial use, and for companies with fewer than 100 people and less than US$1M revenue a year
