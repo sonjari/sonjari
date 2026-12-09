@@ -306,6 +306,21 @@ class SelfCare:
                 # 사람이 고칠 수 있는 것이 아니다 — 우리 설정 버그다. 고칠 버튼 없이 알린다.
                 return self._organ("engine", "down",
                                    "밖의 프로그램이 읽을 자리가 앱 전용 칸 안에 있습니다: " + ", ".join(inside), evidence)
+        from .engine_bridge import BRIDGE_URL, private_engine
+
+        if private_engine(self.config):
+            # ★ 12-07 대표 화면: llama.cpp 엔진을 켜면 Ollama 는 **일부러** 내려 둔다(engine_runtime.CardLease) —
+            #   예전엔 여기서 설치기만 봐서 「Ollama 가 꺼져 있습니다」 고장 띠가 떴다. 엔진이 켜진 때는 다리에 모델이 올라와 있나를 본다.
+            evidence["engine"] = "llamacpp"
+            loaded = self._bridge_loaded(BRIDGE_URL)
+            evidence["bridge_loaded"] = loaded
+            if loaded is None:
+                # 켤 때 점검은 다리가 뜨기 전에 돈다(12-07 실측: 재시작 11:32:30 → 다리 11:36:13). 「고장」으로 띄우면 켤 때마다
+                # 빨간 띠가 선다 — 「모름」으로 둔다. 엔진이 정말 죽으면 엔진 쪽이 Ollama 로 되돌리고 따로 알린다(fallback_error).
+                return self._organ("engine", "unknown", "llama.cpp 엔진이 아직 응답하지 않습니다(켜는 중일 수 있습니다).", evidence)
+            if not loaded:
+                return self._organ("engine", "unknown", "llama.cpp 엔진이 모델을 올리는 중입니다.", evidence)
+            return self._organ("engine", "ok", "llama.cpp 엔진", evidence)
         installer = self.installer
         if installer is None:
             return self._organ("engine", "unknown", "엔진 설치기를 못 찾았습니다.", evidence)
@@ -318,6 +333,18 @@ class SelfCare:
             return self._organ("engine", "down", "Ollama 가 꺼져 있습니다.", evidence,
                                "repair_ollama" if status.get("bundled") else "")
         return self._organ("engine", "ok", f"Ollama {status.get('version') or ''}".strip(), evidence)
+
+    @staticmethod
+    def _bridge_loaded(url: str) -> bool | None:
+        """엔진 다리의 `/api/ps` — 모델이 올라와 있으면 True, 답은 하는데 비었으면 False, 답이 없으면 None."""
+        import httpx
+
+        try:
+            response = httpx.get(f"{url}/api/ps", timeout=3.0)
+            response.raise_for_status()
+            return bool((response.json() or {}).get("models"))
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return None
 
     def _check_tts(self) -> dict[str, Any]:
         if self.tts is None:

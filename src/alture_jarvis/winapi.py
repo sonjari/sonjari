@@ -92,6 +92,8 @@ SIGNATURES: dict[tuple[str, str], tuple[Any, Any]] = {
     ("kernel32", "GetTickCount"): (wt.DWORD, ()),
     ("kernel32", "GetUserDefaultUILanguage"): (wt.WORD, ()),
     ("kernel32", "GlobalMemoryStatusEx"): (wt.BOOL, (_V,)),
+    ("kernel32", "GetPhysicallyInstalledSystemMemory"): (wt.BOOL, (ctypes.POINTER(ctypes.c_ulonglong),)),
+    ("psapi", "GetPerformanceInfo"): (wt.BOOL, (_V, wt.DWORD)),
     ("kernel32", "LocalFree"): (_V, (_V,)),
     ("kernel32", "OpenProcess"): (_V, (wt.DWORD, wt.BOOL, wt.DWORD)),
     ("kernel32", "GetPriorityClass"): (wt.DWORD, (_V,)),
@@ -99,6 +101,19 @@ SIGNATURES: dict[tuple[str, str], tuple[Any, Any]] = {
     ("kernel32", "GetProcessInformation"): (wt.BOOL, (_V, ctypes.c_int, _V, wt.DWORD)),
     ("kernel32", "SetProcessInformation"): (wt.BOOL, (_V, ctypes.c_int, _V, wt.DWORD)),
     ("kernel32", "QueryFullProcessImageNameW"): (wt.BOOL, (_V, wt.DWORD, _V, _V)),
+    # 확장 가두개(extension_jail · 12-03): AppContainer 자식 띄우기 · 파이프 · Job
+    ("kernel32", "CreatePipe"): (wt.BOOL, (_V, _V, _V, wt.DWORD)),
+    ("kernel32", "SetHandleInformation"): (wt.BOOL, (_V, wt.DWORD, wt.DWORD)),
+    ("kernel32", "InitializeProcThreadAttributeList"): (wt.BOOL, (_V, wt.DWORD, wt.DWORD, _V)),
+    ("kernel32", "UpdateProcThreadAttribute"): (wt.BOOL, (_V, wt.DWORD, ctypes.c_size_t, _V, ctypes.c_size_t, _V, _V)),
+    ("kernel32", "DeleteProcThreadAttributeList"): (None, (_V,)),
+    ("kernel32", "CreateProcessW"): (wt.BOOL, (wt.LPCWSTR, _V, _V, _V, wt.BOOL, wt.DWORD, _V, wt.LPCWSTR, _V, _V)),
+    ("kernel32", "ResumeThread"): (wt.DWORD, (_V,)),
+    ("kernel32", "TerminateProcess"): (wt.BOOL, (_V, wt.UINT)),
+    ("kernel32", "WaitForSingleObject"): (wt.DWORD, (_V, wt.DWORD)),
+    ("kernel32", "GetExitCodeProcess"): (wt.BOOL, (_V, _V)),
+    ("kernel32", "ReadFile"): (wt.BOOL, (_V, _V, wt.DWORD, _V, _V)),
+    ("kernel32", "WriteFile"): (wt.BOOL, (_V, _V, wt.DWORD, _V, _V)),
     # ── gdi32 ──
     ("gdi32", "CreateCompatibleBitmap"): (_V, (_V, ctypes.c_int, ctypes.c_int)),
     ("gdi32", "CreateCompatibleDC"): (_V, (_V,)),
@@ -119,12 +134,16 @@ SIGNATURES: dict[tuple[str, str], tuple[Any, Any]] = {
     ("ntdll", "NtQuerySystemInformation"): (ctypes.c_long, (wt.ULONG, _V, wt.ULONG, _V)),
     ("ntdll", "NtQueryInformationProcess"): (ctypes.c_long, (_V, wt.ULONG, _V, wt.ULONG, _V)),
     ("ntdll", "NtSetInformationProcess"): (ctypes.c_long, (_V, wt.ULONG, _V, wt.ULONG)),
+    ("userenv", "CreateAppContainerProfile"): (ctypes.c_long, (wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, _V, wt.DWORD, _V)),
+    ("userenv", "DeriveAppContainerSidFromAppContainerName"): (ctypes.c_long, (wt.LPCWSTR, _V)),
+    ("userenv", "DeleteAppContainerProfile"): (ctypes.c_long, (wt.LPCWSTR,)),
+    ("advapi32", "FreeSid"): (_V, (_V,)),
     ("shlwapi", "AssocQueryStringW"): (ctypes.c_long, _KEEP),
     ("crypt32", "CryptProtectData"): (wt.BOOL, _KEEP),
     ("crypt32", "CryptUnprotectData"): (wt.BOOL, _KEEP),
 }
 
-_DLLS = ("user32", "kernel32", "gdi32", "advapi32", "ntdll", "shlwapi", "crypt32")
+_DLLS = ("user32", "kernel32", "gdi32", "advapi32", "ntdll", "shlwapi", "crypt32", "userenv", "psapi")
 _lock = threading.Lock()
 _opened: dict[str, Any] = {}
 

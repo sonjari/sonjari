@@ -204,6 +204,15 @@ def settings_path(data_dir: Path) -> Path:
     return Path(data_dir) / FILE_NAME
 
 
+def read_text_engine(data_dir: Path) -> str | None:
+    try:
+        record = json.loads(settings_path(data_dir).read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return None
+    engine = record.get("text_engine") if isinstance(record, dict) else None
+    return engine if engine in ("ollama", "llamacpp") else None
+
+
 def read_user_values(data_dir: Path) -> dict[str, Any]:
     try:
         raw = json.loads(settings_path(data_dir).read_text(encoding="utf-8"))
@@ -545,10 +554,21 @@ class SettingsService:
         restart = [row["key"] for row in view["settings"] if row["key"] in selected and row["restart_required"]]
         return {"ok": True, "applied": live, "restart_required": restart, **view}
 
-    def _write(self, path: Path, values: dict[str, Any]) -> None:
+    @_serialized
+    def save_text_engine(self, engine: str) -> None:
+        if engine not in ("ollama", "llamacpp"):
+            raise SettingsError("unknown_text_engine")
+        data = Path(self.config.data_dir)
+        self._write(settings_path(data), read_user_values(data), engine=engine)
+
+    def _write(self, path: Path, values: dict[str, Any], *, engine: str | None = None) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         temp = path.with_name(path.name + ".tmp")
-        temp.write_text(json.dumps({"version": 1, "updated_at": self.clock(), "values": values},
+        record = {"version": 1, "updated_at": self.clock(), "values": values}
+        selected = engine or read_text_engine(path.parent)
+        if selected:
+            record["text_engine"] = selected
+        temp.write_text(json.dumps(record,
                                    ensure_ascii=False, indent=2), encoding="utf-8")
         temp.replace(path)
 

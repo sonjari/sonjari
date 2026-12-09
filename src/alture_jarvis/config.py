@@ -92,7 +92,7 @@ _AXIS_FILES: dict[str, tuple[str, ...]] = {
         "move_chatgpt.py",  # 내보낸 대화에서 검토할 목록과 선택한 원문 인용을 뽑는다.
         "browser_input.py", "closing_read.py", "external_search.py", "search_provider.py", "search_scope.py",
         "source_table.py", "table_evidence.py", "price_evidence.py", "schedule_evidence.py", "subject_evidence.py",  # 답의 값이 요청한 대상(주어)의 것인지 원문과 대조한다(12-01).
-        "pack_bridge.py", "result_budget.py", "unicode_text.py", "code_search.py",
+        "pack_bridge.py", "result_budget.py", "page_sections.py", "unicode_text.py", "code_search.py",
         "agent.py", "browser.py", "site_recipes.py", "site_atlas.py",
         # 브라우저 걸음 뒤 번호 붙인 지금 화면을 붙인다(2026-11-11 측정 스위치) — 모델이 읽는 길이 바뀐다.
         "page_view.py",
@@ -137,7 +137,7 @@ _AXIS_FILES: dict[str, tuple[str, ...]] = {
         # 답 끝 대조 덩어리를 받는 쪽(창 · 바깥 AI)에 맞게 나눈다(2026-10-24) — 조사 답에 보이는 글이 바뀐다.
         "check_notes.py",
         # 모델이 보는 도구 목록을 갈래·단계·요청으로 고르는 쪽 — agent.py 에서 분리(2026-10-09). 조사 갈래 좁히기·산출물 차례 손·플랫폼 쓰기 관문이 바뀐다.
-        "tool_roster.py",
+        "tool_roster.py", "pack_intent.py",
         # 출력 한도에 잘린 도구 인자는 실행하지 않고 「잘렸다 · 나눠 써라」를 돌려준다(2026-11-09 · 하네스 후보 20) — 판의 걸음과 파일 쓰기 결과를 바꾼다.
         "truncated_call.py",
         # 상세 첫머리에서 판매가·적립을 도구가 읽어 표 칸을 채운다(2026-09-28 T1, 동결 예외 A) — 표의 값을 직접 바꾼다.
@@ -155,6 +155,8 @@ _AXIS_FILES: dict[str, tuple[str, ...]] = {
         # 그림 자리를 「없다」고 한 줄 · 근거 없는 물음표 짐작에 경고(2026-11-23) — 조사 답에 붙는 글이 바뀐다.
         "picture_claims.py",
         "hwp.py", "claude_code.py", "code_index.py", "code_syntax.py", "code_scout.py",
+        # 색인을 기다리지 않고 먼저 읽을 코드 파일 후보를 고른다(12-05 코덱스) — 코드 판이 처음 무엇을 읽는지가 바뀐다.
+        "repo_targets.py",
         # 코드 모드가 어느 파이썬으로 돌고 무엇을 깔 수 있나(2026-09-26). 시험을 **어떤 환경에서** 돌리느냐가
         # 코드 판의 결과를 바꾸므로 local_computer.py 와 같은 축에 둔다.
         "project_env.py",
@@ -169,6 +171,22 @@ _AXIS_FILES: dict[str, tuple[str, ...]] = {
         "video_tools.py",
         # 3D 생성 팩(2026-11-14): 그림 → 3D 초안 · 영수증(면 수 · 닫힌 메시 · 프린트 파일). 결과 숫자가 답의 근거가 된다.
         "gen3d_tools.py",
+        "gen3d/char/texsurface.py", "gen3d/char/texfix.py", "gen3d/char/texfix_stage.py",
+        "gen3d/char/carve.py", "gen3d/char/carve_stage.py", "gen3d/char/design.py",
+        "gen3d/char/design_job.py", "blender_host/scripts/char_carve.py",
+        "gen3d/char/faceparts.py", "blender_host/scripts/char_faceparts.py",
+        "gen3d/char/facesocket.py",
+        "gen3d/char/facestrokes.py",
+        "gen3d/char/faceskin.py",
+        "gen3d/char/facefinish.py",
+        "gen3d/char/faceaudit.py", "blender_host/scripts/char_turntable.py",
+        "gen3d/char/hair.py", "gen3d/char/assemble.py", "gen3d/char/sway.py",
+        "gen3d/char/color.py", "gen3d/char/faceratio.py", "gen3d/char/pipeline.py",
+        "blender_host/scripts/char_common.py", "blender_host/scripts/char_dump.py",
+        "blender_host/scripts/char_assemble.py", "blender_host/scripts/char_hair.py",
+        "blender_host/scripts/char_sway.py", "blender_host/scripts/char_color.py",
+        "gen3d/char/__init__.py", "gen3d/char/ledger.py", "gen3d/char/chain.py",
+        "gen3d/char/face.py", "gen3d/char/parts.py", "gen3d/char/sheet.py", "gen3d/char/tools.py",
         # 영상 생성 팩(2026-11-16): 콘티 → 컷 시안 · 본판 · 영수증(걸린 초 · 검사 숫자). 결과 숫자가 답의 근거가 된다.
         "genvideo_tools.py",
         # 노래 팩(2026-11-25): 가사 · 스타일 글 → 노래 후보 · 영수증(길이 · 소리 흐름). 고른 곡이 뮤비 컷 표의 입력이 된다.
@@ -234,7 +252,7 @@ _AXIS_FILES: dict[str, tuple[str, ...]] = {
         "human_turn_files.py",  # 승인한 폴더에서 출력 파일을 준비하고 충돌 없이 발행한다.
         "human_turn_winfile.py",  # 윈도우에서 열린 핸들로 결과 파일의 이름을 확정하거나 임시 파일을 버린다.
         "browser_input.py", "code_checks.py", "code_consent.py", "price_evidence.py", "schedule_evidence.py",
-        "source_table.py", "table_evidence.py", "pack_bridge.py", "result_budget.py", "unicode_text.py",
+        "source_table.py", "table_evidence.py", "pack_bridge.py", "result_budget.py", "page_sections.py", "unicode_text.py",
         "agent.py", "browser.py", "naver_blog.py", "google_workspace.py",
         # 답글 말초 정리 — 산출물·commit 사슬(_forced_artifact·_COMMIT_CHAINS)이 쓰기의 결과를 바꾼다.
         "answer_hygiene.py",
@@ -243,7 +261,7 @@ _AXIS_FILES: dict[str, tuple[str, ...]] = {
         # 저장한 문서를 다시 읽어 쓰려던 문장 · 칸이 빠지거나 바뀐 곳을 찾는다(2026-10-15 · 손자리에게 맡김).
         "readback.py",
         # 모델이 보는 도구 목록을 갈래·단계·요청으로 고르는 쪽 — agent.py 에서 분리(2026-10-09). 산출물 차례 손과 플랫폼 쓰기 관문이 쓰기의 결과를 바꾼다.
-        "tool_roster.py",
+        "tool_roster.py", "pack_intent.py",
         # 출력 한도에 잘린 도구 인자는 실행하지 않고 「잘렸다 · 나눠 써라」를 돌려준다(2026-11-09 · 하네스 후보 20) — 판의 걸음과 파일 쓰기 결과를 바꾼다.
         "truncated_call.py",
         "windows_automation.py", "ui_vision.py", "sandbox.py", "scheduler.py",
@@ -269,11 +287,18 @@ _AXIS_FILES: dict[str, tuple[str, ...]] = {
     # 사람 개입 없이 끝까지 가는 길
     "delegate": (
         "delegate_hook.py",  # 바깥 도구의 조사 기록을 보고 위임을 제안할 시점을 정한다.
+        "engine_runtime.py", "engine_bridge.py", "engine_api.py", "engine_assets.py", "engine_tune.py",  # 글 엔진의 설치와 모델 경로.
+        # 엔진 몫이 카드 밖으로 밀렸나 재기(12-07) · 손님 자기 키 API 로 판을 돌리기(12-07 byok) — 위임 판의 속도 · 모델이 바뀐다.
+        "gpu_process_memory.py", "byok.py",
+        # 엔진 첫 지침 줄이기 · 모드 고를 때 도구 머리 미리 데우기 · 판별 엔진 호출 꼬리표(12-05 코덱스) — 위임 판의 첫 글자 · 모델이 받는 글이 바뀐다.
+        "cold_cowork.py", "engine_prepare.py", "engine_trace.py", "mac_front.py", "mac_slot_experiment.py",
+        # 요청한 제작 도구군(12-05) — 라우터와 도구 목록이 같이 쓴다. tool_roster 와 같은 자리.
+        "pack_intent.py",
         "delegate_install.py",  # 위임 제안을 받을 이벤트에 훅을 연결하거나 해제한다.
         "hook_settings.py",  # 위임 훅의 실행 명령을 만들고 호스트 설정에 반영한다.
         "retry_contract.py",  # 다시 맡긴 일의 원래 요청과 읽기 전용 제약을 복원한다.
         "code_search.py", "code_checks.py", "code_consent.py", "code_services.py",
-        "code_service_process.py", "code_service_wire.py", "pack_bridge.py", "result_budget.py", "unicode_text.py",
+        "code_service_process.py", "code_service_wire.py", "pack_bridge.py", "result_budget.py", "page_sections.py", "unicode_text.py",
         "closing_read.py", "table_evidence.py", "price_evidence.py", "schedule_evidence.py", "subject_evidence.py",
         "agent.py", "plan.py", "task_contract.py", "quantities.py", "evidence.py", "grounding_scout.py", "runtime.py", "tool_gateway.py", "mission.py",
         # 판 카드(2026-10-24 · 전략안 §55-41) — 확실한 요구만 밀고 완료를 가른다. 위임 판의 끝(완료 · 일부)을 바꾼다.
@@ -877,7 +902,7 @@ class JarvisConfig:
     # 손자리가 켜는 Ollama 에 넘기는 서버 보관함 한도(MiB). -1 = 이 PC 메모리에 맞춰 · 0 = 손대지 않음(`ollama_install.ollama_launch_env`).
     ollama_prompt_cache_mib: int = -1
     #: 꺼진 Ollama 를 손자리가 알아서 켜나(2026-09-20 지킴이). 끄면 켜지 않는다 — 모델 주소가 Ollama 가 아닌 다른 엔진
-    #: (대표 PC 의 Strata 다리 :11435)일 때. 재부팅 뒤 다리보다 먼저 떠서 그 문에 Ollama 를 띄워 다리를 막았다(2026-11-08).
+    #: (개발 PC 의 Strata 다리 :11435)일 때. 재부팅 뒤 다리보다 먼저 떠서 그 문에 Ollama 를 띄워 다리를 막았다(2026-11-08).
     ollama_autostart: bool = True
     startup_warmup_retry_sec: int = 120
 

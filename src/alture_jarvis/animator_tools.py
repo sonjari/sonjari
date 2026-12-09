@@ -9,8 +9,8 @@
     (사람이 표를 보고 「해」)
     (클로드) 3dsmax-mcp execute_maxscript(한 줄)    → 맥스가 Ctrl+Z 한 묶음으로 키를 쓰고 이음매를 다시 확인
 
-키는 파일로만 오간다 — 대화에 싣지 않는다(뼈 10개 × 6트랙이면 수만 자다). 손자리 자신의 모델 목록에는 넣지 않는다
-(맥스를 부를 손이 없다 — 클로드 · 코덱스 전용 문).
+키는 파일로만 오간다 — 대화에 싣지 않는다(뼈 10개 × 6트랙이면 수만 자다). 손자리도 준비·계산 도구를 호출할 수 있다.
+맥스 장면에 적용하는 단계에는 여전히 연결된 맥스 실행기가 필요하다.
 """
 from __future__ import annotations
 
@@ -114,8 +114,7 @@ class AnimatorTools:
 
     @property
     def active_ollama_tools(self) -> list[dict[str, Any]]:
-        """손자리 자신의 모델에게는 주지 않는다 — 맥스를 부를 손(3dsmax-mcp)은 클로드 쪽에만 있다."""
-        return []
+        return self.ollama_tools if self.enabled() else []
 
     def register(self, gateway: ToolGateway) -> None:
         pairs = ((ANIM_OFFSET_READ_TOOL, self.offset_read), (ANIM_OFFSET_PLAN_TOOL, self.offset_plan),
@@ -903,12 +902,15 @@ class AnimatorTools:
             p["sec"] = secs.get(p["no"])
         start, fps = int(arguments.get("start") or 1), float(arguments.get("fps") or 30)
         frames = refpose.key_frames(good, start, 10, fps, "video")
-        save = blend.with_name(f"{blend.stem}_sonjari_블로킹.blend")
+        # 12-09: 체형 보정 위팔 벌림(창고 입히기와 같은 뜻 · 0~60) — 여러 벌을 나란히 남기게 파일 이름에 도를 붙인다
+        spread = max(0.0, min(float(arguments.get("arm_spread") or 0.0), 60.0))
+        tag = f"_팔{spread:g}" if spread > 0 else ""
+        save = blend.with_name(f"{blend.stem}_sonjari_블로킹{tag}.blend")
         res = bb.run(blend, bb.BLOCK_PY, {"armature": arguments.get("armature") or "", "candidates": bb.bone_candidates(),
-                                          "poses": good, "frames": frames, "save": str(save)},
+                                          "poses": good, "frames": frames, "save": str(save), "arm_spread": spread},
                      self.root / "blender" / time.strftime("%Y%m%d_%H%M%S"))
         doubt = refpose.facing_report(good)
-        return {"ok": True, "saved": res["saved"], "original_untouched": str(blend), "keys_at": res["frames"],
+        return {"ok": True, "saved": res["saved"], "arm_spread": spread, "original_untouched": str(blend), "keys_at": res["frames"],
                 "missing": [p["no"] for p in poses if p.get("missing")], "fit": res["fit"],
                 **({"facing_unsure": doubt} if doubt else {}),
                 "note": "척추 · 팔 · 다리 방향만 맞춘 블로킹 초안이다(1 = 영상 방향과 꼭 맞음 — 직접 돌려 맞췄으니 늘 1 에 가깝다, 눈금 아님). "

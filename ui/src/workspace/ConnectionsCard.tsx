@@ -31,10 +31,11 @@ function statusOf(row: ConnectionTarget): { tone: "ok" | "quiet" | "signal"; tex
 }
 
 /** ConnectPanel 의 `imp-list` 안에 들어가는 줄들. 마지막에 「지울 때 뺄까요?」 줄 하나. */
-export function ConnectionRows({ api }: { api: SetupApi | null }) {
+export function ConnectionRows({ api, target, onTargets }: { api: SetupApi | null; target?: string; onTargets?: (rows: ConnectionTarget[]) => void }) {
   const [targets, setTargets] = useState<ConnectionTarget[]>([]);
   const [receipts, setReceipts] = useState<ConnectionReceipt[]>([]);
   const [shown, setShown] = useState<{ id: string; plan: ConnectionPreview } | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ id: string; text: string } | null>(null);
@@ -42,9 +43,11 @@ export function ConnectionRows({ api }: { api: SetupApi | null }) {
     if (!api) return;
     const [rows, ledger] = await Promise.all([api.connectionTargets(), api.connectionReceipts()]);
     setTargets(rows.targets);
+    onTargets?.(rows.targets);
     setReceipts(ledger.receipts);
+    setLoaded(true);
     setSelected(ids => ids.filter(id => ledger.receipts.some(r => r.receipt_id === id)));
-  }, [api]);
+  }, [api, onTargets]);
   useEffect(() => { void refresh().catch(() => setMessage({ id: "", text: t("연결 목록을 읽지 못했습니다.") })); }, [refresh]);
   if (!api) return null;
 
@@ -70,9 +73,12 @@ export function ConnectionRows({ api }: { api: SetupApi | null }) {
     await refresh();
   }
 
+  if (target === "") return null;
+  const visible = targets.filter(row => target === undefined || row.client === target);
   return <>
     {message?.id === "" && <li className="imp-row"><span className="imp-note is-signal" role="status">{message.text}</span></li>}
-    {targets.map(row => {
+    {target === "receipts" && loaded && receipts.length === 0 && !message && <li className="imp-row">{t("저장된 연결 기록이 없습니다.")}</li>}
+    {visible.map(row => {
       const plan = shown?.id === row.profile_id ? shown.plan : null;
       const receipt = receipts.find(r => r.profile_id === row.profile_id);
       const overlap = plan?.model_overlap;
@@ -121,7 +127,7 @@ export function ConnectionRows({ api }: { api: SetupApi | null }) {
         </div>}
       </li>;
     })}
-    {receipts.length > 0 && <li className="imp-row cn-uninstall">
+    {(target === undefined || target === "receipts") && receipts.length > 0 && <li className="imp-row cn-uninstall">
       <details>
         <summary>{t("손자리를 지울 때 꽂아 둔 곳에서도 뺄까요?")}</summary>
         <p className="imp-hint">{t("선택하지 않은 연결은 남깁니다.")}</p>

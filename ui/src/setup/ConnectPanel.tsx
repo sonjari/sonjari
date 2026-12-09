@@ -146,8 +146,8 @@ export function ClaudeRestartDialog({ api, doneLabel, onDone, onClose }: {
  * 스킬이 「언제 맡기고 결과를 어떻게 전하는지」를 알려 준다. Claude Code 는 폴더에 넣으면 끝,
  * Claude Desktop 은 사용자가 zip 을 올려야 한다(앱이 폴더를 안 읽는다) — 올린 척하지 않고 올릴 곳을 말한다.
  */
-export function GuideSkillRow({ api, busy, setBusy, auto = false }: {
-  api: SetupApi; busy: string; setBusy: Dispatch<SetStateAction<string>>; auto?: boolean;
+export function GuideSkillRow({ api, busy, setBusy, auto = false, target }: {
+  api: SetupApi; busy: string; setBusy: Dispatch<SetStateAction<string>>; auto?: boolean; target?: string;
 }) {
   const [status, setStatus] = useState<GuideSkillStatus | null>(null);
   const [result, setResult] = useState<GuideSkillResult | null>(null);
@@ -195,7 +195,7 @@ export function GuideSkillRow({ api, busy, setBusy, auto = false }: {
         {t("Claude 가 Sonjari에게 언제 일을 맡기고, 결과의 확인 안 된 숫자를 어떻게 전하는지 알려 주는 스킬입니다. 지금 켜진 도구 목록으로 만듭니다.")}
       </p>
       <ul className="imp-list">
-        <li className={`imp-row${code.available ? "" : " is-off"}`}>
+        {target !== "claude_desktop" && <li className={`imp-row${code.available ? "" : " is-off"}`}>
           <span className="imp-name">
             <b>Claude Code</b>
             <span className={`imp-note is-${code.installed || code.plugin ? "ok" : code.foreign ? "signal" : "quiet"}`}>
@@ -217,8 +217,8 @@ export function GuideSkillRow({ api, busy, setBusy, auto = false }: {
               </button>
             )}
           </span>
-        </li>
-        <li className="imp-row">
+        </li>}
+        {target !== "claude_code" && <li className="imp-row">
           <span className="imp-name">
             <b>Claude Desktop</b>
             <span className="imp-note is-quiet">
@@ -230,7 +230,7 @@ export function GuideSkillRow({ api, busy, setBusy, auto = false }: {
               {busy === "guide:build_zip" ? t("만드는 중…") : t("zip 만들기")}
             </button>
           </span>
-        </li>
+        </li>}
       </ul>
       {result && !result.ok && (
         <p className="setup-warn">
@@ -246,9 +246,11 @@ export function GuideSkillRow({ api, busy, setBusy, auto = false }: {
  * 넣기까지 한 번에」). 설치돼 있고 아직 안 이었으면 누른 것처럼 잇는다. Desktop 이 켜져 있으면 닫히는 순간 잇는다.
  * 원래 설정은 백업하고 「풀기」로 되돌린다 — 사람 대신 누른 것이라 되돌리는 길이 같은 자리에 있어야 한다.
  */
-export function ConnectPanel({ api, autoConnect = false, onScan, claudeOnly = false, extraRows }: {
+export function ConnectPanel({ api, autoConnect = false, onScan, claudeOnly = false, extraRows, target }: {
   api: SetupApi | null; autoConnect?: boolean;
   claudeOnly?: boolean;
+  /** Settings selects one product, or an empty string for the overview. */
+  target?: string;
   /** 12-01: 다른 AI 앱(커서 · 코덱스 · 제미나이 …) 줄 — 같은 목록 안에 같은 모양으로(설정 › 연결). */
   extraRows?: ReactNode;
   /** 찾은 것이 바뀔 때마다 — 첫 설정의 금색 단추가 「잇고 시작하기」로 바뀔지 여기서 안다. */
@@ -338,6 +340,7 @@ export function ConnectPanel({ api, autoConnect = false, onScan, claudeOnly = fa
     }
   };
 
+  if (target !== undefined && !target.startsWith("claude_")) return null;
   return (
     <section className="imp" aria-labelledby="cx-title">
       <header className="imp-head">
@@ -348,10 +351,10 @@ export function ConnectPanel({ api, autoConnect = false, onScan, claudeOnly = fa
       </header>
 
       {!scan ? (
-        <p className="imp-hint">{t("설치된 도구를 찾는 중입니다…")}</p>
+        <p className="imp-hint">{target && !api ? t("이 앱의 연결 정보를 확인할 수 없습니다.") : t("설치된 도구를 찾는 중입니다…")}</p>
       ) : (
         <ul className="imp-list">
-          {scan.clients.filter(client => !claudeOnly || client.id.startsWith("claude_")).map((client) => {
+          {scan.clients.filter(client => target ? client.id === target : !claudeOnly || client.id.startsWith("claude_")).map((client) => {
             const note = statusNote(client);
             const message = messages[client.id];
             return (
@@ -410,7 +413,7 @@ export function ConnectPanel({ api, autoConnect = false, onScan, claudeOnly = fa
             {verify?.ok && <span className="setup-done">{t("Sonjari 도구")} {verify.tool_count}{t("개가 보입니다.")}</span>}
             {verify && !verify.ok && <span className="setup-warn">{t("띄우지 못했습니다:")} {verify.error}{t(". Sonjari가 켜져 있는지 확인해 주세요.")}</span>}
           </div>
-          <label className="imp-check">
+          {target !== "claude_desktop" && <label className="imp-check">
             <input
               type="checkbox"
               checked={scan.hooks.claude_code_session_start}
@@ -418,8 +421,8 @@ export function ConnectPanel({ api, autoConnect = false, onScan, claudeOnly = fa
               onChange={(event) => void toggleHook(event.target.checked)}
             />
             {t("Claude Code 가 한도가 풀려 다시 열리면, 그동안 Sonjari가 이어서 한 일을 알려 주기")}
-          </label>
-          {api && <GuideSkillRow api={api} busy={busy} setBusy={setBusy} auto={autoConnect} />}
+          </label>}
+          {api && <GuideSkillRow target={target} api={api} busy={busy} setBusy={setBusy} auto={autoConnect} />}
           {scan.not_supported.map((item) => (
             <p key={item.name} className="imp-hint">
               {item.name}: {item.reason}

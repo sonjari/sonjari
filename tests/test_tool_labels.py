@@ -36,7 +36,8 @@ _HELPER = re.compile(r'_function\(\s*"([a-z][a-z0-9_]{2,})"')
 _INLINE = re.compile(r'"name":\s*"([a-z][a-z0-9_]{2,})"')
 
 # 화면에 도구로 안 뜨는 것들. 스키마 모양은 같지만 걸음이 되지 않는다.
-_NOT_STEPS: set[str] = set()
+# byok.py 의 `check` 는 키를 넣을 때 그 API 가 도구 부르기를 되는지 떠보는 가짜 도구 — 판 걸음으로 안 나온다(12-07).
+_NOT_STEPS: set[str] = {"check"}
 
 
 def declared_tools() -> set[str]:

@@ -11,6 +11,7 @@ import connectFixture from "./fixtureConnect.json";
 import imports from "./fixtureImport.json";
 import pcs from "./fixturePcs.json";
 import type {
+  ByokStatus,
   ConnectScan,
   OllamaStatus,
   SetupStateView,
@@ -285,7 +286,39 @@ export function createFixtureSetupApi(name: string): SetupApi | null {
     ],
   };
 
+  // 「무료로 바로 시작」 리허설(12-09 갈림길) — 화면 모양만 본다. 동의 · 사슬 규칙의 진짜 자리는 백엔드 `byok.py` 다.
+  let byok: ByokStatus = {
+    enabled: false, version: 1, selection: null,
+    recommendations: [{ id: "sample/model-a", name: "Sample model A", input: "1.00", cached: "0.10", output: "4.00" }],
+    free_models: [{ id: "kilo-auto/free", name: "무료 자동 · Kilo", provider: "kilo", needs_key: false }],
+    has_openrouter_key: false, free_chain: [], free_cooldowns: {}, openrouter_key_info: null, warm_bridge: false, section_helper: false,
+  };
+  let loginPolls = -1;
+
   return {
+    async byokStatus() {
+      return byok;
+    },
+    async byokSet(body) {
+      await wait(300);
+      if ("warm_bridge" in body) byok = { ...byok, warm_bridge: body.warm_bridge };
+      else if ("section_helper" in body) byok = { ...byok, section_helper: body.section_helper };
+      else if (!body.enabled) byok = { ...byok, enabled: false, free_chain: [], warm_bridge: false };
+      else if ("chain" in body) byok = { ...byok, enabled: true, free_chain: body.chain, selection: null };
+      else byok = { ...byok, enabled: true, free_chain: [], selection: { endpoint: "", model: body.model, custom: false } };
+      byok = { ...byok, version: byok.version + 1 };
+      return byok;
+    },
+    async openrouterLogin() {
+      loginPolls = 0;
+      return { state: "waiting" };
+    },
+    async openrouterLoginStatus() {
+      loginPolls += 1;
+      if (loginPolls < 3) return { state: "waiting" };
+      byok = { ...byok, has_openrouter_key: true };
+      return { state: "done" };
+    },
     async setupState() {
       return setupDone;
     },

@@ -147,6 +147,19 @@ it("도구를 못 부르는 모델은 사라지지 않고 이유를 달고 못 �
   expect(chosen).toEqual([]);
 });
 
+it("카드보다 큰 MoE 모델은 눌리고 「램과 나눠 돌린다」 한 줄을 단다 (2026-12-05 대표)", async () => {
+  const big = { tag: "big-moe:35b", name: "big-moe:35b", vendor: "", listed: false, installed: true,
+    fits: true, size_gb: 26.8, num_ctx: null, vision: false, roles: [], grade: grade(false), current: false,
+    blocked: "", note: "그래픽카드에 다 안 들어가 램과 나눠 돌립니다 · 조금 느릴 수 있습니다" };
+  api.modelPicker = vi.fn(async (role: ModelRole) => ({ ...VIEW, role, models: [...VIEW.models, big] }));
+  await openPicker();
+  const row = options().find((b) => b.textContent?.includes("램과 나눠"));
+  expect(row).toBeTruthy();
+  expect(row!.disabled).toBe(false);
+  await act(async () => { row!.click(); });
+  expect(chosen).toEqual([{ tag: "big-moe:35b", role: "chat" }]);
+});
+
 // ── ④ 헛돌지 않는다 ─────────────────────────────────────────────────────────
 it("쓰는 중인 모델은 다시 고르지 않는다", async () => {
   await openPicker();

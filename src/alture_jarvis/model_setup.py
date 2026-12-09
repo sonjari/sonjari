@@ -35,8 +35,8 @@ from typing import Any, Callable
 import re
 
 from .model_catalog import (
-    CATALOG, TEXT_ONLY_PREFIX, agent_grade, by_key, by_tag, is_text_only_name, text_only_key, text_only_name,
-    text_only_name_for_tag,
+    CATALOG, TEXT_ONLY_PREFIX, agent_grade, by_key, by_tag, is_text_only_name, ollama_at_least, text_only_key,
+    text_only_name, text_only_name_for_tag,
 )
 from .setup_profile import (
     _get_json,
@@ -480,16 +480,20 @@ class SetupService:
 
     def pulls(self) -> dict[str, Any]:
         """모델 받기 상태만(목록·PC 점검 없이) — 제보의 첫 실행 자취가 가볍게 읽는다."""
-        return dict(self._pulls)
+        engine = self.__dict__.get("engine_pull_status")
+        view = dict(self._pulls)
+        if engine and (row := engine()):
+            view[row["model_key"]] = row
+        return view
 
     def models(self) -> dict[str, Any]:
         return {
-            "models": self._with_eyes(catalog_view(self.profile())),
+            "models": self._with_eyes(catalog_view(self.profile(), ollama_only=True)),
             "selection": read_selection(Path(self.config.data_dir)),
             "current_chat_model": self.config.model_for("chat"),
             # 지금 쓰는 모델의 그림 읽기 — 목록 밖 모델(허깅페이스에서 고른 것)도 화면이 켜고 끌 수 있게(2026-10-13).
             "eyes": {} if self.is_satellite else self.current_eyes(),
-            "pulls": dict(self._pulls),
+            "pulls": self.pulls(),
             "satellite": self.is_satellite,
         }
 
@@ -534,6 +538,8 @@ class SetupService:
         `source_tag` 는 **그림을 읽는 쪽 이름**이다. 화면은 이 이름에 `eyes: true/false` 를 실어 적용을 부른다
         (`apply_tag`). 「글만 읽는」 이름을 쓰는 중이면 그 이름이 나온 원래 이름을 찾아 준다 — 못 찾으면 못 바꾼다.
         """
+        if (engine := getattr(self, "engine_pictures", None)) is not None:
+            return engine()
         current = str(self.config.model_for("chat") or "").strip()
         if not current:
             return {}
@@ -567,8 +573,14 @@ class SetupService:
                            text_only_saves_gb=float(info["eyes_gb"]))
         return rows
 
-    def benchmark(self, model_key: str | None = None, num_ctx: int | None = None) -> dict[str, Any]:
+    def benchmark(self, model_key: str | None = None, num_ctx: int | None = None, *,
+                  retune: bool = False, skip_wizard: bool = False) -> dict[str, Any]:
         model = by_key(model_key) if model_key else None
+        if model and model.engine != "ollama":
+            run = self.__dict__.get("engine_bench")
+            if not run:
+                return {"ok": False, "error": "engine_model"}
+            return run(retune, skip_wizard=True) if skip_wizard else run(retune)
         tag = self._tag_for(model.ollama_tag) if model else self.config.model_for("chat")
         ctx = int(num_ctx or self.config.ollama_num_ctx)
         result = micro_bench(self.base_url, tag, ctx, post=self._post)
@@ -576,7 +588,7 @@ class SetupService:
         return result
 
     def start_pull(self, model_key: str, apply_ctx: int = 0, eyes: bool | None = None,
-                   applier: Callable[[], dict[str, Any]] | None = None) -> dict[str, Any]:
+                   applier: Callable[[], dict[str, Any]] | None = None, *, wizard_tune: bool = False) -> dict[str, Any]:
         """받기 시작. `apply_ctx` 를 주면 **다 받은 뒤 백엔드가 바로 적용한다.**
 
         ★ 2026-09-16 노트북 첫 설치: 적용을 **마법사 화면이** 받기 끝나기를 지켜보다 했다. 「받는 동안 다음으로」 →
@@ -588,6 +600,16 @@ class SetupService:
         model = by_key(model_key)
         if model is None:
             return {"ok": False, "error": "unknown_model"}
+        if model.engine != "ollama":
+            start = self.__dict__.get("engine_pull")
+            if not start:
+                return {"ok": False, "error": "engine_model"}
+            return start(bool(apply_ctx), wizard_tune=True) if wizard_tune else start(bool(apply_ctx))
+        if model.min_ollama:
+            # 12-07: 옛 Ollama 는 새 구조(Qwen4)를 받아도 못 올린다 — 37GB 를 헛받기 전에 막는다. 판을 모르면 막는다(안전 쪽).
+            have = str((self._get(f"{self.base_url}/api/version") or {}).get("version") or "")
+            if not ollama_at_least(have, model.min_ollama):
+                return {"ok": False, "error": "ollama_too_old", "need": model.min_ollama, "have": have}
         with self._lock:
             state = self._pulls.get(model_key)
             if state and state.get("status") == "pulling":
@@ -597,6 +619,9 @@ class SetupService:
             self._pulls[model_key] = state
         # `eyes=False` 면 받은 뒤 그림 부속을 뗀 채(글만 읽기)로 적용한다 — 「안 들어가면 작은 모델」의 글만 읽기 칸(2026-10-26).
         after = (lambda: self.apply(model_key, int(apply_ctx), eyes=eyes)) if apply_ctx else None
+        if apply_ctx and model.split_moe:
+            # 카드보다 큰 MoE — 목록 밖 모델과 같은 길로 올린다(램과 나눠 재 보고 쓸 만하면 받기 · 12-07).
+            after = lambda: self.apply_tag(model.ollama_tag, int(apply_ctx), eyes=eyes)  # noqa: E731
         # 다 받은 뒤 다른 길로 올린다(「램 부스트」 카드 · 2026-11-11 — `api.setup_pull`).
         if applier is not None and apply_ctx:
             after = applier
@@ -664,6 +689,8 @@ class SetupService:
         model = by_key(model_key)
         if model is None:
             return {"ok": False, "error": "unknown_model"}
+        if model.engine != "ollama":
+            return {"ok": False, "error": "engine_model"}
         ctx = int(num_ctx)
         # 표에 없는 창이라도 **표의 가장 큰 창보다 작으면** 받는다 — 창이 작을수록 메모리가 덜 들고, 들어가는지는
         # 아래에서 실제로 올려 본다(`_measure_and_save`). 표보다 큰 창만 거절한다(들어가는지 우리가 모른다).
@@ -691,10 +718,12 @@ class SetupService:
                                   status=model.status, remembered_first=remembered_first, accept_spill=accept_spill)
 
     def _try_and_save(self, tag: str, ctx: int, previous: str, *, catalog_key: str, vision: bool,
-                      status: str, remembered_first: bool = False, accept_spill: bool = False) -> dict[str, Any]:
+                      status: str, remembered_first: bool = False, accept_spill: bool = False,
+                      split_min_tps: float = 0.0) -> dict[str, Any]:
         with self._apply_lock:
             result = self._measure_and_save(tag, ctx, previous, catalog_key=catalog_key, vision=vision, status=status,
-                                            remembered_first=remembered_first, accept_spill=accept_spill)
+                                            remembered_first=remembered_first, accept_spill=accept_spill,
+                                            split_min_tps=split_min_tps)
         if not result.get("ok") and previous and _bare_tag(previous) != _bare_tag(tag):
             # ★ 2026-09-29 밤: 교체가 실패하면 **옛 모델을 도로 올려 둔다.** 재기 전에 옛 모델을 내리고(`_unload(previous)`)
             #   새 모델도 내리니 GPU 가 빈 채로 끝났고, 대표의 다음 질문이 3.8 을 처음부터 올리느라 70~90초 가만히 있었다
@@ -744,7 +773,8 @@ class SetupService:
         return unloaded
 
     def _measure_and_save(self, tag: str, ctx: int, previous: str, *, catalog_key: str, vision: bool,
-                          status: str, remembered_first: bool = False, accept_spill: bool = False) -> dict[str, Any]:
+                          status: str, remembered_first: bool = False, accept_spill: bool = False,
+                          split_min_tps: float = 0.0) -> dict[str, Any]:
         force_spill = accept_spill
         # 코드 역할이 **대화를 따라가고 있었나** — 저장·설정 반영 전에 잡아 둔다(바꾼 뒤엔 옛 대화 모델을 모른다).
         code_follows_chat = bool(previous) and _bare_tag(str(self.config.model_for("code") or "")) == _bare_tag(previous)
@@ -843,8 +873,16 @@ class SetupService:
                 self._unload(tag)
                 return {"ok": False, "error": "gpu_measurement_unavailable", "kept": previous,
                         "bench": bench, "offload": offload, "attempts": attempts, "warnings": warnings}
+            speed = float(bench.get("tokens_per_sec") or 0.0)
+            if share < 1.0 and index == 0 and split_min_tps > 0 and speed < split_min_tps:
+                # 램과 나눠 올렸는데 너무 느리다 — 창을 줄여도 카드보다 큰 모델은 안 들어가니 바로 그만둔다(2026-12-05).
+                self._unload(tag)
+                return {"ok": False, "error": "split_too_slow", "kept": previous, "bench": bench, "offload": offload,
+                        "min_tokens_per_sec": split_min_tps, "attempts": attempts, "warnings": warnings}
             if share >= 1.0 or (index == 0 and accept_spill):
-                if share < 1.0:
+                if share < 1.0 and split_min_tps > 0:
+                    warnings.append(f"{tag} · 그래픽카드에 {share:.1%} · 나머지는 램 — 초당 {speed:.1f}토큰으로 받았습니다.")
+                elif share < 1.0:
                     warnings.append(f"{tag} · 지난번에 고른 {ctx // 1024}K 로 올렸습니다 — GPU {share:.1%}, 나머지는 CPU 입니다.")
                 break
             following = candidates[index + 1] if index + 1 < len(candidates) else None
@@ -1367,9 +1405,14 @@ class SetupService:
             if not name:
                 continue
             capabilities: list[str] = []
+            moe = False
             try:
                 shown = self._post(f"{self.base_url}/api/show", {"model": name}, 20.0) or {}
                 capabilities = [str(c) for c in shown.get("capabilities") or []]
+                # MoE 는 파일 머리의 전문가 수로 가른다(이름으로 가르지 않는다 · 2026-12-05).
+                info = shown.get("model_info") or {}
+                moe = any(str(k).endswith(".expert_count") and int(v or 0) > 1
+                          for k, v in info.items() if isinstance(v, (int, float)))
             except Exception:  # noqa: BLE001 — 못 물어본 것도 결과다
                 capabilities = []
             catalog = by_tag(name) or by_tag(name.removesuffix(":latest"))
@@ -1377,10 +1420,23 @@ class SetupService:
                 "name": name, "size_gb": round(int(model.get("size") or 0) / 2**30, 2),
                 "capabilities": capabilities, "tools": "tools" in capabilities,
                 "embedding_only": "embedding" in capabilities and "completion" not in capabilities,
+                "moe": moe,
                 "catalog_key": catalog.key if catalog else "",
                 "status": catalog.status if catalog else "unlisted",
             })
         return {"models": rows}
+
+    def _engine_row(self, name: str) -> dict[str, Any] | None:
+        """이 모델을 이 PC 의 엔진 다리가 띄우고 있으면 다리의 `/api/ps` 줄(올라가 있지 않으면 `/api/tags` 줄), 아니면 None."""
+        from .engine_bridge import BRIDGE_URL, MODEL
+
+        if self.base_url != BRIDGE_URL or _bare_tag(name) != MODEL:
+            return None
+        for path in ("/api/ps", "/api/tags"):
+            for item in (self._get(f"{self.base_url}{path}") or {}).get("models") or []:
+                if _bare_tag(str(item.get("name") or "")) == MODEL:
+                    return item
+        return {}
 
     def picker(self, role: str = "chat") -> dict[str, Any]:
         """머리에 적힌 모델 이름을 눌렀을 때 뜨는 목록 (2026-09-21 제품 요청).
@@ -1417,8 +1473,11 @@ class SetupService:
                    for m in (self._get(f"{self.base_url}/api/tags") or {}).get("models") or []}
         listed_digests = set()
 
-        for model in catalog_view(profile):
+        for model in catalog_view(profile, ollama_only=True):
             tag = str(model.get("ollama_tag") or "")
+            if (entry := by_key(str(model.get("key") or ""))) is not None and entry.split_moe:
+                # 카드보다 큰 MoE(12-07 Ollama Qwen4) — 받아 뒀으면 아래 「받은 모델」 줄이 파일 머리로 램과 나눠 쓸지 가른다.
+                continue
             known.add(_bare_tag(tag))
             if model.get("installed"):
                 found = digests.get(tag) or digests.get(f"{tag}:latest")
@@ -1449,12 +1508,25 @@ class SetupService:
             known.add(_bare_tag(name))
             size = float(row.get("size_gb") or 0.0)
             blocked = ""
+            note = ""
             if row.get("embedding_only"):
                 blocked = "글을 쓰는 모델이 아닙니다 (임베딩 전용)"
             elif not row.get("tools"):
                 blocked = "도구를 부를 수 없어 손자리가 일을 못 합니다"
+            elif (engine_row := self._engine_row(name)) is not None:
+                # 엔진(llama.cpp)이 이미 이 카드에 맞춰 띄운 모델이다 — 파일 크기와 카드 크기를 견줘 막지 않는다(12-07 대표 사진:
+                # 쓰는 중인 Qwen4 가 「23.5GB 를 넘습니다」로 막혀 보였다. 일부(줄 임베딩)는 엔진이 일부러 램에 둔다).
+                # 말할 것은 실제로 밀렸을 때뿐이다(`/api/ps` 의 card_pushed_mib · gpu_process_memory).
+                pushed = int(engine_row.get("card_pushed_mib") or 0)
+                note = (f"다른 프로그램이 그래픽카드를 같이 써서 {pushed / 1024:.1f}GB 가 카드 밖으로 밀렸습니다 · 읽기가 느립니다"
+                        if pushed else "")
             elif budget and size > budget:
-                blocked = f"이 PC 에 쓸 수 있는 {budget:.1f}GB 를 넘습니다"
+                # 2026-12-05 대표: 카드에 다 안 들어가도 MoE 면 램과 나눠 돌린다(속도 근거는 ram_boost.split_note).
+                from .ram_boost import ram_total_gb, split_note
+
+                note = split_note(size, budget, moe=bool(row.get("moe")), ram_total=ram_total_gb())
+                if not note:
+                    blocked = f"이 PC 에 쓸 수 있는 {budget:.1f}GB 를 넘습니다"
             # 손자리가 만든 「글만 읽는」 이름이면 날것의 이름 대신 그 모델의 이름으로 보인다(2026-10-12).
             plain_of = by_key(text_only_key(name)) if text_only_key(name) else None
             # 목록 밖 모델에서 만든 것도 머리(`sonjari-text-`)를 떼고 「글만 읽기」를 붙여 보인다(2026-10-13).
@@ -1473,6 +1545,7 @@ class SetupService:
                 "grade": agent_grade(name),
                 "current": _bare_tag(name) == _bare_tag(current),
                 "blocked": blocked,
+                "note": note,
             })
 
         view: dict[str, Any] = {
@@ -1567,8 +1640,11 @@ class SetupService:
         tag = str(tag or "").strip()
         if not OLLAMA_TAG.fullmatch(tag):
             return {"ok": False, "error": "bad_tag"}
+        if (engine := getattr(self, "engine_pictures", None)) is not None and eyes is not None:
+            if tag == self.config.model_for("chat"):
+                return engine(enabled=eyes)
         catalog = by_tag(tag)
-        if catalog is not None:
+        if catalog is not None and not catalog.split_moe:
             requested = int(num_ctx or 0)
             # 표보다 작은 창은 그대로 쓴다 — 예전엔 표에 없으면 **가장 큰 창**으로 바꿔 3.6 이 늘 128K 로 올라 샜다.
             ctx = requested if 4096 <= requested <= max(catalog.vram_gb) else max(catalog.vram_gb)
@@ -1605,8 +1681,30 @@ class SetupService:
             remember_text_only_source(data_dir, tag, source)
         ctx = max(4096, min(int(num_ctx or 32768), 262144))
         previous = self.config.model_for("chat")
+        # ★ 2026-12-05 대표: 카드보다 큰 MoE 모델도 램과 나눠 올려 **재 본 속도가 쓸 만하면** 받는다(고르개의 `note` 와 같은 자).
+        #   예전엔 GPU 에 다 안 올라가면 창을 줄여 가며 재다 끝내 거절했다 — 카드보다 큰 모델은 창을 줄여도 안 들어간다.
+        split_min_tps = self._split_min_tps(tag, shown)
         return self._try_and_save(tag, ctx, previous, catalog_key="", vision=vision,
-                                  status="unlisted", remembered_first=remembered_first)
+                                  status="unlisted", remembered_first=remembered_first,
+                                  accept_spill=split_min_tps > 0, split_min_tps=split_min_tps)
+
+    def _split_min_tps(self, tag: str, shown: dict[str, Any]) -> float:
+        """이 모델을 램과 나눠 받아도 되면 받을 최저 속도, 아니면 0. 판정은 `ram_boost.split_note` 하나로."""
+        from .ram_boost import SPLIT_MIN_TOKENS_PER_SEC, ram_total_gb, split_note
+
+        try:
+            info = shown.get("model_info") or {}
+            moe = any(str(k).endswith(".expert_count") and int(v or 0) > 1
+                      for k, v in info.items() if isinstance(v, (int, float)))
+            if not moe:
+                return 0.0
+            sizes = {str(m.get("name") or ""): int(m.get("size") or 0)
+                     for m in (self._get(f"{self.base_url}/api/tags") or {}).get("models") or []}
+            size = (sizes.get(tag) or sizes.get(f"{tag}:latest") or 0) / 2**30
+            budget = usable_budget_gb(self.profile())
+            return SPLIT_MIN_TOKENS_PER_SEC if split_note(size, budget, moe=True, ram_total=ram_total_gb()) else 0.0
+        except Exception:  # noqa: BLE001 — 못 재면 예전 길(다 올라가야 받음)
+            return 0.0
 
     def _tag_for(self, catalog_tag: str) -> str:
         tags = self._get(f"{self.base_url}/api/tags") or {}

@@ -212,6 +212,8 @@ def test_the_real_harvest_loads(tmp_path) -> None:
     assert [d.name for d in skills.values() if not d.served] == []
     assert {d.collection for d in served} == {
         "marketing", "thinking", "writing", "anthropic", "engineering", "devstack",
+        # 12-07 CloudAI-X/threejs-skills(MIT · 커밋 고정 · .md 13개) — 대표 「스킬은 개인이 한 것도 괜찮다」.
+        "threejs",
         # ★ `career` 만 밖에서 받은 것이 아니라 **우리가 쓴 것**이다 (2026-09-02).
         #   스킬 85개가 marketing·thinking·writing… 뿐이라 사용자님의 실제 업무
         #   (채용·이력서)에 맞는 것이 아예 없었고, 그래서 조사·첨삭 판에는

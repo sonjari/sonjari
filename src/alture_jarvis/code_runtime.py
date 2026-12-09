@@ -237,8 +237,10 @@ class CodePackMenu:
     """한 판의 팩 선택. 실제 모델 목록에 있는 도구만 한 번 펼친다."""
 
     def __init__(self, packs: Sequence[Pack], available: set[str], prompt: str, skill: str, resumed: str = "") -> None:
+        from .genimage import builtin_image_hint
         from .packs import tools_here
 
+        self.image_hint = builtin_image_hint(available)
         # 게임 팩은 유니티 갈래가 연다. 다른 팩을 고를 자리를 쓰지 않는다.
         self.options = {pack.id: frozenset(tools_here(pack)).intersection(available)
                         for pack in packs if pack.id != "game"}
@@ -264,9 +266,20 @@ class CodePackMenu:
     def lookup(self, key: str, enabled: set[str]) -> dict[str, Any]:
         available = self.options.keys() & enabled
         if not key:
-            return {"packs": sorted(available), "instruction": "pack에 원하는 팩 ID를 넣어 하나를 고른다."}
+            guide = "pack에 원하는 팩 ID를 넣어 하나를 고른다."
+            return {"packs": sorted(available), **({"direct_packs": sorted(enabled - available)} if enabled - available else {}),
+                    "instruction": (guide + " " + self.image_hint.get("instruction", "")).strip()}
         if key not in available:
-            return {"error": "code_pack_unavailable"}
+            from .pack_intent import PACK_OFF, PREFIXES
+
+            if key in enabled:
+                return {"packs": sorted(enabled), "instruction": "팩이 켜져 있다. 현재 작업의 직접 도구 목록을 확인한다."}
+            if key in {"genimage", "gen_image"} and self.image_hint:
+                return {"builtin_tool": "gen_image", **self.image_hint}
+            hint = {}
+            if key in PREFIXES:
+                hint = {"instruction": PACK_OFF}
+            return {"error": "code_pack_unavailable", **hint}
         if self.selected and self.selected != key:
             return {"error": "code_pack_already_selected", "pack": self.selected}
         self.selected = key

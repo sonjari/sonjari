@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 #: 판 기록 · 되풀이 판정이 가르는 낱말.
@@ -44,6 +45,9 @@ def truncated_tool_call(
     if not required:
         return None
     raw = function.get("arguments")
+    # 다리(`scripts/strata_bridge.py`)는 못 읽은 반쪽 JSON 을 `{}` 로 바꾸고 원문을 `arguments_raw` 에 따로 싣는다(12-08).
+    raw_text = function.get("arguments_raw") if isinstance(function.get("arguments_raw"), str) else (
+        raw if isinstance(raw, str) else "")
     unreadable = False
     if isinstance(raw, str):
         try:
@@ -59,7 +63,82 @@ def truncated_tool_call(
         "missing": missing,
         "unreadable_json": unreadable,
         "limit_tokens": int(metrics.get("eval_count") or 0),
+        "raw": raw_text,
     }
+
+
+#: 건진 본문이 이보다 짧으면 살리지 않는다 — 몇 줄짜리를 써 두면 「이어 쓰기」가 오히려 헷갈린다.
+SALVAGE_MIN_CHARS = 400
+_TEXT_SUFFIXES = frozenset({"md", "markdown", "txt", "csv", "tsv", "html", "htm", "json", "log", "py", "js", "ts", "css"})
+_JSON_STRING = r'"((?:[^"\\]|\\.)*)'
+
+
+def _json_text(raw: str, key: str, *, closed: bool) -> str | None:
+    """반쪽 JSON 글에서 `"key": "…"` 의 값을 꺼낸다. closed=False 면 끝따옴표 없이 잘린 값도 받는다."""
+    match = re.search(rf'"{key}"\s*:\s*' + _JSON_STRING + ('"' if closed else ""), raw)
+    if not match:
+        return None
+    body = match.group(1)
+    # 잘린 자리에 걸친 탈출 글자(외톨이 \ · 덜 끝난 \uXXXX)는 버린다.
+    body = re.sub(r"\\u[0-9a-fA-F]{0,3}$", "", body)
+    if (len(body) - len(body.rstrip("\\"))) % 2:
+        body = body[:-1]
+    try:
+        return json.loads('"' + body + '"')
+    except ValueError:
+        return None
+
+
+def salvage_arguments(name: str, raw: Any) -> dict[str, Any] | None:
+    """출력 한도에 잘린 쓰기 호출의 원문에서 **어디에(path) · 무엇을(본문 앞부분)** 건진다 (2026-12-08).
+
+    끔 판 4181a403: 문서 전체를 호출 하나에 쓰다 8,192토큰(147초)에서 잘렸고, 다리가 반쪽 JSON 을 `{}` 로 바꿔 그 글을 통째로 버렸다.
+    건지면 그 앞부분을 실제로 쓰고 「여기서부터 이어 써라」를 돌려준다. 마지막 줄은 반쯤 잘렸을 수 있어 마지막 줄바꿈까지만 쓴다.
+    """
+    return _salvage(name, raw)[0]
+
+
+def salvage_decline_reason(name: str, raw: Any) -> str:
+    """건지기를 거절한 까닭 한 낱말(건졌으면 ""). 운영 판에서만 안 건져진 일(12-08 a820601e 12걸음)을 다음엔 기록으로 가른다."""
+    return _salvage(name, raw)[1]
+
+
+def _salvage(name: str, raw: Any) -> tuple[dict[str, Any] | None, str]:
+    field = _APPENDABLE.get(name)
+    if not field:
+        return None, "tool_not_appendable"
+    if not isinstance(raw, str) or not raw.strip():
+        return None, "no_raw"
+    path = _json_text(raw, "path", closed=True)
+    if not path:
+        return None, "no_path"
+    text = _json_text(raw, field, closed=False)
+    if not text:
+        return None, f"no_{field}"
+    # 이어 붙이기는 글자 파일만 된다(워드 · 한글 등은 `append_text_only` 로 막힌다) — 건져 놓고 이어 쓰기가 막히면 더 헷갈린다.
+    fmt = (_json_text(raw, "format", closed=True) or "").lower().lstrip(".")
+    suffix = path.rsplit(".", 1)[-1].lower() if "." in path.rsplit("/", 1)[-1].rsplit("\\", 1)[-1] else ""
+    if (fmt or suffix) not in _TEXT_SUFFIXES:
+        return None, f"not_text_format:{fmt or suffix or '-'}"
+    cut = text.rfind("\n")
+    if cut >= len(text) // 2:
+        text = text[: cut + 1]
+    if len(text) < SALVAGE_MIN_CHARS:
+        return None, "too_short"
+    out: dict[str, Any] = {"path": path, field: text}
+    if re.search(r'"append"\s*:\s*true', raw):
+        out["append"] = True
+    return out, ""
+
+
+def salvage_note(salvaged: dict[str, Any], name: str) -> str:
+    field = _APPENDABLE.get(name, "text")
+    tail = str(salvaged.get(field) or "").rstrip()[-160:]
+    return (
+        f"[도구가 보낸 안내] 네 응답이 출력 한도에 닿아 `{name}` 의 인자가 잘렸다. 잘린 앞부분({len(str(salvaged.get(field) or '')):,}자)은 "
+        f"`{salvaged['path']}` 에 써 두었다(버리지 않았다). 이미 쓴 끝부분: «{tail}». 그 다음부터 같은 path 에 `append: true` 로 "
+        "이어 붙여라 — 이미 쓴 부분을 다시 넣지 마라. 한 번에 약 3,000자 이하로 나눠 붙여라."
+    )
 
 
 def truncated_observation(found: dict[str, Any]) -> dict[str, Any]:

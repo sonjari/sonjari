@@ -65,6 +65,15 @@ def card_share(model_key: str, card: dict[str, Any] | None, ours_gb: float = 0.0
 
 def ram_free_gb() -> float | None:
     """지금 남은 일반 메모리(GB). 윈도우만 — 맥은 통합 메모리라 이 장치가 해당 없다(None)."""
+    return _ram_status_gb("avail")
+
+
+def ram_total_gb() -> float | None:
+    """이 PC 의 전체 일반 메모리(GB). 윈도우만(맥은 None). 모델 목록의 「램과 나눠 돌릴 수 있나」 판정에 쓴다(2026-12-05)."""
+    return _ram_status_gb("total")
+
+
+def _ram_status_gb(which: str) -> float | None:
     if os.name != "nt" or sys.platform == "darwin":
         return None
 
@@ -86,7 +95,29 @@ def ram_free_gb() -> float | None:
             return None
     except Exception:  # noqa: BLE001 — 못 재면 모른다
         return None
-    return round(status.ullAvailPhys / 2**30, 1)
+    value = status.ullTotalPhys if which == "total" else status.ullAvailPhys
+    return round(value / 2**30, 1)
+
+
+#: 카드에 다 안 들어가 램과 나눠 올린 모델을 받아들이는 최저 속도(초당 토큰 · 2026-12-05 대표 「초당 토큰이 좀 괜찮으면」).
+#: ★ 첫 값이다 — 램으로 간 밀집 모델이 초당 6 안팎(이 파일 머리말), 자가 점검의 「쓸 수 없을 만큼」 바닥이 5(`config`).
+#:   그보다 한 단 높은 10 으로 둔다. 실사용 기록으로 고친다.
+SPLIT_MIN_TOKENS_PER_SEC = 10.0
+
+
+def split_note(size_gb: float, budget_gb: float, *, moe: bool, ram_total: float | None) -> str:
+    """그래픽카드에 다 안 들어가는 모델을 「카드 + 램」으로 나눠 돌려도 되나 (2026-12-05 대표).
+
+    대표: 「CPU 로 돌아도 초당 토큰이 괜찮으면 그냥 하는 방식이 맞다 · 지금은 VRAM 기준으로만 막는다」.
+    속도 근거는 이 파일 머리말의 실측 — MoE 는 일하는 부분이 작아 나눠 돌려도 쓸 만하고(6GB 노트북 25.5토큰/초),
+    밀집 모델은 램으로 가면 초당 6토큰 안팎이라 그대로 막는다. 넘치는 몫 + 여유 4GB 가 전체 램 안에 들어가야 한다.
+    된다면 사용자에게 보일 한 줄, 아니면 빈 글.
+    """
+    if not moe or not ram_total or budget_gb <= 0 or size_gb <= budget_gb:
+        return ""
+    if (size_gb - budget_gb) + RAM_MARGIN_GB > float(ram_total):
+        return ""
+    return "그래픽카드에 다 안 들어가 램과 나눠 돌립니다 · 조금 느릴 수 있습니다"
 
 
 def need_ram_gb(model_key: str) -> float | None:

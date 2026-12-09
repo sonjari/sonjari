@@ -4,6 +4,7 @@ import json
 import re
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -33,11 +34,23 @@ def shared_verify() -> Any:
                     _VERIFY = True
     return _VERIFY
 
-from .config import JarvisConfig
+from .config import JarvisConfig, setting
 
 #: 부르기 기록(`model_calls.jsonl`)에 붙일 이름표 — 「왜 불렀나」는 부르는 쪽만 안다 (2026-10-21 · `docs/측정계획_첫글자대기`).
 #: 20초 넘은 첫 글자 대기 105건 중 생각 켬/끔 뒤집기 15건 · 기록 줄어듦 21건이 어느 부르기에서 나왔는지 몰라 짐작만 했다.
 _CALL_TAGS: ContextVar[dict[str, Any]] = ContextVar("model_call_tags", default={})
+_CALL_LOG_LOCK = threading.Lock()
+
+
+def append_model_call(data_dir: Path, row: dict[str, Any], *, max_bytes: int = 4_000_000) -> None:
+    path = Path(data_dir) / "model_calls.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _CALL_LOG_LOCK:
+        if path.exists() and path.stat().st_size > max_bytes:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            path.write_text("\n".join(lines[len(lines) // 2:]) + "\n", encoding="utf-8")
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"at": time.strftime("%Y-%m-%d %H:%M:%S"), **row}, ensure_ascii=False) + "\n")
 
 
 @contextmanager
@@ -286,6 +299,8 @@ _SLOW_CONTENT_HITS = 2           # 연달아 두 묶음 — 한 번 출렁인 �
 
 #: 속도를 재는 시계. 시험이 바꿔 끼운다(가짜 스트림은 시간이 안 흐른다).
 _clock = time.monotonic
+# 8,000자가 실제 긴 판에서는 88초였다(12-08). 첫 생각이 도착한 뒤만 45초를 센다.
+_THINKING_MAX_SECONDS = 45.0
 
 
 def _cut_content_loop(text: str) -> str:
@@ -441,6 +456,29 @@ class OllamaClient:
         self._pin_depth = 0
         # 판 하나만 다른 대화 모델로 돌린다(`pin_model`, 2026-10-18 디스코드 「@빠른」).
         self._pin_model = ""
+        self._mode_preparation = None
+
+    def _mode_preparer(self):
+        from .engine_prepare import ModePreparation
+
+        with self._pin_lock:
+            if self._mode_preparation is None:
+                self._mode_preparation = ModePreparation(self)
+            return self._mode_preparation
+
+    def prepare_mode(self, mode, client_id, sequence, *, generation, is_current, catalog, scope=""):
+        """Queue one prefix from the current registry. Poll by resending the same selection."""
+        if not self._uses_engine_bridge() or not getattr(self.config, "front_prime_enabled", False):
+            state = "disabled"
+        elif not is_current():
+            state = "not_resident"
+        else:
+            state = self._mode_preparer().submit(mode, client_id, sequence, generation, is_current, catalog)
+        return {"state": state, "mode": mode, "sequence": sequence}
+
+    def cancel_mode_preparation(self):
+        preparer = self.__dict__.get("_mode_preparation")
+        return preparer.foreground_submitted() if preparer else False
 
     @property
     def pinned_role(self) -> str:
@@ -804,6 +842,8 @@ class OllamaClient:
                 "size_vram": int((resident or {}).get("size_vram") or 0),
                 # 올라간 모델의 전체 크기(`size_vram` 과 견주면 그래픽카드에 얼마나 들어갔는지 — 2026-10-27 · agent 의 넘침 경고).
                 "size": int((resident or {}).get("size") or 0),
+                # 다리 엔진이 잰 「다른 프로그램에 밀린 양」(12-07). 0 이 아니면 비율이 줄어든 까닭이 모델 크기가 아니라 밀림이다.
+                "card_pushed_mib": int((resident or {}).get("card_pushed_mib") or 0),
                 # ★ 2026-09-30: 손자리가 **쓸** 창 크기. 워치독이 모델을 깨울 때 이 값으로 깨워야 다음 질문이 러너를
                 #   갈아 끼우지 않는다 — 전엔 OS 환경변수의 옛 값(65536)으로 깨웠고 손자리는 32768 이었다.
                 "num_ctx": {role: int(self.config.num_ctx_for(role)) for role in ("chat", "code")},
@@ -901,14 +941,14 @@ class OllamaClient:
         self._note_prefix_break(body)
         if str(body.get("model") or "") in _SYSTEM_FIRST_ONLY and isinstance(body.get("messages"), list):
             body = {**body, "messages": fold_late_system_messages(body["messages"])}
-        response = client.post(f"{self.config.ollama_base_url}/api/chat", json=body)
+        response = client.post(f"{self.config.ollama_base_url}/api/chat", **self._chat_http_options(body))
         if response.status_code == 200:
             self.__dict__["_last_ok_at"] = time.time()  # 모델이 방금 실제로 답했다 — 워치독이 따로 찌르지 않아도 된다
         if response.status_code >= 500 and _SYSTEM_FIRST_MARK in response.text and isinstance(body.get("messages"), list):
             # 시스템은 맨 앞만 받는 템플릿 — 기억해 두고 접어서 한 번 다시(`fold_late_system_messages`).
             _SYSTEM_FIRST_ONLY.add(str(body.get("model") or ""))
             body = {**body, "messages": fold_late_system_messages(body["messages"])}
-            response = client.post(f"{self.config.ollama_base_url}/api/chat", json=body)
+            response = client.post(f"{self.config.ollama_base_url}/api/chat", **self._chat_http_options(body))
         if response.status_code != 404:
             return response
         if not self._model_is_installed(str(body.get("model") or "")):
@@ -916,7 +956,7 @@ class OllamaClient:
             return response
         time.sleep(2.0)
         self._make_room_for(str(body.get("model") or ""))
-        return client.post(f"{self.config.ollama_base_url}/api/chat", json=body)
+        return client.post(f"{self.config.ollama_base_url}/api/chat", **self._chat_http_options(body))
 
     def _model_is_installed(self, model: str) -> bool:
         """404 의 두 뜻을 가른다 — **없는 모델**인가, **지금만** 404 인가.
@@ -1285,6 +1325,8 @@ class OllamaClient:
             if row["prompt_tokens"] and sent_chars:
                 self.__dict__["_last_ratio"] = (sent_chars, row["prompt_tokens"])
             # 이름표(왜 불렀나 · 지난번과 앞에서부터 같은 메시지 수) — 기록 칸 이름을 덮지 않는다.
+            if body.get("_sonjari_call_id"):
+                row["engine_call_id"] = body["_sonjari_call_id"]
             row.update({key: value for key, value in _CALL_TAGS.get().items() if key not in row})
             # ★ 2026-10-22 대표: 코딩 분업 판 33분 중 「글 쓰기 약 16분」을 생각과 실제 답으로 나누지 못했다(생성 토큰은 둘을 합친 수).
             #   글자 수만 남긴다(내용은 안 남긴다).
@@ -1297,13 +1339,7 @@ class OllamaClient:
                 #   「생각하다 끊긴 몇 분」이 기록에 없었다. 서버가 끝까지 안 가 토큰 수는 0 이다.
                 row["cut"] = cut
                 row["elapsed_sec"] = round(float(elapsed or 0.0), 2)
-            path = Path(self.config.data_dir) / "model_calls.jsonl"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if path.exists() and path.stat().st_size > self.CALL_LOG_MAX_BYTES:
-                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-                path.write_text("\n".join(lines[len(lines) // 2:]) + "\n", encoding="utf-8")
-            with path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps({"at": time.strftime("%Y-%m-%d %H:%M:%S"), **row}, ensure_ascii=False) + "\n")
+            append_model_call(self.config.data_dir, row, max_bytes=self.CALL_LOG_MAX_BYTES)
         except Exception:  # noqa: BLE001 — 기록은 덤이다. 부르기를 실패시키지 않는다
             pass
 
@@ -1446,6 +1482,14 @@ class OllamaClient:
                           and item.get("model") and item.get("tools") and item.get("system")][: self.FRONT_KEEP]
             except (OSError, ValueError, AttributeError):
                 fronts = []
+            valid = []
+            for front in fronts:
+                try:
+                    front["key"] = self._front_key(front)
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    continue
+                valid.append(front)
+            fronts = valid
             self.__dict__["_fronts"] = fronts
         return fronts
 
@@ -1464,9 +1508,17 @@ class OllamaClient:
     def _front_key(front: dict[str, Any]) -> str:
         import hashlib
 
+        if "engine_prefix" in front:
+            from .engine_bridge import engine_request, front_key
+            prefix = front["engine_prefix"]
+            # Exactly the bridge identity, including tool order and template switches.
+            body = {"model": front["model"], "messages": prefix["systems"], "tools": front["tools"],
+                    "think": front.get("think"), **prefix["options"]}
+            return front_key(engine_request(body))
         options = dict(front.get("options") or {})
         return hashlib.sha1(json.dumps(
-            [front.get("model"), front.get("tools"), front.get("system"), front.get("think"), options.get("num_ctx")],
+            [front.get("model"), front.get("tools"), front.get("system"), front.get("think"), options.get("num_ctx"),
+             *([front["engine_prefix"]] if "engine_prefix" in front else [])],
             ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
 
     @staticmethod
@@ -1481,6 +1533,7 @@ class OllamaClient:
 
     def _front_reset_warm(self) -> None:
         self.__dict__["_front_warm_keys"] = set()
+        self.__dict__.pop("_front_defer_until", None)
 
     def refresh_front(self, tools: list[dict[str, Any]] | None, system_must_contain: str = "") -> str:
         """재시작 뒤 첫 데우기 전에 한 번 — 기억한 앞부분이 **지금 코드가 보낼 앞부분**과 맞는지 본다(2026-11-06).
@@ -1505,10 +1558,19 @@ class OllamaClient:
         def shape(items: list[dict[str, Any]]) -> str:
             return json.dumps(items, ensure_ascii=False, sort_keys=True, default=str)
 
+        from . import mac_front
+        from .tool_roster import _compact_tool_descriptions
+
         current = {str((tool.get("function") or {}).get("name") or ""): tool for tool in tools or []}
+        mac_active = mac_front.enabled(self.config)
         kept: list[dict[str, Any]] = []
         stale = updated = 0
         for front in fronts:
+            if "engine_prefix" in front:
+                # The generic roster omits code-only tools. Replay the observed template
+                # verbatim; changed definitions have a different bridge key on first use.
+                kept.append(front)
+                continue
             content = str((front.get("system") or {}).get("content") or "")
             if system_must_contain and system_must_contain not in content:
                 stale += 1          # 지침이 바뀌었다 — 맞지 않는 것을 데워 봐야 헛일, 그 모양의 첫 큰 일이 새 앞부분을 기억한다
@@ -1517,7 +1579,14 @@ class OllamaClient:
                 kept.append(front)
                 continue
             names = self._front_shape(front)[1]
-            if all(name in current for name in names) and len(names) >= 0.8 * len(current):
+            if mac_front.MORE in names:
+                if not mac_active or not all(name in current or name == mac_front.MORE for name in names):
+                    stale += 1
+                    continue
+                # 맥의 좁은 목록은 등록부의 8할을 넘더라도 읽혔던 도구와 순서만 유지한다.
+                fresh = _compact_tool_descriptions([mac_front.MORE_SCHEMA if name == mac_front.MORE else current[name]
+                                                    for name in names])
+            elif all(name in current for name in names) and len(names) >= 0.8 * len(current):
                 fresh = list(tools)
             elif all(name in current for name in names):
                 fresh = [current[name] for name in names]
@@ -1651,25 +1720,123 @@ class OllamaClient:
             tools = body.get("tools") or []
             messages = body.get("messages") or []
             first = messages[0] if messages and isinstance(messages[0], dict) else {}
-            if len(tools) < self.FRONT_MIN_TOOLS or str(first.get("role") or "") != "system":
+            if self._uses_engine_bridge() and _CALL_TAGS.get().get("purpose") == "step":
+                from .engine_trace import active_turn
+
+                if turn := active_turn.get():
+                    self._mode_preparer().observe(turn, body)
+            self.__dict__.pop("_mac_front_cold_load", None)
+            from . import mac_front
+
+            mac_narrow = mac_front.enabled(self.config) and mac_front.MORE in mac_front.tool_names(tools)
+            if (len(tools) < self.FRONT_MIN_TOOLS and not mac_narrow) or str(first.get("role") or "") != "system":
                 return
             options = {k: v for k, v in dict(body.get("options") or {}).items() if k != "num_predict"}
             front = {"model": str(body.get("model") or ""), "tools": tools, "system": dict(first),
                      "think": body.get("think"), "options": options}
+            if self._uses_engine_bridge():
+                systems = []
+                for message in messages:
+                    if message.get("role") != "system":
+                        break
+                    systems.append(message)
+                front["engine_prefix"] = {"systems": systems, "options": {
+                    k: body[k] for k in ("reasoning_effort", "preserve_thinking") if k in body}}
             front["key"] = self._front_key(front)
             # 큰 일이 이제 제 앞부분을 직접 읽는다 — 그 대화가 서버에 생기니 이 모양은 따로 데울 일이 없다(데우면 그 대화를 지운다).
             self._front_warm().add(front["key"])
             self.__dict__["_front_job_seen"] = True
             fronts = self._fronts_or_load()
             if fronts and fronts[0].get("key") == front["key"]:
-                return
+                if not front.get("engine_prefix") or options.get("num_ctx") == fronts[0].get("options", {}).get("num_ctx"):
+                    return
             shape = self._front_shape(front)
             # 같은 모양(모델 · 도구 이름)의 옛 판은 갈아 끼우고, 가장 최근 것을 맨 앞에 둔다.
-            rest = [item for item in fronts if item.get("key") != front["key"] and self._front_shape(item) != shape]
+            rest = [item for item in fronts if item.get("key") != front["key"]
+                    and ("engine_prefix" in front or self._front_shape(item) != shape)]
             self.__dict__["_fronts"] = [front, *rest][: self.FRONT_KEEP]
             self._save_fronts()
         except Exception:  # noqa: BLE001 — 데워 두기는 덤이다. 이것 때문에 요청이 죽으면 안 된다
             pass
+
+    # ── 짝지은 기기(맥) 몫 앞부분 (2026-12-07 대표 「위성으로 쓰면 쌍 데우기도 되게」) ─────────────────────────
+    # 맥이 이 PC 엔진을 빌려 쓸 때(`/v1/llm` 중계) 맥 앞부분(도구 97개 · 약 2.5만 토큰)은 맥 첫 부르기가 처음부터 읽었다
+    # (12-07 05:37 · 68초 — 그때는 블렌더가 카드를 같이 써서 더 느렸다 · 정상이면 약 11초). 두 번째부터는 엔진이 디스크 저장본을
+    # 약 3초에 되살렸다(영수증 4beb6c33 · 025d1c8f). 그래서 PC 가 맥 앞부분을 기억해 두었다가, **디스크에 저장본이 없을 때만**
+    # (엔진 판이 바뀜 · 저장본 밀림) 쉬는 틈에 한 번 데워 디스크에 남긴다. 맥 앱은 바꾸지 않는다(맥엔 다리 열쇠 계산 파일이 없다).
+    # 카드 슬롯은 나누지 않는다 — 저장본 되살리기 3초면 충분해서(앞서 권한 「PC 둘 + 맥 하나」는 이 실측으로 접음).
+    REMOTE_FRONT_FILE = "front_prime_remote.json"
+    REMOTE_FRONT_KEEP = 2
+
+    def _remote_fronts_or_load(self) -> list[dict[str, Any]]:
+        fronts = self.__dict__.get("_remote_fronts")
+        if fronts is None:
+            try:
+                loaded = json.loads((Path(self.config.data_dir) / self.REMOTE_FRONT_FILE).read_text(encoding="utf-8"))
+                fronts = [f for f in (loaded.get("fronts") or []) if isinstance(f, dict) and f.get("engine_prefix") and f.get("key")]
+            except (OSError, ValueError, AttributeError):
+                fronts = []
+            self.__dict__["_remote_fronts"] = fronts = fronts[: self.REMOTE_FRONT_KEEP]
+        return fronts
+
+    def note_remote_front(self, body: dict[str, Any]) -> str:
+        """짝지은 기기가 이 PC 엔진에 보낸 큰 요청의 앞부분을 기억한다. 기억한 열쇠(아니면 빈 글)."""
+        if not self._uses_engine_bridge() or not isinstance(body, dict):
+            return ""
+        try:
+            from .engine_bridge import MODEL
+
+            tools = body.get("tools") or []
+            messages = body.get("messages") or []
+            if len(tools) < self.FRONT_MIN_TOOLS or not messages or not isinstance(messages[0], dict) \
+                    or messages[0].get("role") != "system" or not self._same_model(body.get("model"), MODEL):
+                return ""
+            systems = []
+            for message in messages:
+                if not isinstance(message, dict) or message.get("role") != "system":
+                    break
+                systems.append(message)
+            front = {"model": MODEL, "tools": tools, "system": dict(messages[0]), "think": body.get("think"),
+                     "options": {k: v for k, v in dict(body.get("options") or {}).items() if k != "num_predict"},
+                     "engine_prefix": {"systems": systems, "options": {
+                         k: body[k] for k in ("reasoning_effort", "preserve_thinking") if k in body}},
+                     "remote": True}
+            front["key"] = self._front_key(front)
+            fronts = self._remote_fronts_or_load()
+            # 이미 기억한 앞부분이면 디스크를 다시 쓰지 않는다(맥은 생각 켬 · 끔 둘을 번갈아 보낸다 — 둘 다 보관 안에 든다).
+            if any(f.get("key") == front["key"] for f in fronts):
+                return front["key"]
+            self.__dict__["_remote_fronts"] = [front, *[f for f in fronts if f.get("key") != front["key"]]][: self.REMOTE_FRONT_KEEP]
+            path = Path(self.config.data_dir) / self.REMOTE_FRONT_FILE
+            temp = path.with_name(path.name + ".tmp")
+            temp.write_text(json.dumps({"fronts": self.__dict__["_remote_fronts"]}, ensure_ascii=False), encoding="utf-8")
+            temp.replace(path)
+            return front["key"]
+        except Exception:  # noqa: BLE001 — 데워 두기는 덤이다. 중계 요청을 죽이지 않는다
+            return ""
+
+    def _uses_engine_bridge(self) -> bool:
+        return (getattr(self.config, "ollama_base_url", "") == "http://127.0.0.1:11437"
+                and setting("JARVIS_TEXT_ENGINE").lower() == "llamacpp")
+
+    def _chat_http_options(self, body: dict) -> dict:
+        if self._uses_engine_bridge():
+            from .code_services import code_job
+            call_id = body.setdefault("_sonjari_call_id", uuid.uuid4().hex)
+            headers = {"X-Sonjari-Call-Id": call_id}
+            from .engine_trace import active_turn
+            turn = active_turn.get()
+            if turn and turn.mode in ("code", "cowork") and re.fullmatch(
+                r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", turn.job_id
+            ):
+                headers["X-Sonjari-Job"] = turn.job_id
+                headers["X-Sonjari-Mode"] = turn.mode
+            job = code_job.get()
+            if isinstance(job, str) and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", job):
+                headers["X-Sonjari-Code-Job"] = job
+            # The app ledger uses the same ID; keep it out of the model input and byte-based lane selection.
+            return {"headers": headers, "json": {k: v for k, v in body.items() if k != "_sonjari_call_id"}}
+        return {"json": body}
 
     def cancel_front_prime(self) -> bool:
         """데우는 요청이 나가 있으면 끊는다. 끊었으면 True."""
@@ -1682,6 +1849,11 @@ class OllamaClient:
         except Exception:  # noqa: BLE001
             pass
         return True
+
+    def yield_front_prime(self) -> None:
+        """판이 들어온 순간부터 앞부분 데우기를 멈추고 쉬는 시간을 다시 센다."""
+        self.__dict__["_last_send_at"] = time.monotonic()
+        self.cancel_front_prime()
 
     def front_prime_due(self) -> bool:
         """지금 데울 차례인가 — 켜져 있고, 기억한 앞부분이 있고, **켠 뒤 아직 큰 일도 데우기도 없었고**, 잠깐 조용했다."""
@@ -1703,21 +1875,69 @@ class OllamaClient:
     def _front_pending(self) -> list[dict[str, Any]]:
         """아직 안 데운 앞부분 — 오래 안 쓴 것부터(가장 최근 모양이 마지막에 데워져 서버의 지금 칸에 남는다)."""
         warm = self._front_warm()
-        return [front for front in reversed(self._fronts_or_load()) if str(front.get("key") or self._front_key(front)) not in warm]
+        deferred = self.__dict__.get("_front_defer_until", {})
+        now = time.monotonic()
+        return [front for front in reversed(self._prime_candidates())
+                if front["key"] not in warm and deferred.get(front["key"], 0) <= now]
+
+    def _prime_candidates(self) -> list[dict[str, Any]]:
+        fronts = self._fronts_or_load()
+        if self._uses_engine_bridge():
+            from .engine_bridge import MODEL
+            capacity = self.__dict__.get("_engine_large_slots", 2)
+            fronts = [front for front in fronts if "engine_prefix" in front and front["model"] == MODEL]
+            if fronts and capacity >= 2:
+                first = fronts[0]
+                prefix = first["engine_prefix"]
+                # Older installations kept only one shape for identical tool names.
+                # Recreate the code path's thinking-off template from its observed on template.
+                if first.get("think") and prefix["options"].get("reasoning_effort"):
+                    opts = {**prefix["options"], "preserve_thinking": False}
+                    partner = {**first, "think": False, "engine_prefix": {**prefix, "options": opts}}
+                    partner["key"] = self._front_key(partner)
+                    observed = next((f for f in fronts if f["key"] == partner["key"]), None)
+                    if observed is None:
+                        partner["derived"] = True
+                    fronts = [first, observed or partner, *[f for f in fronts[1:] if f is not observed]]
+            fronts = fronts[:capacity]
+            # 짝지은 맥 몫(12-07): 디스크 저장본이 **없다고 확인된** 것만 맨 뒤에 붙인다 — 데우는 순서는 뒤에서부터라 맥 몫을 먼저
+            # 데워 디스크에 남기고, PC 몫이 마지막에 카드 칸에 남는다. 저장본 목록을 아직 못 봤으면(None) 붙이지 않는다.
+            saved = self.__dict__.get("_front_saved_keys")
+            # ★ 칸이 하나면 맥 몫을 미리 데우지 않는다(12-08 칸 1 맞대기). 맥 몫이 올라가면 우리 몫이 밀리고, 다음 데우기에서 우리 몫을
+            #   올리면 맥 몫이 밀려 30초마다 둘이 번갈아 올라갔다(engine_calls 08:13~08:15 · 1aef1909 ↔ 5b48cd95). 맥이 부를 때 되올린다.
+            if isinstance(saved, set) and capacity >= 2:
+                own = {front["key"] for front in fronts}
+                fronts = fronts + [front for front in self._remote_fronts_or_load()
+                                   if front["key"] not in saved and front["key"] not in own]
+        else:
+            fronts = [front for front in fronts if "engine_prefix" not in front]
+            from . import mac_front
+
+            if mac_front.enabled(self.config):
+                # 맥에서는 대화 모델 한 개의 가장 최근 좁은 모양을 데운다. 관측한 좁은 모양이 없으면 기존 목록을 쓴다.
+                model = self.config.model_for("chat")
+                fronts = [front for front in fronts if self._same_model(front["model"], model)]
+                narrow = [front for front in fronts if mac_front.MORE in mac_front.tool_names(front["tools"])]
+                fronts = (narrow or fronts)[:1]
+        return fronts
 
     def _front_resident_ctx(self, model: str) -> int:
         """이 모델이 **지금** 올라가 있으면 그 창, 아니면 0. 여기서는 「모른다」를 「없다」로 읽는다 — 데우려고 모델을 올리지 않는다."""
         return self._front_resident_or_none(model) or 0
 
-    def _front_resident_or_none(self, model: str) -> int | None:
+    def _front_resident_or_none(self, model: str, *, require_empty_for_load=False) -> int | None:
         """올라가 있으면 그 창, 안 올라가 있으면 0, **물어보지 못했으면 None**(모른다)."""
         try:
             with httpx.Client(verify=shared_verify(), timeout=3.0) as client:
                 response = client.get(f"{self.config.ollama_base_url}/api/ps")
                 response.raise_for_status()
-                for item in response.json().get("models", []):
+                models = response.json().get("models", [])
+                for item in models:
                     if self._same_model(item.get("name") or item.get("model"), model):
-                        return int(item.get("context_length") or 0)
+                        context = int(item.get("context_length") or 0)
+                        return None if require_empty_for_load and not context else context
+                if require_empty_for_load and models:
+                    return None
         except Exception:  # noqa: BLE001
             return None
         return 0
@@ -1727,6 +1947,15 @@ class OllamaClient:
         self._front_reset_warm()
         self.__dict__["_front_retry_at"] = 0.0
         self.__dict__["_front_engine_seen"] = None
+
+    def schedule_mac_front(self) -> None:
+        """앱 시작·잠 깸·팩 종료 뒤, 로컬 모델이 비었을 때 한 번만 올릴 수 있게 한다."""
+        from . import mac_front
+
+        if mac_front.enabled(self.config):
+            self.__dict__["_mac_front_cold_load"] = True
+            self.__dict__["_front_engine_poll_at"] = 0.0
+            self.__dict__["_front_retry_at"] = 0.0
 
     def watch_front_engine(self) -> str:
         """쉬는 동안 부른다 — 모델 서버가 **기억을 비웠으면** 다시 데울 차례로 표시한다 (2026-11-16).
@@ -1745,7 +1974,25 @@ class OllamaClient:
         if now < self.__dict__.get("_front_engine_poll_at", 0.0):
             return "wait"
         self.__dict__["_front_engine_poll_at"] = now + self.FRONT_ENGINE_POLL_SEC
-        front = self._front_or_load()
+        if self._uses_engine_bridge():
+            # Match the server after a restart, eviction, failed call or disk restore.
+            try:
+                with httpx.Client(verify=shared_verify(), timeout=3.0) as client:
+                    response = client.get(f"{self.config.ollama_base_url}/bridge/pins")
+                    response.raise_for_status()
+                    state = response.json()
+                if isinstance(state.get("warm_keys"), list) and state.get("large_slots", 0) > 0:
+                    self.__dict__["_engine_large_slots"] = int(state["large_slots"])
+                    self.__dict__["_front_warm_keys"] = set(state["warm_keys"])
+                    if isinstance(state.get("saved_keys"), list):
+                        self.__dict__["_front_saved_keys"] = set(state["saved_keys"])
+                    return "observed"
+            except (httpx.HTTPError, ValueError, TypeError):
+                return "unknown"
+        from . import mac_front
+
+        front = (next(iter(self._prime_candidates()), None) if mac_front.enabled(self.config)
+                 else self._front_or_load())
         if not front:
             return "no_front"
         resident = self._front_resident_or_none(str(front.get("model") or ""))
@@ -1754,6 +2001,8 @@ class OllamaClient:
         present = resident > 0
         before = self.__dict__.get("_front_engine_seen")
         self.__dict__["_front_engine_seen"] = present
+        if not present and self.__dict__.get("_mac_front_cold_load"):
+            self._front_warm().clear()
         if present and before is False:
             self._front_reset_warm()
             self.__dict__["_front_retry_at"] = 0.0
@@ -1773,30 +2022,49 @@ class OllamaClient:
             return {"ok": False, "skipped": "heavy_work"}
         if not self._fronts_or_load():
             return {"ok": False, "skipped": "no_front"}
+        engine = self._uses_engine_bridge()
         pending = self._front_pending()
         if not pending:
+            if any(f["key"] not in self._front_warm() for f in self._prime_candidates()):
+                return {"ok": False, "skipped": "recent_full_prompt"}
             return {"ok": False, "skipped": "all_warm"}
         front = None
         resident = wanted = 0
         first_skip: dict[str, Any] | None = None
-        asked: dict[str, int] = {}
+        asked: dict[str, int | None] = {}
+        from . import mac_front
+
+        mac_active = not engine and mac_front.enabled(self.config)
+        allow_cold = mac_active and bool(self.__dict__.get("_mac_front_cold_load"))
+        foreground_at = self.__dict__.get("_last_send_at")
         for candidate in pending:
             model = str(candidate.get("model") or "")
             if model not in asked:
-                asked[model] = self._front_resident_ctx(model)
+                asked[model] = (self._front_resident_or_none(model, require_empty_for_load=True)
+                                if allow_cold else self._front_resident_ctx(model))
             ctx = int(dict(candidate.get("options") or {}).get("num_ctx") or 0)
-            if asked[model] and (not ctx or asked[model] == ctx):
-                front, resident, wanted = candidate, asked[model], ctx
+            loaded = asked[model]
+            selected = getattr(self.config, "model_for", lambda role: "")("chat") if allow_cold else ""
+            cold = allow_cold and loaded == 0 and ctx and self._same_model(selected, model)
+            if cold or (loaded and (engine or not ctx or loaded == ctx)):
+                front, resident, wanted = candidate, loaded, ctx
                 break
             if first_skip is None:
                 first_skip = {"ok": False, "skipped": "not_resident" if not asked[model] else "window_differs",
-                              "resident_ctx": asked[model]}
+                              "resident_ctx": asked[model], "requested_ctx": ctx, "key": candidate.get("key")}
         if front is None:
             self.__dict__["_front_retry_at"] = time.monotonic() + self.FRONT_RETRY_SEC
-            return first_skip or {"ok": False, "skipped": "not_resident", "resident_ctx": 0}
+            return self._record_front_prime({"reason": reason, **first_skip})
         model = str(front.get("model") or "")
+        if mac_active and (self.__dict__.get("_last_send_at") != foreground_at or self.background_held()):
+            return {"ok": False, "skipped": "foreground"}
+        if allow_cold:
+            self.__dict__.pop("_mac_front_cold_load", None)
         options = dict(front.get("options") or {})
         key = str(front.get("key") or self._front_key(front))
+        if engine:
+            # Fixed-size llama-server: num_ctx is an app budget, never a reload instruction.
+            options["num_ctx"] = min(wanted or resident, resident)
         body = {
             "model": model,
             "messages": [dict(front["system"]), {"role": "user", "content": "."}],
@@ -1810,13 +2078,38 @@ class OllamaClient:
         self.__dict__["_prime_cancelled"] = False
         self.__dict__["_prime_client"] = client
         started = time.monotonic()
-        row: dict[str, Any] = {"reason": reason, "tools": len(front["tools"]), "num_ctx": wanted or resident, "key": key,
-                               "remembered": len(self._fronts_or_load())}
+        row: dict[str, Any] = {"reason": reason, "tools": len(front["tools"]), "key": key,
+                               "remembered": len(self._fronts_or_load()), "requested_ctx": wanted,
+                               "resident_ctx": resident, "num_ctx": options.get("num_ctx") or resident}
+        if engine:
+            row["front_key"] = key
+            row["derived"] = bool(front.get("derived"))
         try:
-            response = client.post(f"{self.config.ollama_base_url}/api/chat", json=body)
+            if mac_active and (self.__dict__.get("_last_send_at") != foreground_at
+                                or self.__dict__.get("_prime_cancelled") or self.background_held()):
+                return {"ok": False, "skipped": "foreground"}
+            kwargs = {}
+            if self._uses_engine_bridge():
+                kwargs["headers"] = {"X-Sonjari-Prime": "1"}
+                sibling = next((f["key"] for f in self._prime_candidates() if f["key"] != key), None)
+                if sibling:
+                    kwargs["headers"]["X-Sonjari-Keep-Front"] = sibling
+                if prefix := front.get("engine_prefix"):
+                    body.update(prefix["options"])
+                    body["messages"] = [*prefix["systems"], body["messages"][-1]]
+            response = client.post(f"{self.config.ollama_base_url}/api/chat", json=body, **kwargs)
             response.raise_for_status()
             payload = response.json()
-            if self.__dict__.get("_prime_cancelled"):
+            if engine and payload.get("skipped"):
+                row["skipped"] = payload.get("reason") or "cancelled"
+                if row["skipped"] == "recent_full_prompt":
+                    now = time.monotonic()
+                    deferred = {k: v for k, v in self.__dict__.get("_front_defer_until", {}).items() if v > now}
+                    deferred[key] = now + float(payload["retry_after_s"])
+                    self.__dict__["_front_defer_until"] = deferred
+                    row["total_ms"] = round((now - started) * 1000, 1)
+                    return self._record_front_prime(row)
+            if self.__dict__.get("_prime_cancelled") or (row.get("skipped") and row["skipped"] != "already_resident"):
                 raise RuntimeError("cancelled")
             self._front_warm().add(key)
             self.__dict__["_last_ok_at"] = time.time()
@@ -1838,6 +2131,40 @@ class OllamaClient:
             except Exception:  # noqa: BLE001
                 pass
         row["total_ms"] = round((time.monotonic() - started) * 1000, 1)
+        return self._record_front_prime(row)
+
+    # ── 「데우는 동안 무료가 메우기」(12-07 · 0.4.64) 판정 재료 ───────────────────────────────────────────────
+    PRIME_FAIL_LIMIT = 2
+
+    def front_is_warm(self, role: str = "chat") -> bool:
+        """지금 판이 쓸 앞부분(가장 최근 모양)이 이미 따뜻한가. 엔진 다리(PC llama 엔진)는 늘 따뜻하게 두므로 늘 참.
+
+        「데울 것이 없는」 경우도 참이다 — 앞부분을 기억한 것이 없거나 데우기가 꺼져 있으면 기다려도 따뜻해지지 않으니
+        무료로 메워 봐야 끝없이 메우게 된다(그 경우는 지금처럼 로컬로 읽는다).
+        """
+        if self._uses_engine_bridge() or not getattr(self.config, "front_prime_enabled", False):
+            return True
+        fronts = self._prime_candidates()
+        if not fronts:
+            return True
+        return str(fronts[0].get("key") or "") in self._front_warm()
+
+    def bridge_blocked(self) -> str:
+        """메우기를 멈춰야 하나 — 데우기가 연달아 두 번 실패했으면 「prime_failed」, 아니면 빈 글(다음 데우기가 성공하면 풀린다)."""
+        return "prime_failed" if int(self.__dict__.get("_prime_fail_streak", 0)) >= self.PRIME_FAIL_LIMIT else ""
+
+    def _note_prime_outcome(self, row: dict[str, Any]) -> None:
+        if row.get("ok"):
+            self.__dict__["_prime_fail_streak"] = 0
+        elif row.get("cancelled") or row.get("skipped") in {"foreground", "heavy_work", "all_warm", "recent_full_prompt"}:
+            return        # 끊기거나 비켜 준 것은 실패가 아니다
+        else:
+            self.__dict__["_prime_fail_streak"] = int(self.__dict__.get("_prime_fail_streak", 0)) + 1
+
+    def _record_front_prime(self, row: dict[str, Any]) -> dict[str, Any]:
+        self._note_prime_outcome(row)
+        if row.get("skipped") and row == self.__dict__.get("_front_last"):
+            return row
         self.__dict__["_front_last"] = dict(row)
         try:
             path = Path(self.config.data_dir) / "front_primes.jsonl"
@@ -1859,6 +2186,11 @@ class OllamaClient:
     ) -> dict[str, Any]:
         role = self._effective_role(role, model)
         preferred = self.config.num_ctx_for(role)
+        if self._uses_engine_bridge():
+            # The fixed server can serve different app budgets without loading another runner.
+            cap = (self.config.model_num_ctx or {}).get(role)
+            if cap:
+                preferred = min(preferred, cap, self.config.ollama_num_ctx)
         num_ctx = preferred
         resident = 0
         if not force_preferred:
@@ -2034,7 +2366,7 @@ class OllamaClient:
         model: str | None = None,
         role: str = "chat",
     ) -> dict[str, Any]:
-        selected = self._selected_model(model, role=role)
+        requested_role = role
         messages: list[dict[str, Any]] = []
         if system:
             messages.append({"role": "system", "content": system})
@@ -2047,6 +2379,13 @@ class OllamaClient:
         if images:
             user["images"] = images
         messages.append(user)
+        from .byok import chat as api_chat
+
+        remote = api_chat(messages, tools=tools, role=requested_role, temperature=temperature,
+                          think=think, num_predict=num_predict)
+        if remote is not None:
+            return remote
+        selected = self._selected_model(model, role=requested_role)
         options = self._options(temperature, model=selected, role=role)
         if num_predict is not None:
             # 짧게 끝나야 하는 답에 상한을 건다. 길게 두면 작은 모델은 같은 말을
@@ -2126,6 +2465,11 @@ class OllamaClient:
         inference_profile: str = "default",
     ) -> dict[str, Any]:
         """Send an agent transcript without stripping tool-call metadata."""
+        from .byok import chat as api_chat
+
+        remote = api_chat(messages, tools=tools, role=role, temperature=temperature, think=think)
+        if remote is not None:
+            return remote
         selected = self._selected_model(model, role=role)
         contract = self._inference_contract(
             role=role, profile=inference_profile, think=think
@@ -2173,6 +2517,13 @@ class OllamaClient:
         """흐름 부르기. 첫 글자 전 기다림 표시(`wait_note_to`)를 이 부르기 하나와 그 안의 다시 부르기에 묶는다."""
         if _ACTIVE_WAITS.get() is not None:   # 안쪽 다시 부르기 — 바깥이 띄운 표시를 같이 쓴다
             return self._chat_messages_stream_body(*args, **kwargs)
+        from .byok import chat as api_chat
+
+        remote = api_chat(args[0] if args else kwargs["messages"], tools=kwargs.get("tools"),
+                          role=kwargs.get("role", "chat"), temperature=kwargs.get("temperature", 0.1),
+                          think=kwargs.get("think", False), on_chunk=kwargs.get("on_chunk"))
+        if remote is not None:
+            return remote
         token = _ACTIVE_WAITS.set([])
         try:
             return self._chat_messages_stream_body(*args, **kwargs)
@@ -2194,6 +2545,7 @@ class OllamaClient:
         inference_profile: str = "default",
         thinking_char_budget: int | None = None,
         after_budget: bool = False,
+        thinking_resume: str = "",
     ) -> dict[str, Any]:
         """Stream thinking/content/tool calls and return one accumulated message.
 
@@ -2227,6 +2579,8 @@ class OllamaClient:
             "keep_alive": self.config.ollama_keep_alive,
         }
         body.update(contract)
+        if thinking_resume:
+            body["_sonjari_thinking_resume"] = thinking_resume
         if tools:
             body["tools"] = tools
         if selected in _SYSTEM_FIRST_ONLY and isinstance(body.get("messages"), list):
@@ -2258,6 +2612,9 @@ class OllamaClient:
         slow_hits = 0
         slow_content = False
         budget_hit = False
+        time_hit = False
+        thinking_started_at = None
+        thinking_sec = 0.0
         # ★ 굳은 요청을 끊는다 (2026-08-31).
         #
         # 예전에는 `timeout=<판 예산>` 하나였다. httpx 에서 그 값은 **소켓 읽기마다**
@@ -2303,7 +2660,7 @@ class OllamaClient:
             try:
                 with httpx.Client(verify=shared_verify(), timeout=timeout) as client:
                     with client.stream(
-                        "POST", f"{self.config.ollama_base_url}/api/chat", json=body
+                        "POST", f"{self.config.ollama_base_url}/api/chat", **self._chat_http_options(body)
                     ) as response:
                         # 헤더가 왔다 = 생성이 시작됐다. 이 지연이 프리필 비용이고,
                         # 상한을 다시 정할 땐 감이 아니라 이 값의 분포를 보고 정한다.
@@ -2370,6 +2727,10 @@ class OllamaClient:
                                 first_token = time.monotonic() - started
                                 _stop_waits()
                             if thinking:
+                                tick = time.monotonic()
+                                if thinking_started_at is None:
+                                    thinking_started_at = tick
+                                thinking_sec = tick - thinking_started_at
                                 thinking_parts.append(thinking)
                                 thinking_chars += len(thinking)
                                 if (
@@ -2421,10 +2782,11 @@ class OllamaClient:
                             if on_chunk and isinstance(tool_progress, dict):
                                 on_chunk({"thinking": "", "content": "", "tool_calls": [], "done": False,
                                           "tool_progress": dict(tool_progress)})
-                            if on_chunk and (thinking or content or calls or payload.get("done")):
+                            live_thinking = "" if thinking_resume else thinking
+                            if on_chunk and (live_thinking or content or calls or payload.get("done")):
                                 on_chunk(
                                     {
-                                        "thinking": thinking,
+                                        "thinking": live_thinking,
                                         "content": content,
                                         "tool_calls": calls,
                                         "done": bool(payload.get("done")),
@@ -2432,13 +2794,8 @@ class OllamaClient:
                                 )
                             # ★ 예산을 넘겼으면 **여기서 흐름을 닫는다.** 이미 답이나 도구 호출이
                             #   나오기 시작했으면 건드리지 않는다 — 그 턴은 이미 사고를 끝낸 것이다.
-                            if (
-                                budget
-                                and not budget_hit
-                                and thinking_chars > budget
-                                and not content_parts
-                                and not tool_calls
-                            ):
+                            time_hit = bool(think and thinking_sec >= _THINKING_MAX_SECONDS)
+                            if not content_parts and not tool_calls and (time_hit or (budget and thinking_chars >= budget)):
                                 budget_hit = True
                                 break
                             if repeat_hit:
@@ -2518,14 +2875,17 @@ class OllamaClient:
             if fingerprint not in seen:
                 seen.add(fingerprint)
                 unique_calls.append(call)
+        budget_reason = "repeat" if repeat_hit else "time" if time_hit else "budget"
         if budget_hit or (slow_content and not content_loop and not unique_calls):
             self._log_call(body, final_payload or {}, first_byte, first_token,
-                           cut=("repeat" if repeat_hit else "budget") if budget_hit else "slow_content",
+                           cut=budget_reason if budget_hit else "slow_content",
                            elapsed=time.monotonic() - started,
                            thinking_chars=len("".join(thinking_parts)), content_chars=len("".join(content_parts)))
         if budget_hit and after_budget:
             # 생각을 켠 채 부른 두 번째 호출마저 예산을 넘겼다 — 예전 방식(생각 끔)으로 한 번 더. 안내는 이미 실려 있다.
             with tagged_call(purpose="budget_fallback"):
+                if thinking_resume:
+                    messages = [*messages, self._thinking_budget_nudge(thinking_resume, budget_reason)]
                 fallback = self.chat_messages_stream(
                     messages, tools=tools, temperature=temperature, think=False, on_chunk=on_chunk,
                     model=model, role=role, inference_profile=inference_profile, thinking_char_budget=0,
@@ -2538,7 +2898,7 @@ class OllamaClient:
                     messages,
                     resolved_model=selected,
                     thinking=_drop_repeats("".join(thinking_parts)) if repeat_hit else "".join(thinking_parts),
-                    reason="repeat" if repeat_hit else "budget",
+                    reason=budget_reason,
                     budget=budget,
                     tools=tools,
                     temperature=temperature,
@@ -2547,6 +2907,8 @@ class OllamaClient:
                     role=role,
                     inference_profile=inference_profile,
                     first_pass_sec=round(time.monotonic() - started, 2),
+                    thinking_sec=round(thinking_sec, 2),
+                    original_think=think,
                 )
         if slow_content and not content_loop and not unique_calls:
             with tagged_call(purpose="slow_again"):
@@ -2648,6 +3010,18 @@ class OllamaClient:
     #: 생각을 켠 채 두 번째 호출을 부를 것인가. 실제 판 5/5 실패라 꺼 둔다(2026-10-09).
     _KEEP_THINKING_ON_SECOND_PASS = False
 
+    @staticmethod
+    def _thinking_budget_nudge(tail: str, reason: str) -> dict[str, str]:
+        return {
+            "role": "user",
+            "content": (
+                ("[같은 생각을 되풀이하기 시작했다 — 거기서 끊었다]\n" if reason == "repeat" else "[생각 시간이 다 됐다]\n")
+                + "지금까지 네가 한 생각의 끝부분이다:\n"
+                f"{tail}\n\n"
+                "더 생각하지 말고 지금 바로 다음 도구를 부르거나 최종 답을 내라."
+            ),
+        }
+
     def _answer_after_thinking_budget(
         self,
         messages: list[dict[str, Any]],
@@ -2663,6 +3037,8 @@ class OllamaClient:
         inference_profile: str,
         first_pass_sec: float,
         resolved_model: str = "",
+        thinking_sec: float = 0.0,
+        original_think: bool = True,
     ) -> dict[str, Any]:
         """사고 예산을 넘긴 턴을 **답으로 끝낸다**.
 
@@ -2670,15 +3046,7 @@ class OllamaClient:
         남겨 장부와 화면이 무엇을 보고 결정했는지 볼 수 있게 한다(생각을 지우면 근거가 사라진다).
         """
         tail = thinking[-self._THINKING_SPLICE_CHARS :]
-        nudge = {
-            "role": "user",
-            "content": (
-                ("[같은 생각을 되풀이하기 시작했다 — 거기서 끊었다]\n" if reason == "repeat" else "[생각 시간이 다 됐다]\n")
-                + "지금까지 네가 한 생각의 끝부분이다:\n"
-                f"{tail}\n\n"
-                "더 생각하지 말고 지금 바로 다음 도구를 부르거나 최종 답을 내라."
-            ),
-        }
+        nudge = self._thinking_budget_nudge(tail, reason)
         # ★ 틀이 생각 스위치를 앞머리에 그리는 모델은 **생각을 켠 채** 짧은 예산으로 부른다(`think_moves_the_front`).
         #   끄면 프롬프트가 첫 토큰부터 달라져 대화 전체를 다시 읽는다. 그마저 넘기면 예전 방식으로 떨어진다(`after_budget`) —
         #   지금보다 나빠질 수 있는 폭이 이 짧은 예산만큼으로 묶인다. 그 밖의 모델은 예전 그대로 생각을 끈다.
@@ -2687,13 +3055,15 @@ class OllamaClient:
         #   ★ 같은 날 05:50: 생각을 켠 채 부르는 두 번째 호출은 **기본으로 끈다**(`_KEEP_THINKING_ON_SECOND_PASS`). 실제 판에서
         #     다섯 번 중 다섯 번이 또 예산을 넘겨 예전 방식으로 떨어졌다(숙제 3 넷 · 사람인 하나) — 시간만 더 썼다. 작은 실험
         #     (생각이 이미 결론에 닿은 경우)에서만 됐다. 장치와 시험은 남긴다.
-        front_is_steady = isinstance(self._think_value(resolved_model, role=role, profile=inference_profile, think=True), str)
-        keeps_thinking = (
-            self._KEEP_THINKING_ON_SECOND_PASS and bool(resolved_model) and not front_is_steady
+        native_resume = bool(tail and original_think and self._uses_engine_bridge())
+        keeps_thinking = native_resume or (
+            self._KEEP_THINKING_ON_SECOND_PASS and bool(resolved_model)
+            and not isinstance(self._think_value(resolved_model, role=role, profile=inference_profile, think=True), str)
             and self.think_moves_the_front(resolved_model)
         )
+        resume_args = {"thinking_resume": tail} if native_resume else {}
         second = self.chat_messages_stream(
-            list(messages) + [nudge],
+            messages if native_resume else [*messages, nudge],
             tools=tools,
             temperature=temperature,
             think=keeps_thinking,
@@ -2701,9 +3071,19 @@ class OllamaClient:
             model=model,
             role=role,
             inference_profile=inference_profile,
-            thinking_char_budget=self._SECOND_PASS_THINKING_CHARS if keeps_thinking else 0,
+            thinking_char_budget=(len(tail) + self._SECOND_PASS_THINKING_CHARS if native_resume
+                                  else self._SECOND_PASS_THINKING_CHARS if keeps_thinking else 0),
             after_budget=keeps_thinking,
+            **resume_args,
         )
+        if (native_resume and not second.get("_fell_back_to_no_thinking")
+                and not str(second.get("content") or "").strip() and not second.get("tool_calls")):
+            with tagged_call(purpose="budget_fallback"):
+                second = self.chat_messages_stream(
+                    [*messages, nudge], tools=tools, temperature=temperature, think=False, on_chunk=on_chunk,
+                    model=model, role=role, inference_profile=inference_profile, thinking_char_budget=0,
+                )
+            second["_fell_back_to_no_thinking"] = True
         # ★ 2026-10-03 22시 예약 판(5fa9b74c): 2단째(생각 끔)가 「[생각 시간이 다 됐습니다] …읽어보겠습니다.」 한 문단을 **1만 8천 자**
         #   되풀이했다 — 생각 쪽엔 되풀이 끊기가 있는데 본문 쪽엔 없었다. 같은 문단은 하나로 접고, 우리 안내 표식을 흉내 낸 줄은 지운다.
         if isinstance(second.get("content"), str):
@@ -2716,12 +3096,15 @@ class OllamaClient:
             "budget_chars": budget,
             "thinking_chars": len(thinking),
             "first_pass_sec": first_pass_sec,
+            "thinking_sec": thinking_sec,
+            "budget_sec": _THINKING_MAX_SECONDS,
             "spliced_chars": len(tail),
             # ★ 2026-09-30: 2단째가 **무엇을 냈는지**. QR 판에서 3.8 이 2단째에 8,027 토큰을 내고 도구 0개로 끝났는데
             #   본문이 어디에도 안 남아 「생각을 본문으로 이어 썼다」를 추정으로만 말했다. 다음엔 숫자로 본다.
             "second_pass": {
                 # 생각을 켠 채 불렀나 · 그러고도 넘겨 예전 방식으로 떨어졌나 · 두 번째에 더 한 생각(글자).
                 "kept_thinking": keeps_thinking,
+                "native_resume": native_resume,
                 "fell_back": bool(second.get("_fell_back_to_no_thinking")),
                 "thinking_chars": len(str(second_thinking or "")),
                 "content_chars": len(str(second.get("content") or "")),

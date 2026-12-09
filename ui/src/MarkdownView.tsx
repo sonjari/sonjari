@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { isValidElement, memo, useMemo, type ReactNode } from "react";
 import type { Components } from "react-markdown";
 import ReactMarkdown from "react-markdown";
 import rehypeKatex from "rehype-katex";
@@ -10,6 +10,10 @@ import remarkMath from "remark-math";
 import "katex/dist/katex.min.css";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "./backend";
+import { RunnableCode } from "./runBlock/RunnableCode";
+import { SettingsChips } from "./runBlock/SettingsChips";
+import type { RunApi } from "./runBlock/runApi";
+import { shellOfFence } from "./runBlock/shellFence";
 
 /**
  * 백엔드·모델이 인라인 수식을 `\(...\)`, 블록 수식을 `\[...\]` 로 내보내는 경우가
@@ -122,6 +126,33 @@ const components: Components = {
   },
 };
 
+/** 코드 칸(<pre><code class="language-x">) 에서 언어와 글을 꺼낸다. 꼴이 다르면 null. */
+function fenceOf(children: ReactNode): { lang: string; text: string } | null {
+  const only = Array.isArray(children) ? (children.length === 1 ? children[0] : null) : children;
+  if (!isValidElement(only)) return null;
+  const props = only.props as { className?: string; children?: ReactNode };
+  const lang = /language-([\w+-]+)/.exec(props.className || "")?.[1] || "";
+  const raw = props.children;
+  const text = typeof raw === "string" ? raw : Array.isArray(raw) && raw.every((part) => typeof part === "string") ? raw.join("") : null;
+  return text === null ? null : { lang, text: text.replace(/\n$/, "") };
+}
+
+/**
+ * 끝난 Sonjari 답에서만(`runnable`) 셸 코드 칸에 [복사][▶ 실행] 을 붙인다 (2026-12-07). 사람이 누를 때만 실행된다 —
+ * 모델 쪽 문은 없다(run_api.py). `runApi` 는 시험이 가짜를 넣는 자리다.
+ */
+function componentsFor(runApi: RunApi | undefined, jobId: string | undefined): Components {
+  return {
+    ...components,
+    pre: ({ children, ...rest }) => {
+      const fence = fenceOf(children);
+      const shell = fence ? shellOfFence(fence.lang, fence.text) : "";
+      if (!fence || !shell || !fence.text.trim()) return <pre {...(rest as object)}>{children}</pre>;
+      return <RunnableCode command={fence.text} shell={shell} api={runApi} jobId={jobId} />;
+    },
+  };
+}
+
 /** 답 속 링크를 열 주소로 — `https://` 가 빠진 도메인 주소(`saramin.co.kr/...`)는 붙여 준다. 열 수 없는 것은 빈 문자열. */
 export function externalUrl(href: string | undefined): string {
   const raw = String(href || "").trim();
@@ -134,7 +165,20 @@ export function externalUrl(href: string | undefined): string {
  * ★ 같은 글이면 다시 풀지 않는다 (2026-10-07 대표: 「대화창이 길어질수록 화면이 느리다」). 마크다운 풀기(표·수식 변환 포함)는 비싸고,
  *   작업 화면은 입력 한 글자·답 한 토큰·1초 시계마다 통째로 다시 그린다 — 지난 답 전부를 그때마다 다시 풀고 있었다.
  */
-export const MarkdownView = memo(function MarkdownView({ children, className = "" }: { children: string; className?: string }) {
+export const MarkdownView = memo(function MarkdownView({
+  children, className = "", runnable = false, streaming = false, runApi, runJobId,
+}: {
+  children: string;
+  className?: string;
+  /** 끝난 Sonjari 답일 때만 true — 셸 칸에 ▶ 실행, `ms-settings:` 에 「설정 열기」. 다른 곳(소식 · 튜토리얼 · 사용자 말)은 늘 false. */
+  runnable?: boolean;
+  /** 쓰는 중이면 단추를 붙이지 않는다(글이 아직 자란다). */
+  streaming?: boolean;
+  runApi?: RunApi;
+  runJobId?: string;
+}) {
+  const active = runnable && !streaming;
+  const shownComponents = useMemo(() => (active ? componentsFor(runApi, runJobId) : components), [active, runApi, runJobId]);
   return (
     <div className={`markdown ${className}`.trim()}>
       <ReactMarkdown
@@ -142,10 +186,11 @@ export const MarkdownView = memo(function MarkdownView({ children, className = "
         //   두 물결표 사이가 취소선이 되어 「1/41/8」로 보였다. 취소선은 `~~두 개~~` 일 때만.
         remarkPlugins={[[remarkGfm, { singleTilde: false }], remarkMath, remarkLooseStrong]}
         rehypePlugins={[rehypeKatex]}
-        components={components}
+        components={shownComponents}
       >
         {normalizeJarvisMarkdown(children)}
       </ReactMarkdown>
+      {active && <SettingsChips markdown={children} api={runApi} />}
     </div>
   );
 });

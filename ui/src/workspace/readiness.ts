@@ -29,6 +29,8 @@ export interface HealthOllama {
   context_length?: number;
   /** 모델이 어디서 도나 — `this_pc` · `home_pc`(Satellite). 백엔드 `model_place.current`(11-08). */
   place?: "this_pc" | "home_pc";
+  /** 글 엔진(Ollama ↔ llama.cpp)을 바꾸는 중(12-05). 실패 · 끝난 뒤는 false — 진짜 고장을 가리지 않는다. */
+  engine_switching?: boolean;
 }
 
 export interface AgentGrade {
@@ -52,7 +54,7 @@ export function modelCaution(grade: AgentGrade | null | undefined): string | nul
 }
 
 export interface ReadinessProblem {
-  kind: "ollama_down" | "ollama_starting" | "model_missing" | "home_unreachable" | "home_model_missing";
+  kind: "ollama_down" | "ollama_starting" | "model_missing" | "home_unreachable" | "home_model_missing" | "engine_switching";
   title: string;
   detail: string;
   /** 없으면 누를 것이 없다(저절로 풀린다). */
@@ -66,6 +68,14 @@ export interface ReadinessProblem {
  */
 export function readinessProblem(ollama: HealthOllama | null | undefined): ReadinessProblem | null {
   if (!ollama) return null;
+  // 12-05: 엔진을 바꾸는 동안은 Ollama 가 꺼져 있는 게 정상이다 — 「켜지 못했습니다」 대신 이것을 먼저 말한다.
+  if (ollama.engine_switching) {
+    return {
+      kind: "engine_switching",
+      title: t("엔진 바꾸는 중"),
+      detail: t("끝나면 이 안내는 저절로 사라집니다."),
+    };
+  }
   if (ollama.place === "home_pc") {
     if (!ollama.ok) {
       return {

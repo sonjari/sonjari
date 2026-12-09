@@ -12,18 +12,21 @@
  *                 진짜 부품(`/` 명령 목록 · 「배우는 중」 칸)에 2026-10-28 운영에서 실제로 저장된 위키 검색 레시피(3걸음 · 검증됨)를 흘린다.
  * - smart-fast    처음 설정의 두 카드 — 「똑똑함」 Swift 27B · 「빠름」 Qwen 3.6 2비트. 숫자는 목록(`model_catalog.py`)에 적힌 잰 값만.
  * - notify        윈도우 알림 셋(끝났어요 · 기다려요 · 막혔어요). 그림은 진짜 알림이 쓰는 그림(`src-tauri/icons/notify/`), 문구는 `notify.ts` 의 꼴.
+ * - free-start    (12-07) 머리의 모델 칩이 이 PC 모델에서 「무료 자동 · Kilo」로 바뀌고, 일 하나가 흘러 표가 나온다.
+ *                 값은 12-07 13:39 실제 판(job 38648042)의 기록 그대로 — 면적 · 인구 · 소속 · 20.6초 · 0원. 지어낸 숫자 없음.
+ * - claude-picks-place  (12-07) 클로드가 `model: "free"` 를 골라 맡기면 손자리가 「무료 모델로」 받고, 돌아온 결과에 어디서 했는지가 평이한 말로 붙는다.
  *
  * 예시 장표는 `scripts/build_whats_new_show.py` 가 제품과 같은 길(결 추천 · 결 CSS · 크기 맞춤)로 만든다(`whatsNewShow.fixture.json`).
  * 움직임을 줄인 사람에게는 마지막 모습만 보인다.
  */
 import { lang, t } from "../i18n";
 import { useReducedMotion } from "framer-motion";
-import { Check, FileText, Globe, Hand, Loader2 } from "lucide-react";
+import { Check, Cloud, Cpu, FileText, Globe, Hand, Loader2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { WhatsNewShow as ShowVisual } from "../types";
 import { applyDeckEvent, DeckStage, type DeckState } from "./DeckStage";
 import { withSlideFonts } from "./slideFonts";
-import { useBeats } from "./showKit";
+import { useBeats, useThreads } from "./showKit";
 import { applyLearnEvent, idleLearn, slashMenu, type LearnState } from "../recipeLearn";
 import { RecipeLearnPanel, SlashMenu } from "./RecipeLearnPanel";
 import fixture from "./whatsNewShow.fixture.json";
@@ -48,6 +51,8 @@ export function WhatsNewShowStage({ visual }: { visual: ShowVisual }) {
       {visual.scene === "recipe-learn" && <RecipeLearnScene />}
       {visual.scene === "smart-fast" && <SmartFastScene />}
       {visual.scene === "notify" && <NotifyScene />}
+      {visual.scene === "free-start" && <FreeStartScene />}
+      {visual.scene === "claude-picks-place" && <ClaudePicksPlaceScene />}
     </div>
   );
 }
@@ -413,6 +418,149 @@ function NotifyScene() {
           <p className="wns-toast-body">{shown.body}</p>
           <div className="wns-toast-buttons">{shown.buttons.map((label) => <span key={label}>{label}</span>)}</div>
         </div>
+      )}
+    </div>
+  );
+}
+
+// ── ⑦ 그래픽카드 없이, 깔자마자 무료로 (12-07) ───────────────────────────────────────────
+
+/** 모델 칩 — 이 PC 모델 이름 → 「무료 자동 · Kilo」(구름 표시). 둘을 한 칸에 겹쳐 두고 번갈아 보이게 해서 칩 너비가 흔들리지 않는다. */
+function ModelChip({ free }: { free: boolean }) {
+  return (
+    <span className={`wns-modelchip${free ? " is-free" : ""}`}>
+      <span className="wns-modelchip-a"><Cpu size={12} aria-hidden />qwen4-35b-a3b</span>
+      <span className="wns-modelchip-b"><Cloud size={12} aria-hidden />{t("무료 자동 · Kilo")}</span>
+    </span>
+  );
+}
+
+//              칩 바뀜  일 적음  걸음1  걸음2  걸음3  표    비용
+const FREE_BEATS = [600, 1500, 3300, 4100, 4900, 5800, 6900];
+
+function FreeStartScene() {
+  const [phase] = useBeats(FREE_BEATS, 11000);
+  // 12-07 13:39 실제 판(job 38648042)의 기록 — 값은 한 글자도 지어내지 않았다.
+  const words = t("한국어 위키백과에서 해운대구 문서를 찾아 면적 · 인구 · 소속 광역시를 표로").split(" ");
+  const steps = [t("구글에서 위키백과 찾기"), t("문서 읽기"), t("표로 정리")];
+  const rows: [string, string][] = [
+    [t("면적"), "51.5 km²"],
+    [t("인구"), t("376,448명 (2024년)")],
+    [t("소속 광역시"), t("부산광역시")],
+  ];
+  return (
+    <div className="wns-free">
+      <header className="wns-free-bar">
+        <span>{t("모델")}</span>
+        <ModelChip free={phase >= 1} />
+      </header>
+      <div className="wns-free-body">
+        <section className="wns-free-chat" aria-label={t("앱 대화창")}>
+          {phase >= 2 && (
+            <p className="wns-you wns-free-task">
+              {words.map((word, i) => (
+                <span key={i} className={phase === 2 ? "wns-word is-typing" : "wns-word"} style={{ animationDelay: `${i * 110}ms` }}>{word} </span>
+              ))}
+            </p>
+          )}
+          <ol className="wns-steps">
+            {steps.map((label, i) => {
+              const state = phase < 3 + i ? "wait" : phase === 3 + i ? "on" : "done";
+              return (
+                <li key={label} className={`is-${state}`}>
+                  {state === "done" ? <Check size={13} aria-hidden /> : state === "on" ? <Loader2 size={13} className="spin" aria-hidden /> : <i className="wns-hollow" aria-hidden />}
+                  {label}
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+        <section className={`wns-free-result${phase >= 6 ? " is-on" : ""}`} aria-label={t("결과")}>
+          <p className="wns-free-result-head"><b>{t("해운대구")}</b><span><Globe size={11} aria-hidden />ko.wikipedia.org</span></p>
+          <dl>
+            {rows.map(([name, value], i) => (
+              <div key={name} style={{ transitionDelay: `${i * 140}ms` }}><dt>{name}</dt><dd>{value}</dd></div>
+            ))}
+          </dl>
+        </section>
+      </div>
+      <footer className="wns-free-foot">
+        <small>{t("12-07 실제 판 기록을 다시 보여 주는 예시 화면")}</small>
+        <p className={`wns-free-cost${phase >= 7 ? " is-on" : ""}`}><Check size={14} aria-hidden />{t("20.6초 · 모델 비용 0원")}</p>
+      </footer>
+    </div>
+  );
+}
+
+// ── ⑧ 클로드가 고른다 — 무료로, 아니면 내 PC 로 (12-07) ──────────────────────────────────
+
+//                    카드  고르기 free  실   받음  돌아옴 클로드가 받음
+const PICK_BEATS = [600, 1500, 2600, 3500, 4300, 5700, 6700];
+
+function ClaudePicksPlaceScene() {
+  const [phase] = useBeats(PICK_BEATS, 11000);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const callRef = useRef<HTMLDivElement | null>(null);
+  const gotRef = useRef<HTMLDivElement | null>(null);
+  const [thread] = useThreads(boxRef, [{ from: { ref: callRef, side: "right" }, to: { ref: gotRef, side: "left" } }]);
+  const handed = phase >= 4;
+  const received = phase >= 5;
+  const returned = phase >= 6;
+  return (
+    <div className="wns-hands wns-pick" ref={boxRef}>
+      <section className="wns-human" aria-label={t("클로드 쪽")}>
+        <p className="wns-chip"><i className="wns-dot-claude" aria-hidden />Claude Agent · Sonnet 5.5</p>
+        <p className="wns-you">{t("해운대구 면적 · 인구를 위키백과에서 찾아 표로 만들어 줘")}</p>
+        <div ref={callRef} className={`wns-call${phase >= 1 ? " is-on" : ""}`}>
+          <p className="wns-call-name"><Hand size={13} aria-hidden />sonjari_task</p>
+          <p className="wns-call-row"><code>task</code><span>{t("위키백과에서 해운대구 면적 · 인구 찾기")}</span></p>
+          <div className={`wns-call-row wns-call-model${phase >= 2 ? " is-on" : ""}${phase >= 3 ? " is-chosen" : ""}`}>
+            <code>model</code>
+            <span className="wns-opts">
+              <b className="wns-opt is-local">&quot;local&quot;<small>{t("내 PC")}</small></b>
+              <b className="wns-opt is-free">&quot;free&quot;<small>{t("무료 모델")}</small></b>
+            </span>
+          </div>
+        </div>
+        <p className={`wns-back${phase >= 7 ? " is-on" : ""}`}>
+          <Check size={14} aria-hidden />
+          <span>{t("결과가 돌아왔습니다")} <small>{t("무료 모델로 했습니다")}</small></span>
+        </p>
+      </section>
+
+      <section className="wns-machine" aria-label={t("손자리의 컴퓨터")}>
+        <header className="wns-pc-head"><b>{t("손자리의 컴퓨터")}</b></header>
+        <div ref={gotRef} className={`wns-got${received ? " is-on" : ""}`}>
+          <Hand size={14} aria-hidden />
+          <span>{received ? t("손자리가 받았습니다") : t("기다리는 중")}</span>
+          {received && <small>{t("무료 모델로")}</small>}
+        </div>
+        <p className={`wns-pick-model${received ? " is-on" : ""}`}><ModelChip free /></p>
+        <div className={`wns-browser${received ? " is-on" : ""}`} aria-hidden>
+          <p className="wns-url"><Globe size={11} />ko.wikipedia.org</p>
+          <ul>
+            {[0, 1, 2].map((i) => (
+              <li key={i} className={returned ? "is-read" : received && i === Math.min(2, Math.floor((phase - 5) * 1.5)) ? "is-reading" : ""}>
+                <i /><span style={{ width: `${60 + ((i * 17) % 34)}%` }} />{returned && <Check size={11} />}
+              </li>
+            ))}
+          </ul>
+        </div>
+      </section>
+
+      {thread && (
+        <svg className="wns-thread" aria-hidden>
+          <defs>
+            <linearGradient id="wns-thread-pick" gradientUnits="userSpaceOnUse" x1={thread.x1} y1="0" x2={thread.x2} y2="0">
+              <stop offset="0" stopColor="rgb(var(--origin-claude))" />
+              <stop offset="1" stopColor="rgb(var(--brand-bright))" />
+            </linearGradient>
+          </defs>
+          <path d={thread.d} className="wns-thread-rest" />
+          <path d={thread.d} pathLength={1} className={`wns-thread-go${handed ? " is-on" : ""}`} stroke="url(#wns-thread-pick)" />
+          {handed && !received && <circle r="4.5" className="wns-bead wns-bead-go" style={{ offsetPath: `path("${thread.d}")` }} />}
+          {returned && phase < 7 && <circle r="4.5" className="wns-bead wns-bead-back" style={{ offsetPath: `path("${thread.d}")` }} />}
+        </svg>
       )}
     </div>
   );

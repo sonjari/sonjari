@@ -30,6 +30,7 @@ from itertools import islice
 
 from . import code_checks, code_search
 from .code_index import CodeIndex, SKIP_DIRS
+from .repo_targets import first_read_card
 from .document_reader import DocumentReader, PLAIN_TEXT_EXTENSIONS, SUPPORTED_EXTENSIONS
 from .documents import _UNVERIFIED_CELL, WRITABLE, edit_document, edit_spreadsheet, write_document
 from .readback import readback_report
@@ -69,6 +70,9 @@ SURVEY_READ_CHARS = 15_000
 
 #: 잘린 마크다운에 붙이는 목차의 글자 상한. 본문 한 조각(4만 자)보다 훨씬 작게.
 _HEADINGS_BUDGET_CHARS = 12_000
+#: 문서 쓰기의 형식 별명 → 실제 형식(뜻이 하나뿐인 것만 · 12-08).
+_FORMAT_ALIASES = {"markdown": "md", "text": "txt", "word": "docx", "excel": "xlsx", "powerpoint": "pptx",
+                   "hangul": "hwpx"}
 _DATE_IN_HEADING = re.compile(r"\s*\d{4}-\d{2}-\d{2}\s*")
 
 
@@ -1023,7 +1027,7 @@ def _retry_writable(function: Any, target: str, _error: Any) -> None:
     function(target)
 
 
-def start_preview_server(root: Path):
+def start_preview_server(root: Path, port: int = 0):
     """작업 폴더를 `127.0.0.1` 에만 띄운다 — **연결마다 스레드 하나** (2026-09-29).
 
     ★ 대표 목격: 제품 화면 칸이 흰 화면, 새로고침해도 한참 그대로. 손자리 걸음엔 「스크린샷이 타임아웃 됐습니다」.
@@ -1061,7 +1065,7 @@ def start_preview_server(root: Path):
 
     # ★ 127.0.0.1 만. 0.0.0.0 으로 열면 같은 망의 다른 기기가 이 폴더를 본다.
     server = http.server.ThreadingHTTPServer(
-        ("127.0.0.1", 0), functools.partial(_Handler, directory=str(root))
+        ("127.0.0.1", port), functools.partial(_Handler, directory=str(root))
     )
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True, name="sonjari-preview").start()
@@ -1482,6 +1486,11 @@ _SETTINGS_PAGES: dict[str, str] = {
     "설정 정보": "ms-settings:about", "시스템 정보 설정": "ms-settings:about", "about": "ms-settings:about",
     "설정 > 시스템 > 정보": "ms-settings:about", "시스템 → 정보": "ms-settings:about", "시스템 > 정보": "ms-settings:about",
     "디스플레이 설정": "ms-settings:display", "소리 설정": "ms-settings:sound", "저장소 설정": "ms-settings:storagesense",
+    # (12-07) 답 속 「설정 열기」 단추용 — 여는 것뿐이고 바꾸는 것은 없는 화면만. 사람이 설정에서 직접 바꾼다.
+    "전원 및 절전 설정": "ms-settings:powersleep", "네트워크 설정": "ms-settings:network-status",
+    "블루투스 설정": "ms-settings:bluetooth", "설치된 앱 설정": "ms-settings:appsfeatures",
+    "windows update": "ms-settings:windowsupdate", "기본 앱 설정": "ms-settings:defaultapps",
+    "시작 프로그램 설정": "ms-settings:startupapps", "알림 설정": "ms-settings:notifications",
 }
 
 
@@ -1660,6 +1669,7 @@ class LocalComputerTools:
         # Code 모드에서 사람이 폴더 선택기로 고른 루트만 잡별 작업공간으로 승격한다.
         # 일반 대화의 상대경로는 계속 outputs/workspace/<job>에 격리된다.
         self._code_workspaces: dict[str, Path] = {}
+        self._preview_lock = threading.RLock()
         # 코워크 판의 프로젝트 폴더(2026-10-30 대표) — 이름만 준 새 파일이 결과물 폴더 대신 여기로 간다(`set_project_folder`).
         self._project_folders: dict[str, Path] = {}
         #: 판이 시작될 때 작업 폴더에 **이미 있던** 폴더(루트 기준 상대 경로). 「이 판이 만든 폴더」를 가리는 근거다.
@@ -1996,7 +2006,8 @@ class LocalComputerTools:
             self._function(
                 "local_run_project_command",
                 "선택한 프로젝트 폴더에서 테스트·빌드·정적검사·Git 명령(status·diff·log 와 add·commit·branch·switch)을 실행하고 "
-                "종료 코드와 출력을 검증 근거로 남긴다. 패키지 설치는 프로젝트 가상환경에만 한다(pip install). 그 밖의 셸 명령은 받지 않는다.",
+                "종료 코드와 출력을 검증 근거로 남긴다. 패키지 설치는 프로젝트 가상환경에만 한다(pip install). 그 밖의 셸 명령은 받지 않는다. "
+                "새로 맡긴 코드 판에서는 확인 명령과 같은 Python 또는 Node.js 계열의 작업 폴더 안 스크립트 파일도 직접 실행할 수 있다.",
                 {
                     "path": {
                         "type": "string",
@@ -3606,6 +3617,18 @@ class LocalComputerTools:
         return {"path": str(path), "verified": True, **restored}
 
     @staticmethod
+    def _project_command_program(command: list[str]) -> str:
+        program = Path(command[0]).name.lower()
+        return Path(program).stem if program.endswith((".exe", ".cmd")) else program
+
+    @classmethod
+    def project_command_interpreter(cls, command: list[str]) -> str:
+        program = cls._project_command_program(command) if command else ""
+        if program in {"python", "py"} or program in _PYTHON_MODULES:
+            return "python"
+        return "node" if program == "node" else ""
+
+    @staticmethod
     def _validated_project_command(
         raw: Any, *, root: "Path | None" = None
     ) -> tuple[list[str], list[str]]:
@@ -3666,9 +3689,7 @@ class LocalComputerTools:
                 "`python 스크립트.py` 로 실행해라."
             )
 
-        program = Path(command[0]).name.lower()
-        if program.endswith(".exe") or program.endswith(".cmd"):
-            program = Path(program).stem.lower()
+        program = LocalComputerTools._project_command_program(command)
         # 허용 도구 이름(`ruff`·`mypy` …)도 입구에서 받는다 — 아래에서 우리 파이썬의 `-m` 으로 돌린다. 입구가 따로 막고 있어서
         # 그 분기를 넣고도 노트북에서 `ruff check .` 가 또 `project_command_not_allowed` 였다(2026-09-26, 같은 것을 자르는 두 자리).
         if program not in _PROJECT_COMMANDS and program not in _PYTHON_MODULES:
@@ -3897,16 +3918,23 @@ class LocalComputerTools:
         바깥 AI 가 맡기며 준 확인 명령을 **받는 순간** 검사하려고 있다. 가지를 만들고 20분 일한 뒤에 「그 명령은 못 돌린다」가
         나오면 늦다. 모델이 직접 부를 때와 같은 문(`_validated_project_command` · `names_our_own_install`)이다.
         """
+        display, _ = self._checked_project_invocation(command, root=root)
+        return display
+
+    def _checked_project_invocation(self, command: Any, *, root: Path) -> tuple[list[str], list[str]]:
         label = project_command_label(command)
         if label:
             command = list(PROJECT_COMMAND_LABELS[label])
-        display, _executable = self._validated_project_command(command, root=root)
+        display, executable = self._validated_project_command(command, root=root)
         own = self.names_our_own_install(" ".join(str(part) for part in display))
         if own:
             raise PermissionError(f"own_install_blocked: {own}")
-        return list(display)
+        return display, executable
 
     def run_project_command(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        from . import code_consent
+
+        grant = code_consent.active.get()
         CodeIndex.note_write()  # 저장소가 바뀌었을 수 있다 — 다음 색인 질의는 다시 훑는다(`CodeIndex.FRESH_REUSE_SEC`)
         # ★ `path` 를 안 줘도 **잡에 묶인 작업 폴더**에서 돈다 (2026-09-20). 안 주면
         #   `path_required` 로 막혔는데, 작업 자리는 이미 잡에 묶여 있어 물어볼 필요가 없다.
@@ -3929,7 +3957,8 @@ class LocalComputerTools:
         label = project_command_label(arguments.get("command"))
         if label:
             arguments = {**arguments, "command": list(PROJECT_COMMAND_LABELS[label])}
-        created_venv = self._ensure_project_venv(root, arguments.get("command"))
+        # 위임 호출은 입구에서 가상환경을 포함한 명령을 이미 검증한다. 다시 확인하기 전에 프로세스를 시작하지 않는다.
+        created_venv = self._ensure_project_venv(root, arguments.get("command")) if grant is None else None
         display, executable = self._validated_project_command(arguments.get("command"), root=root)
         # ★ 손자리 자신이 깔린 폴더를 가리키는 명령은 돌리지 않는다(`names_our_own_install`). 프로젝트 명령은 파이썬 한 줄처럼
         #   무엇을 하는지 글로 가를 수 없어서, 가리키기만 해도 막는다 — 그 폴더를 **읽는** 일은 읽기 도구로 한다.
@@ -3987,6 +4016,11 @@ class LocalComputerTools:
         #   시스템 코드페이지로 찍는다. 둘 다 읽으려면 여기서 갈라야 한다.
         # ★ 시간 제한에 걸리면 그 아래 프로세스까지 끝내고 돌아온다 (2026-10-08) — 모델이 쓴 코드의 무한 반복 하나에
         #   일꾼이 통째로 멈추지 않게. `run_captured` 의 설명.
+        if grant is not None and (
+            given_file is not None or not grant.valid(self._job_id(arguments), root)
+            or not grant.permits_project_command(self, arguments, root, display, executable)
+        ):
+            raise PermissionError("outside_delegated_scope")
         exit_code, stdout, stderr, timed_out, secret_notes = self._run_for_model(
             executable, root=root, environment=environment, timeout_sec=timeout_sec,
         )
@@ -4939,6 +4973,11 @@ class LocalComputerTools:
         arguments = self._document_arguments(arguments)
         path = self._resolve_mutation_path(arguments, must_exist=False)
         fmt = str(arguments.get("format") or path.suffix or "").lower().lstrip(".")
+        # ★ 12-08: 모델이 형식 이름을 풀어 쓴다(`markdown` · `word` · `excel`) — 「만들 수 없는 형식」으로 막혀 같은 글을 다시 썼다.
+        #   뜻이 하나뿐인 별명만 실제 형식으로 바꾼다(결정론).
+        fmt = _FORMAT_ALIASES.get(fmt, fmt)
+        if arguments.get("format"):
+            arguments = {**arguments, "format": fmt}
         # ★ 이어 쓰기는 글 형식만 (2026-11-09 · `truncated_call`). 워드 · 한글 · 엑셀은 파일 속이 압축 묶음이라 끝에 붙일 수 없다.
         if arguments.get("append") and fmt not in {"md", "txt"}:
             raise ValueError(
@@ -5534,10 +5573,13 @@ class LocalComputerTools:
             return ""
         try:
             # 1분 안에 끝까지 훑었고 그 뒤 손자리가 아무것도 안 바꿨으면 다시 훑지 않는다(이어 묻는 질문 · `CodeIndex._reused_backlog`).
-            if self.code_index._reused_backlog(resolved) is None:
-                # 모델을 부르기 전 앞단이라 상한이 더 짧다(`CodeIndex.CARD_BUDGET_SEC` — 잰 값과 까닭은 거기).
-                self.code_index.refresh(resolved, on_progress=on_progress,
-                                        budget_sec=self.code_index.CARD_BUDGET_SEC)
+            if not getattr(getattr(self, "config", None), "code_scout_enabled", False):
+                target = first_read_card(resolved, query)
+                if target:
+                    self.code_index.prepare_after_target(resolved)
+                    return target
+            self.code_index.refresh_if_needed(resolved, on_progress=on_progress,
+                                              budget_sec=self.code_index.CARD_BUDGET_SEC)
             return self.code_index.repo_card(resolved, query)
         except Exception:
             # 지도가 없어도 판은 돌아야 한다.
@@ -5711,7 +5753,10 @@ class LocalComputerTools:
                 files.append({"path": item["path"], "ok": False, "error": str(exc)[:200]})
                 blocks.append(f"=== {item['path']} — 못 읽음: {str(exc)[:200]}")
                 continue
-            content = str(got.get("content") or "")[: max(0, budget)]
+            # 보관한 도구 결과(`result://`)는 본문을 `text` 칸에 준다 — `content` 만 보면 늘 빈 칸이었다(12-08 · 0e65ca43).
+            archived = str(item["path"]).startswith("result://")
+            whole = str((got.get("text") if archived else got.get("content")) or "")
+            content = whole[: max(0, budget)]
             # 묶음의 글자 상한에서 잘렸으면 실제로 읽은 전체 범위가 아니다.
             if (item.get("line_start") or item.get("line_end")) and content == got.get("content"):
                 self._remember_edit_range(one, got)
@@ -5719,8 +5764,13 @@ class LocalComputerTools:
             files.append({
                 "path": str(got.get("path") or item["path"]), "ok": True,
                 "line_start": got.get("line_start"), "line_end": got.get("line_end"),
-                "total_lines": got.get("total_lines"), "truncated": bool(got.get("truncated")) or len(content) < len(str(got.get("content") or "")),
+                "total_lines": got.get("total_lines"), "truncated": bool(got.get("truncated")) or len(content) < len(whole),
             })
+            if archived:
+                # 잘렸으면 어디서 이어 읽나 — 묶음 상한에서 잘린 경우는 여기서 이어 읽을 자리를 모르므로 처음 자리를 그대로 준다.
+                files[-1]["next"] = str(got.get("next") or "") if len(content) == len(whole) else str(item["path"])
+                blocks.append(f"=== {files[-1]['path']}\n{content}")
+                continue
             blocks.append(f"=== {files[-1]['path']} (줄 {got.get('line_start')}–{got.get('line_end')})\n{content}")
         read_ok = [entry for entry in files if entry.get("ok")]
         result: dict[str, Any] = {
@@ -5986,16 +6036,12 @@ class LocalComputerTools:
         root = self._mutation_workspace(arguments, create=False).resolve(strict=False)
         if not self._inside(path, root):
             raise PermissionError(f"preview_outside_workspace: {path}")
-        if getattr(self, "_preview", None) is None or self._preview_root != root:
-            self.stop_serving()
-            self._preview = start_preview_server(root)
-            self._preview_root = root
-        port = self._preview.server_address[1]
+        base_url = self.start_workspace_preview(root)
         relative = path.relative_to(root).as_posix()
         served = {
             "action": "local_preview_page",
             "path": str(path),
-            "url": f"http://127.0.0.1:{port}/{relative}",
+            "url": f"{base_url}{relative}",
             "instruction": (
                 "이 주소를 browser_open 으로 열면 화면을 볼 수 있다. "
                 "사람도 오른쪽 컴퓨터 칸에서 같은 화면을 본다."
@@ -6031,17 +6077,32 @@ class LocalComputerTools:
                     newest = (stamp, candidate)
         return newest[1] if newest else None
 
+    def start_workspace_preview(self, root: Path, port: int = 0) -> str:
+        """검증된 작업 폴더의 미리보기를 시작하고 실제로 열린 주소를 돌려준다."""
+        if not root.is_dir():
+            raise FileNotFoundError("preview_workspace_unavailable")
+        with self._preview_lock:
+            current = getattr(self, "_preview", None)
+            if current is None or self._preview_root != root or (port and current.server_port != port):
+                if current is not None and current.server_port == port:
+                    self.stop_serving()
+                server = start_preview_server(root, port)
+                self.stop_serving()
+                self._preview, self._preview_root = server, root
+            return f"http://127.0.0.1:{self._preview.server_port}/"
+
     def stop_serving(self) -> None:
-        server = getattr(self, "_preview", None)
-        if server is None:
-            return
-        try:
-            server.shutdown()
-            server.server_close()
-        except Exception:  # noqa: BLE001 — 못 닫아도 판을 죽이지 않는다
-            pass
-        self._preview = None
-        self._preview_root = None
+        with self._preview_lock:
+            server = getattr(self, "_preview", None)
+            if server is None:
+                return
+            try:
+                server.shutdown()
+                server.server_close()
+            except Exception:  # noqa: BLE001 — 못 닫아도 판을 죽이지 않는다
+                pass
+            self._preview = None
+            self._preview_root = None
 
 
     # ── 진짜 셸 ──────────────────────────────────────────────────────────────

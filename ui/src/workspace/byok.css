@@ -1,0 +1,86 @@
+/* 내 API 키로 빠르게 — 설정 › 모델. xs-* 는 외부 검색 패널과 같이 쓰므로 여기서는 byok-* 만 쓴다. */
+.byok-body { margin: 10px 0 0; padding: 0; border: 0; min-width: 0; display: grid; gap: 16px; }
+.byok-group { display: grid; gap: 8px; }
+.byok-head { margin: 0; font-size: var(--fs-2); font-weight: 600; color: rgb(var(--text-2)); letter-spacing: .01em; }
+/* 카드는 있는 폭을 다 쓴다(auto-fit) — 빈 칸을 남기면 둘뿐인 카드가 좁아져 가격 글이 단어 중간에서 끊겼다(12-07 미리보기). */
+.byok-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; width: 100%; }
+.byok-option { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; min-height: 48px; border: 1px solid rgb(var(--line)); border-radius: 12px; background: rgb(var(--surface-3)); color: rgb(var(--text-3)); font-size: var(--fs-2); line-height: 1.4; cursor: pointer; transition: border-color var(--t-move) var(--ease), background var(--t-move) var(--ease), color var(--t-move) var(--ease); }
+.byok-option:hover { border-color: rgb(var(--line-strong)); }
+.byok-option input { position: absolute; opacity: 0; pointer-events: none; }
+.byok-option::before { content: ""; flex: none; width: 14px; height: 14px; margin-top: 2px; border-radius: 50%; border: 1.5px solid rgb(var(--line-strong)); box-sizing: border-box; }
+.byok-option.on { border-color: rgb(var(--brand)); background: rgb(var(--brand) / .1); color: rgb(var(--text-1)); }
+.byok-option.on::before { border-color: rgb(var(--brand)); background: radial-gradient(circle, rgb(var(--brand)) 0 3.5px, transparent 4px); }
+.byok-option:focus-within { outline: 2px solid rgb(var(--brand)); outline-offset: 1px; }
+.byok-option small { display: block; margin-top: 2px; font-size: 12px; color: rgb(var(--text-4)); line-height: 1.45; word-break: keep-all; }
+.byok-option.on small { color: rgb(var(--text-3)); }
+.byok-adv { justify-self: start; display: inline-flex; align-items: center; gap: 6px; padding: 2px 0; border: 0; background: none; color: rgb(var(--text-4)); font: inherit; font-size: var(--fs-2); cursor: pointer; }
+.byok-adv::before { content: ""; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform var(--t-move) var(--ease); }
+.byok-adv[aria-expanded="true"]::before { transform: rotate(45deg); }
+.byok-adv:hover { color: rgb(var(--text-2)); }
+.byok-adv:focus-visible { outline: 2px solid rgb(var(--brand)); outline-offset: 2px; border-radius: 4px; }
+.byok-fields { display: grid; gap: 10px; max-width: 360px; }
+.byok-fields .settings-note { margin: 0; }
+.byok-field { display: grid; gap: 4px; max-width: 360px; font-size: var(--fs-2); color: rgb(var(--text-3)); }
+.byok-field input { padding: 8px 10px; border: 1px solid rgb(var(--line-strong)); border-radius: var(--r-1); color: rgb(var(--text-1)); background: rgb(var(--surface-3)); font: inherit; font-size: var(--fs-2); }
+.byok-field input:focus-visible { outline: 2px solid rgb(var(--brand)); outline-offset: 1px; }
+.byok-login { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0; }
+.byok-login .settings-note { margin: 0; }
+.byok-consent { display: flex; align-items: flex-start; gap: 10px; margin: 0; padding: 10px 12px; border-radius: 12px; border: 1px solid rgb(var(--line)); background: rgb(var(--surface-2)); font-size: var(--fs-2); line-height: 1.55; color: rgb(var(--text-3)); cursor: pointer; }
+.byok-consent input { flex: none; margin: 3px 0 0; accent-color: rgb(var(--brand)); }
+.byok-consent.warn { border-color: rgb(var(--signal) / .35); background: rgb(var(--signal) / .06); color: rgb(var(--text-2)); }
+.byok-consent:focus-within { outline: 2px solid rgb(var(--brand)); outline-offset: 1px; }
+/* 한 번에 시작(12-07): 크게 두 단추 · 켜지면 한 줄 + 사슬 순서 · 경고는 단추 바로 밑에서 펼쳐진다. */
+.byok-start { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; margin: 10px 0 0; }
+.byok-start-btn { display: grid; gap: 4px; align-content: start; justify-items: start; padding: 14px 16px; min-height: 64px; border: 1px solid rgb(var(--brand)); border-radius: 12px; background: rgb(var(--brand) / .12); color: rgb(var(--text-1)); font: inherit; font-size: var(--fs-2); text-align: left; cursor: pointer; transition: background var(--t-move) var(--ease), border-color var(--t-move) var(--ease); }
+.byok-start-btn strong { font-size: var(--fs-3, 15px); font-weight: 600; }
+.byok-start-btn small { font-size: 12px; line-height: 1.45; color: rgb(var(--text-3)); word-break: keep-all; }
+.byok-start-btn:hover:not(:disabled) { background: rgb(var(--brand) / .2); }
+.byok-start-btn:focus-visible { outline: 2px solid rgb(var(--brand)); outline-offset: 2px; }
+.byok-start-btn:disabled { opacity: .55; cursor: default; }
+.byok-start-btn.quiet { min-height: 0; padding: 8px 12px; border-color: rgb(var(--line-strong)); background: rgb(var(--surface-3)); }
+.byok-start-btn.quiet strong { font-size: var(--fs-2); font-weight: 500; }
+.byok-on { display: grid; gap: 8px; margin: 10px 0 0; padding: 12px 14px; border: 1px solid rgb(var(--brand) / .5); border-radius: 12px; background: rgb(var(--brand) / .08); }
+.byok-on p { margin: 0; }
+.byok-on-line { font-size: var(--fs-2); font-weight: 600; color: rgb(var(--text-1)); }
+.byok-chain { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 0; padding: 0; list-style: none; }
+.byok-chain li { display: inline-flex; align-items: baseline; gap: 6px; padding: 4px 10px; border: 1px solid rgb(var(--line)); border-radius: 999px; background: rgb(var(--surface-3)); font-size: var(--fs-2); color: rgb(var(--text-2)); }
+.byok-chain small { font-size: 11px; color: rgb(var(--text-4)); }
+.byok-cool { font-size: var(--fs-2); color: rgb(var(--signal)); }
+.byok-add { display: flex; flex-wrap: wrap; gap: 8px; }
+.byok-confirm { display: grid; gap: 10px; margin: 10px 0 0; }
+.byok-confirm .byok-consent { cursor: default; }
+.byok-revoke code { padding: 1px 6px; border-radius: 6px; background: rgb(var(--surface-3)); font-size: 12px; }
+
+/* 12-07 세 칸 저울(수평계) — 유리관 안 기포가 내 PC만 · 자동 · 무료 우선 사이를 미끄러진다. 이 PC 쪽 보라(brand) · 클라우드 쪽 하늘. */
+.byok-level { display: grid; gap: 8px; margin-top: 14px; padding: 14px; border: 1px solid rgb(var(--line)); border-radius: 12px; background: rgb(var(--surface-2)); }
+.byok-level .byok-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.byok-level .byok-head small { font-weight: 400; font-size: 12px; color: rgb(var(--text-4)); }
+.byok-vial { position: relative; height: 40px; margin: 6px 4px 0; border-radius: 20px; border: 1px solid rgb(var(--line-strong)); background: linear-gradient(90deg, rgb(var(--brand) / .14), rgb(var(--surface-3)) 45% 55%, rgb(95 184 201 / .14)); box-shadow: inset 0 2px 6px rgb(0 0 0 / .35); }
+.byok-tick { position: absolute; top: 4px; bottom: 4px; width: 2px; margin-left: -1px; border-radius: 1px; background: rgb(var(--line-strong)); }
+.byok-bubble { position: absolute; top: 6px; left: 7%; width: 76px; height: 26px; margin-left: -38px; border-radius: 13px; --tint: var(--brand-rgb, 143 132 245);
+  background: radial-gradient(ellipse at 40% 30%, rgb(255 255 255 / .8) 0%, rgb(255 255 255 / .25) 24%, transparent 60%), rgb(var(--tint) / .85);
+  box-shadow: 0 0 16px rgb(var(--tint) / .45), inset 0 0 0 1px rgb(255 255 255 / .15); transition: left .55s cubic-bezier(.34, 1.45, .5, 1); cursor: grab; }
+.byok-vial[data-level="0"] .byok-bubble { left: 7%; --tint: 143 132 245; }
+.byok-vial[data-level="1"] .byok-bubble { left: 50%; --tint: 165 157 240; }
+.byok-vial[data-level="2"] .byok-bubble { left: 93%; --tint: 95 184 201; }
+.byok-bubble:focus-visible { outline: 2px solid rgb(var(--brand)); outline-offset: 2px; }
+.byok-stops { display: grid; grid-template-columns: repeat(3, 1fr); }
+.byok-stop { display: grid; gap: 1px; padding: 6px 4px; border: 0; border-radius: 8px; background: none; color: rgb(var(--text-3)); font: inherit; font-size: var(--fs-2); cursor: pointer; }
+.byok-stop:nth-child(1) { justify-items: start; text-align: left; } .byok-stop:nth-child(2) { justify-items: center; text-align: center; } .byok-stop:nth-child(3) { justify-items: end; text-align: right; }
+.byok-stop b { font-weight: 600; } .byok-stop small { font-size: 12px; color: rgb(var(--text-4)); }
+.byok-stop[aria-pressed="true"] { color: rgb(var(--text-1)); }
+.byok-stop:disabled { opacity: .45; cursor: not-allowed; }
+.byok-stop:focus-visible { outline: 2px solid rgb(var(--brand)); outline-offset: 1px; }
+.byok-level-say { margin: 0; padding: 10px 12px; border-radius: 10px; background: rgb(var(--surface-3)); font-size: var(--fs-2); line-height: 1.55; color: rgb(var(--text-2)); word-break: keep-all; }
+@media (prefers-reduced-motion: reduce) { .byok-bubble { transition: none; } }
+
+/* 12-08 긴 페이지 구간 고르기 — 저울 밑 한 줄. 새 장식 없이 동의 체크 꼴 + 왼쪽 2px 결(이 PC 보라 → 클라우드 하늘)로
+   「둘이 한 일」만 살짝 말한다. 켜졌을 때만 결이 선다. */
+.byok-pick { position: relative; margin-top: 10px; overflow: hidden; }
+.byok-pick > span { display: grid; gap: 3px; }
+.byok-pick b { font-weight: 600; color: rgb(var(--text-1)); }
+.byok-pick small { font-size: 12px; line-height: 1.5; color: rgb(var(--text-3)); word-break: keep-all; }
+.byok-pick::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 2px; border-radius: 2px;
+  background: linear-gradient(180deg, rgb(var(--brand)), rgb(95 184 201)); opacity: 0; transition: opacity var(--t-move) var(--ease); }
+.byok-pick:has(input:checked)::before { opacity: .9; }
+@media (prefers-reduced-motion: reduce) { .byok-pick::before { transition: none; } }

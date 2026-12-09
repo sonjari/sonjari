@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from .code_runtime import CODE_PACK_MENU
+from .genimage import builtin_image_hint
+from .pack_intent import PACK_OFF, PREFIXES
 
 SCHEMA = {
     "type": "function", "function": {
@@ -17,12 +19,13 @@ SCHEMA = {
 
 
 class PackBridge:
-    def __init__(self, options, schemas, *, late_tools=False, labels=None):
+    def __init__(self, options, schemas, *, late_tools=False, labels=None, direct=None):
         self.late_tools = late_tools
         self.labels = dict(labels or {})
         self.schemas = {item["function"]["name"]: item["function"] for item in schemas}
         self.groups = {key: sorted(names & self.schemas.keys()) for key, names in options.items()
                        if names & self.schemas.keys()}
+        self.direct = {key: sorted(names & self.schemas.keys()) for key, names in (direct or {}).items()}
         self.hidden = {name for names in self.groups.values() for name in names}
 
     def surface(self, schemas):
@@ -50,12 +53,30 @@ class PackBridge:
             return "", {}, {"error": "invalid_pack_arguments"}
         late = (late_names & self.schemas.keys()) - self.hidden if self.late_tools else set()
         if not pack and not tool and "arguments" not in args:
-            return "", {}, {"packs": sorted(self.groups.keys() & enabled), **({"tools": sorted(late)} if late else {})}
+            return "", {}, {"packs": sorted(enabled), **({"tools": sorted(late)} if late else {}),
+                            **builtin_image_hint(self.schemas)}
+        owner = next((key for key, names in (self.groups | self.direct).items() if (tool or pack) in names), "")
+        if owner and owner != pack and owner in enabled:
+            return "", {}, {"pack": owner, "tools": (self.groups | self.direct)[owner],
+                            "instruction": f"{owner} 팩이 켜져 있다. 이 팩의 도구를 사용한다."}
+        if (tool == "gen_image" or pack in {"genimage", "gen_image"}) and "gen_image" in self.schemas:
+            return "", {}, {"builtin_tool": "gen_image", **builtin_image_hint(self.schemas)}
+        if pack in enabled and pack in self.direct:
+            return "", {}, {"tools": self.direct[pack], "instruction": "이 팩은 켜져 있다. 목록에 있는 도구를 직접 호출한다."}
         if not pack and tool in late:
             if "arguments" not in args:
                 return "", {}, {"schema": self.schemas[tool]}
         elif pack not in enabled or pack not in self.groups:
-            return "", {}, {"error": "code_pack_unavailable"}
+            hint = {}
+            if pack in enabled:
+                return "", {}, {"error": "pack_tools_unavailable_here", "packs": sorted(enabled),
+                                "instruction": "팩이 켜져 있다. 현재 기기와 작업 모드에서 쓸 수 있는 도구를 확인한다."}
+            if pack in PREFIXES:
+                hint = {"instruction": PACK_OFF}
+            result = {"error": "code_pack_unavailable", **hint}
+            if enabled:
+                result["packs"] = sorted(enabled)
+            return "", {}, result
         elif tool and tool not in self.groups[pack]:
             return "", {}, {"error": "unknown_pack_tool"}
         if "arguments" in args and (not tool or not isinstance(args["arguments"], dict)

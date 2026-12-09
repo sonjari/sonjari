@@ -50,7 +50,7 @@ def test_every_called_function_is_declared():
     from alture_jarvis.winapi import SIGNATURES
 
     declared = {fn for (_dll, fn) in SIGNATURES}
-    alias = re.compile(r"\b(?:winapi\.(?:user32|kernel32|gdi32|advapi32|ntdll|shlwapi|crypt32)"
+    alias = re.compile(r"\b(?:winapi\.(?:user32|kernel32|gdi32|advapi32|ntdll|shlwapi|crypt32|psapi)"
                        r"|user32|kernel32|gdi32|advapi32|crypt32|self\._user32)\.([A-Z]\w+)\s*\(")
     missing = set()
     for p in _py_files():

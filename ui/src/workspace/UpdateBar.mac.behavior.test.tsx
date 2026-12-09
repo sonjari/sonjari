@@ -57,7 +57,27 @@ it("누르면 흐린 덮개를 띄우고 앱 꾸러미 설치를 부른다 · �
   await act(async () => { button("지금 업데이트")!.click(); });
   expect(invoke).toHaveBeenCalledWith("app_update_install", undefined);
   expect(container.querySelector(".updating-overlay")).toBeTruthy();
-  expect(JSON.parse(window.localStorage.getItem(MAC_UPDATE_KEY) || "{}")).toEqual({ from: "0.4.50", to: "0.4.51", road: "app" });
+  expect(JSON.parse(window.localStorage.getItem(MAC_UPDATE_KEY) || "{}")).toEqual({ from: "0.4.50", to: "0.4.51", road: "app", appFrom: "", appTo: "0.4.51" });
+});
+
+it("(12-07 대표 맥) 앱 단계 뒤 다시 켜지면 앱 판 번호로 성공을 보고, 파이썬 단계가 남았으면 「한 단계 더」 — 「못 했습니다」가 아니다", async () => {
+  window.localStorage.setItem(MAC_UPDATE_KEY, JSON.stringify({ from: "c124e864", to: "078e8add", road: "app", appFrom: "0.4.63", appTo: "0.4.64" }));
+  client.checkUpdate = vi.fn(async () => ({ ok: true, enabled: true, kind: "mac", available: true, road: "python",
+    mine: "c124e864", theirs: "078e8add", app_version: "0.4.64",
+    app: { available: false, ready: false, version: "0.4.64", reason: "" }, python: { available: true, ready: true, build: "078e8add04e5" } })) as never;
+  await act(async () => root.render(<UpdateBar client={client} />));
+  expect(container.textContent).toContain("업데이트했습니다");
+  expect(container.textContent).toContain("0.4.63 → 0.4.64");
+  expect(container.textContent).toContain("마지막 한 단계가 남았습니다");
+  expect(container.textContent).not.toContain("업데이트하지 못했습니다");
+});
+
+it("앱 단계 뒤인데 앱 판 번호가 그대로면 「못 했습니다」", async () => {
+  window.localStorage.setItem(MAC_UPDATE_KEY, JSON.stringify({ from: "c124e864", to: "078e8add", road: "app", appFrom: "0.4.63", appTo: "0.4.64" }));
+  client.checkUpdate = vi.fn(async () => ({ ...appUpdate, mine: "c124e864", app_version: "0.4.63" })) as never;
+  await act(async () => root.render(<UpdateBar client={client} />));
+  expect(container.textContent).toContain("업데이트하지 못했습니다");
+  expect(container.textContent).toContain("0.4.63");
 });
 
 it("설치가 오류를 돌려주면 덮개를 걷고 까닭을 말한다 · 적어 둔 판을 지운다", async () => {

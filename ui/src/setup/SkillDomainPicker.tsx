@@ -17,6 +17,8 @@ export function SkillDomainPicker(props: {
   apply: (domains: string[]) => Promise<SkillDomainsView>;
   compact?: boolean;
   onApplied?: (view: SkillDomainsView) => void;
+  /** 분야를 골랐는데 아직 「이대로 세팅하기」를 안 눌렀는가(12-09). */
+  onPendingChange?: (pending: boolean) => void;
 }) {
   const [view, setView] = useState<SkillDomainsView | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
@@ -73,8 +75,24 @@ export function SkillDomainPicker(props: {
     }
   };
 
+  // 고르고 아직 저장 안 함 — 마법사가 아래 「건너뛰고」를 낮춰 노란 단추가 하나만 보이게 한다.
+  const pending = !!view && picked.length > 0 && dirty;
+  const onPending = props.onPendingChange;
+  useEffect(() => { onPending?.(pending); }, [pending, onPending]);
+
   if (error && !view) return <p className="skill-domain-error" role="alert">{t("스킬 목록을 가져오지 못했습니다:")} {error}</p>;
   if (!view) return <p className="skill-domain-note"><Loader2 size={13} className="spin" /> {t("스킬 목록을 가져오는 중입니다")}</p>;
+
+  const actions = (
+    <div className="skill-domain-actions">
+      <button type="button" className="setup-btn-go" disabled={busy || (!dirty && view.route_enabled === picked.length > 0)}
+        onClick={() => void save()}>
+        {busy ? t("저장하는 중…") : picked.length ? t("이대로 세팅하기") : t("분야 없이 쓰기")}
+      </button>
+      {saved && !dirty && <span className="skill-domain-saved">{t("저장했습니다")}{view.route_enabled ? t(" · 스킬 붙이기 켜짐") : ""}</span>}
+      {error && <span className="skill-domain-error" role="alert">{error}</span>}
+    </div>
+  );
 
   return (
     <div className={`skill-domains${props.compact ? " is-compact" : ""}`}>
@@ -103,6 +121,9 @@ export function SkillDomainPicker(props: {
         ) : (
           <>
             <p className="skill-domain-note">{t("이 스킬")} {chosen.length}{t("개로 세팅하겠습니다. 요청에 맞는 것이 있을 때만 붙습니다.")}</p>
+            {/* ★ 12-09 베타 사용자 회사 PC 다시 설치: 이 단추가 목록 **아래**라 스크롤해야 보였고, 눈에 띄는 노란 「건너뛰고 다음으로」를
+                눌러 고른 분야가 저장 안 된 채 넘어갔다. 고르면 바로 보이게 목록 **위**에 둔다. */}
+            {actions}
             <ul className="skill-domain-list">
               {chosen.map((skill) => (
                 <li key={skill.name}>
@@ -113,14 +134,7 @@ export function SkillDomainPicker(props: {
             </ul>
           </>
         )}
-        <div className="skill-domain-actions">
-          <button type="button" className="setup-btn-go" disabled={busy || (!dirty && view.route_enabled === picked.length > 0)}
-            onClick={() => void save()}>
-            {busy ? t("저장하는 중…") : picked.length ? t("이대로 세팅하기") : t("분야 없이 쓰기")}
-          </button>
-          {saved && !dirty && <span className="skill-domain-saved">{t("저장했습니다")}{view.route_enabled ? t(" · 스킬 붙이기 켜짐") : ""}</span>}
-          {error && <span className="skill-domain-error" role="alert">{error}</span>}
-        </div>
+        {picked.length === 0 && actions}
       </div>
     </div>
   );

@@ -314,6 +314,9 @@ NEUTRAL_TOOLS = frozenset(
         "sonjari_task",
         "sonjari_task_status",
         "sonjari_task_cancel",  # 맡긴 잡을 멈추는 문(2026-11-07) — 잡 안 걸음이 아니다
+        # 「내 API 키로 빠르게」(byok.py · 12-07) 가 키를 넣을 때 그 API 가 도구 부르기를 되는지 떠보는 가짜 도구.
+        # 그 떠보기 한 번에만 보내고 판 안 걸음으로는 절대 안 나온다.
+        "check",
         "sonjari_guide",  # 가이드 본문을 돌려주는 읽기 전용 문(2026-09-17) — 잡이 아니다
         "sonjari_story",  # 서기 카드를 돌려주는 읽기 전용 문(2026-10-21) — 잡이 아니다
         "sonjari_tool",  # 고정 문(2026-11-15) — 바깥 AI 가 본체 도구를 이름으로 부르는 껍데기. 잡 안 걸음으로는 안 나온다
@@ -338,6 +341,9 @@ NEUTRAL_TOOLS = frozenset(
         #   (대상 도구 표시로 갈림) 한쪽으로 세면 분모가 틀어진다 — 실사용 기록이 쌓이면 읽기/쓰기로 나눠 센다.
         "mcp_find", "local_view_image",
         "mcp_call",
+        # 허용된 확장 부르기(2026-12-03 · ADR-SDK-1) — mcp_call 과 같은 까닭: 남이 만든 도구라 읽기/쓰기로 미리 못 가른다.
+        #   가둔 상자 안이라 사용자 파일 · 망에 닿지 않는다. 근거를 읽는 걸음이 아니다.
+        "extension_call",
         "browser_find",
         "browser_wait",
         "browser_screenshot",

@@ -220,9 +220,18 @@ class UiVision:
             ),
         ]
 
+    def _pictures_available(self) -> bool:
+        from .engine_bridge import private_engine
+
+        return not private_engine(self.config) or self.client.reads_pictures() is True
+
+    def _require_picture_input(self) -> None:
+        if not self._pictures_available():
+            raise RuntimeError("image_input_unavailable: browser_snapshot")
+
     @property
     def ollama_tools(self) -> list[dict[str, Any]]:
-        return list(self._definitions)
+        return list(self._definitions) if self._pictures_available() else []
 
     @property
     def names(self) -> set[str]:
@@ -233,6 +242,7 @@ class UiVision:
 
         `ui_verify` 와 같은 규율이다: 잘라서 보고(전체 화면은 축소돼 못 읽는다), 모델은 옮겨 적기만, 판정은 코드.
         """
+        self._require_picture_input()
         ref = str(arguments.get("ref") or "")
         box = arguments.get("box") if isinstance(arguments.get("box"), dict) else None
         if not ref and not box:
@@ -301,6 +311,7 @@ class UiVision:
                     # 보는 것은 L0, 누르는 것만 L1 이다.
                     risk_level=RiskLevel.L1 if name == "ui_click_target" else RiskLevel.L0,
                     handler=handlers[name],
+                    visible_in_catalog=self._pictures_available,
                     enabled=self.config.browser_enabled and (
                         name != "ui_verify" or _verify_enabled()
                     ),
@@ -309,6 +320,7 @@ class UiVision:
 
     # ---- the pick --------------------------------------------------------
     def find(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        self._require_picture_input()
         goal = str(arguments.get("goal") or "").strip()
         if not goal:
             raise ValueError("goal_required")
@@ -405,6 +417,13 @@ class UiVision:
             result = self._pick(goal, annotated, scrolled=looked)
             if result is not None:
                 return result
+            if str(annotated.get("screenshot_failed") or "").startswith("screenshot_unavailable_hidden_tab"):
+                # The exact-name DOM lookup has already run. Scrolling a tab that
+                # cannot render will not supply an image for the next visual pick.
+                raise RuntimeError(
+                    "ui_target_view_unavailable — 이 탭의 화면을 캡처할 수 없습니다. "
+                    "browser_snapshot 또는 browser_find로 대상을 확인하세요."
+                )
             if looked >= _SCROLL_LOOKS:
                 candidates = list(annotated.get("candidates") or [])
                 raise RuntimeError(
@@ -574,6 +593,7 @@ class UiVision:
         판정은 셋이다: 됐다 / 안 됐다 / **모르겠다.** 셋째가 중요하다. 가려져 있거나
         화면 밖이면 모르는 것이고, 모르는 것을 됐다고 적으면 그게 제일 나쁜 보고다.
         """
+        self._require_picture_input()
         claim = str(arguments.get("claim") or "").strip()
         if not claim:
             raise ValueError("claim_required")

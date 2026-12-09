@@ -93,9 +93,22 @@ class CatalogModel:
     #: 그림 부속을 뗀 채(「글만 읽기」) 올렸을 때의 메모리 — 창(토큰) → GB. **잰 것만.** 안 쟀으면 화면과 추천은
     #: `vram_gb − TEXT_ONLY_SAVES_GB` 로 어림한다(`text_only_need`).
     text_only_vram_gb: dict[int, float] = field(default_factory=dict)
+    engine: str = "ollama"
+    measurements: tuple[tuple[str, str], ...] = ()
+    ram_gb: float | None = None
+    primary: bool = False
+    #: 이 모델을 받을 수 있는 가장 낮은 Ollama 판("0.40.21"). 그보다 옛 Ollama 면 **받기 전에** 막는다 — 다 받은 뒤
+    #: 「모르는 구조」로 못 올리면 37GB 를 헛받은 셈이다(12-07 · Ollama Qwen4).
+    min_ollama: str = ""
+    #: 카드보다 큰 MoE 라 **목록 밖 모델과 같은 길**(받은 파일 머리 · `/api/tags` 크기로 판단, 넘치면 램과 나눠 재 보고 받기 ·
+    #: `ram_boost.split_note`)로 고르고 올린다. 목록의 메모리 칸(어림)으로 「안 들어감」이라 막지 않는다(12-07 · Ollama Qwen4).
+    split_moe: bool = False
 
     def public(self) -> dict[str, Any]:
         return {
+            **({"primary": True} if self.primary else {}),
+            **({"engine": self.engine, "measurements": list(self.measurements), "ram_gb": self.ram_gb}
+               if self.engine != "ollama" else {}),
             "key": self.key,
             "name": self.name,
             "vendor": self.vendor,
@@ -137,10 +150,50 @@ class CatalogModel:
             "text_only_tag": TEXT_ONLY_PREFIX + self.key if self.projector_tag else "",
             "text_only_saves_gb": TEXT_ONLY_SAVES_GB if self.projector_tag else 0.0,
             "text_only_vram_gb": {str(ctx): gb for ctx, gb in sorted(self.text_only_vram_gb.items())},
+            **({"min_ollama": self.min_ollama} if self.min_ollama else {}),
         }
 
 
+QWEN4 = CatalogModel(
+    key="qwen4-35b-a3b-iq3xxs", name="Qwen4 35B-A3B · IQ3_XXS", vendor="Alibaba",
+    engine="llamacpp", ollama_tag="", primary=True, status="verified", license="Apache 2.0",
+    download_gb=28.7, ram_gb=11.5, vram_gb={}, chain=None, chain_ctx=None,
+    roles=("chat", "code", "vision"), vision=True, memory_device="RTX 3090",
+    blurb="손자리 llama.cpp 주력 모델. RTX 3090에서 코딩과 브라우저 작업을 검증했습니다.", checked_at="2026-12-05",
+    measurements=(("97.0–102.2 t/s", "글 생성 · RTX 3090 · 100K 창"),
+                  ("3,294 t/s", "긴 프롬프트 읽기 · RTX 3090 · 100K 창"),
+                  ("58.5–82.2 t/s", "16GB 모사 · 전문가 일부 램 · 캐시 3,000 MiB"),
+                  ("1.0–1.4 s", "245,401토큰 문서 후속 답 완료 · 숨긴 숫자 3/3"),
+                  ("13/13", "모의 폼 두 화면 · 저장값과 보존 조건 · 1회"),
+                  ("13/13", "모의 창고 작업표 · 선택 순서와 최종 보관번호 확인 · 1회"),
+                  ("10/10", "동시성 버그 수정 한 과제 · 기존 시험 3개와 독립 시험 7개")),
+    caution="한국어 답에 한자가 섞인 사례가 있습니다. 그림 속 짧은 문자는 두 장 중 한 장을 정확히 읽었습니다.",
+    sources=(r"D:\models\qwen4\g3.txt J1/J2", r"D:\models\qwen4\h.txt H1/H2",
+             r"D:\models\qwen4\moec.txt M2", r"D:\models\qwen4\lc.txt L1", r"D:\models\qwen4\warm1\w2.txt",
+             "docs/인수인계_2026-12-05_코덱스_엔진.ko.md"),
+)
+
+#: ★ 12-07 대표: 「불칸(AMD · 인텔) 입장에서는 불공평하다 — 시험판 달고 먼저 넣자」. llama.cpp 엔진 Qwen4 는 엔비디아 전용이라
+#:   AMD · 인텔 카드와 맥은 Qwen4 를 쓸 길이 없었다. Ollama 공식 라이브러리(`qwen4:35b-a3b` · 0.40.21 에서 지원 · 12-07 확인)로 연다.
+#:   **손자리에서 한 번도 안 쟀다** — 메모리 칸은 받는 크기에서 어림한 값(external 이라 화면이 「추정」 · 「미검증」으로 적는다).
+#:   추천 등급(EXTERNAL_BY_TIER)에는 넣지 않는다 — 고르는 사람만 받는다.
+QWEN4_OLLAMA = CatalogModel(
+    key="qwen4-35b-a3b-ollama", name="Qwen4 35B-A3B · Ollama 시험판", vendor="Alibaba",
+    ollama_tag="qwen4:35b-a3b", download_gb=37.0, vram_gb={32768: 38.0},
+    chain=None, chain_ctx=None, roles=("chat", "vision"), vision=True,
+    blurb="엔비디아가 아닌 그래픽카드(AMD · 인텔)와 맥에서도 Qwen4 를 쓰는 길입니다. 시험판 — 손자리에서 아직 안 쟀습니다.",
+    blurb_mac="맥에서 Qwen4 를 쓰는 길입니다. 받는 크기가 약 37GB 라 통합 메모리 48GB 이상에서만 권합니다. 시험판 — 아직 안 쟀습니다.",
+    status="external", license="Apache 2.0",
+    evidence=("Ollama 공식 라이브러리 qwen4:35b-a3b (약 37GB) · Ollama 0.40.21 릴리스 노트에 Qwen4-35B-A3B 지원",),
+    caution="시험판: 손자리 과제로 속도 · 성공률을 아직 안 쟀습니다. 그래픽카드에 다 안 들어가면 일부를 램으로 돌려 느릴 수 있습니다(램 48GB 이상 권장). "
+            "Ollama 0.40.21 이상이 필요합니다. 엔비디아 RTX 30 · 40 · 50 은 llama.cpp 엔진의 Qwen4 가 더 빠릅니다.",
+    links=(("Ollama", "https://ollama.com/library/qwen4"),),
+    checked_at="2026-12-07", min_ollama="0.40.21", split_moe=True,
+)
+
 CATALOG: tuple[CatalogModel, ...] = (
+    QWEN4,
+    QWEN4_OLLAMA,
     CatalogModel(
         key="gemma4-26b-qat",
         name="Gemma 4 26B (QAT)",
@@ -503,6 +556,18 @@ EXTERNAL_BY_TIER: dict[int, tuple[str, ...]] = {
 }
 
 
+def ollama_at_least(have: str, need: str) -> bool:
+    """Ollama 판 비교 — "0.40.22-rc0" 같은 꼬리는 떼고 숫자만 본다. 판을 모르면 False(받기 전에 막는 쪽)."""
+    def parts(text: str) -> tuple[int, ...] | None:
+        found = re.match(r"^\s*v?(\d+(?:\.\d+)*)", str(text or ""))
+        return tuple(int(x) for x in found.group(1).split(".")) if found else None
+    a, b = parts(have), parts(need)
+    if a is None or b is None:
+        return False
+    size = max(len(a), len(b))
+    return a + (0,) * (size - len(a)) >= b + (0,) * (size - len(b))
+
+
 def tier_for(vram_total_gb: float) -> int:
     """카드 전체 메모리 → 등급. 표기 오차(7.9·11.99GB 등)를 반 GB 까지 봐준다."""
     for tier in TIERS:
@@ -551,7 +616,8 @@ def text_only_key(tag: str) -> str:
     if not bare.startswith(TEXT_ONLY_PREFIX):
         return ""
     key = bare[len(TEXT_ONLY_PREFIX):]
-    return key if by_key(key) is not None else ""
+    model = by_key(key)
+    return key if model and model.engine == "ollama" else ""
 
 
 def is_text_only_name(tag: str) -> bool:
@@ -580,7 +646,9 @@ def text_only_name_for_tag(tag: str) -> str:
 
 def by_tag(tag: str) -> CatalogModel | None:
     wanted = str(tag or "").strip().lower()
-    found = next((model for model in CATALOG if model.ollama_tag.lower() == wanted), None)
+    if not wanted:
+        return None
+    found = next((model for model in CATALOG if model.engine == "ollama" and model.ollama_tag.lower() == wanted), None)
     if found is None:
         key = text_only_key(wanted)
         found = by_key(key) if key else None
@@ -608,7 +676,7 @@ AGENT_PASS_RATE = 0.7
 # ── 목록 밖 모델의 실측 등급 (2026-11-09 대표 결정) ─────────────────────────────────
 #
 # 모델 고르기 화면(CATALOG)에는 넣지 않고 **등급 판정에만** 쓰는 칸이다. 손님 판 목록에 안 뜬다.
-# Strata(Qwen3.8 Flash-Next · 대표 PC 개인용, `scripts/use_strata.ps1`) — 사슬 벤치(조사 → 파일)는 안 돌렸다.
+# Strata(Qwen3.8 Flash-Next · 개발 PC 개인용, `scripts/use_strata.ps1`) — 사슬 벤치(조사 → 파일)는 안 돌렸다.
 #   대신 11-08~11-09 게임 시험의 코드 모드 맡김 21판에서 손자리 스스로 확인 명령을 통과해 끝낸 판이 17판이다
 #   (`generated_reports/bug_guard_game/기록.md` 머리줄로 셈: 5-1~11-2 · 손자리 본체 하네스 후보 17 고치기 포함).
 #   못 끝낸 넷: Mirror(처음 보는 망 부품)를 통째로 맡긴 두 판 ✗ · 내 검사가 틀려 멈춘 두 판(8-2 · 9-2, 코드는 고친 검사로 통과).

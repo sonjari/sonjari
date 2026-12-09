@@ -24,7 +24,7 @@ from typing import Any
 from alture_jarvis.delegation import STATUS_TOOL, partial_work, summarize_job
 
 
-def _failed_job(**over: Any) -> dict[str, Any]:
+def _failed_job(workspace=None, **over: Any) -> dict[str, Any]:
     result: dict[str, Any] = {
         "failed": True,
         "error": "coding_verification_missing",
@@ -41,24 +41,26 @@ def _failed_job(**over: Any) -> dict[str, Any]:
     result.update(over.pop("result", {}))
     job: dict[str, Any] = {
         "id": "j9", "status": "failed", "error": "coding_verification_missing",
-        "payload": {"code_workspace": "C:/Users/u/ws"}, "result": result,
+        "payload": {"code_workspace": str(workspace or "")}, "result": result,
     }
+    if workspace is not None:
+        (workspace / "index.html").touch()
     job.update(over)
     return job
 
 
-def test_a_failed_job_still_reports_the_files_it_made() -> None:
-    summary = summarize_job(_failed_job())
+def test_a_failed_job_still_reports_the_files_it_made(tmp_path) -> None:
+    summary = summarize_job(_failed_job(tmp_path))
 
     assert summary["status"] == "failed"  # 상태는 그대로 — 호스트의 오류 표시가 유지된다
     assert summary["error"] == "coding_verification_missing"
     assert summary["files"] == ["index.html"]
-    assert summary["workspace"] == "C:/Users/u/ws"  # 상대 경로가 어디 기준인지
+    assert summary["workspace"] == str(tmp_path)  # 상대 경로가 어디 기준인지
     assert summary["stopped"] == {"verified": False, "mutated": True, "coding_pushbacks": 2}
 
 
-def test_the_message_says_the_files_were_not_verified() -> None:
-    message = summarize_job(_failed_job())["message"]
+def test_the_message_says_the_files_were_not_verified(tmp_path) -> None:
+    message = summarize_job(_failed_job(tmp_path))["message"]
 
     assert "검증" in message and "검증되지 않은" in message
 
@@ -86,8 +88,10 @@ def test_a_failure_without_files_does_not_pretend_there_is_work() -> None:
     assert "만든 파일 없음" in summary["message"]
 
 
-def test_resume_shows_what_was_done_and_where_it_was_blocked() -> None:
-    resume = summarize_job(_failed_job())["resume"]
+def test_resume_shows_what_was_done_and_where_it_was_blocked(tmp_path) -> None:
+    job = _failed_job(tmp_path)
+    job["result"]["partial"]["files"].append("removed.html")
+    resume = summarize_job(job)["resume"]
 
     assert "local_write_file ×1" in resume["did"]
     assert resume["files"] == ["index.html"]
@@ -171,7 +175,7 @@ def test_partial_work_survives_a_step_that_cannot_be_read() -> None:
 
 # --- 실제 실패 기록 경로 -----------------------------------------------------
 
-def test_the_failure_trace_stores_the_partial_work_in_the_job_result() -> None:
+def test_the_failure_trace_stores_the_partial_work_in_the_job_result(tmp_path) -> None:
     """복원 함수만 있고 실패 기록이 안 부르면 아무 일도 안 일어난다(이 저장소가 여섯 번 겪은 모양)."""
     from alture_jarvis.runtime import JarvisRuntime
 
@@ -200,7 +204,9 @@ def test_the_failure_trace_stores_the_partial_work_in_the_job_result() -> None:
     assert saved["partial"]["files"] == ["index.html"]
     assert saved["diagnosis"]["verified"] is False
     # 그리고 그 기록이 그대로 호스트 요약이 된다.
-    summary = summarize_job({"id": "j1", "status": "failed", "error": "coding_verification_missing", "result": saved})
+    (tmp_path / "index.html").touch()
+    summary = summarize_job({"id": "j1", "status": "failed", "error": "coding_verification_missing", "result": saved,
+                             "payload": {"code_workspace": str(tmp_path)}})
     assert summary["files"] == ["index.html"]
     assert "검증되지 않은" in summary["message"]
 
@@ -211,14 +217,16 @@ def test_the_runtime_calls_the_restorer() -> None:
     assert "partial_work(" in inspect.getsource(JarvisRuntime._attach_failure_trace)
 
 
-def test_a_job_the_user_stopped_reports_its_files_as_unchecked() -> None:
+def test_a_job_the_user_stopped_reports_its_files_as_unchecked(tmp_path) -> None:
     """사람이 멈춘 판(2026-09-30 e7dd3831) — 41걸음·엑셀 1개를 만들었는데 `steps: 0`·파일 없음으로 돌아갔다.
 
     멈춘 판도 파일·걸음을 돌려주되, 끝까지 검사하지 않았다는 것을 먼저 말한다(그 엑셀은 5행 중 1행만 원문과 맞았다).
     """
+    path = tmp_path / "result.xlsx"
+    path.touch()
     job = _failed_job(status="cancelled", error="", result={
         "failed": False, "cancelled": True, "error": "", "diagnosis": {},
-        "partial": {"files": [r"C:\Users\u\Documents\JARVIS\초기_마케팅_회고_5건.xlsx"], "sources": ["https://tiiny.host/blog/first-paying-users/"]},
+        "partial": {"files": [str(path)], "sources": ["https://tiiny.host/blog/first-paying-users/"]},
     })
     job["payload"] = {}
 

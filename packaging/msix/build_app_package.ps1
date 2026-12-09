@@ -189,8 +189,10 @@ $storeEx = & $VenvPython (Join-Path $Here "store_exclusions.py") $lib 2>&1 | Out
 Write-Host $storeEx
 if ($LASTEXITCODE -ne 0) { throw "store exclusions failed - see above" }
 # NOT alture_jarvis.api: importing it builds a runtime and writes a token/db under %LOCALAPPDATA% (seen 2026-09-15).
-$check = & (Join-Path $py "python.exe") -c "import alture_jarvis, alture_jarvis.runtime, alture_jarvis.mcp_server; print(alture_jarvis.__file__)" 2>&1 | Out-String
+# 2026-12-08: engine_api is imported by api.py at backend start; 0.4.66 died on its psutil import and this line did not look.
+$check = & (Join-Path $py "python.exe") -c "import alture_jarvis, alture_jarvis.runtime, alture_jarvis.mcp_server, alture_jarvis.engine_api, alture_jarvis.engine_runtime; print(alture_jarvis.__file__)" 2>&1 | Out-String
 Write-Host "bundled python import: $check"
+if ($LASTEXITCODE -ne 0) { throw "bundled python cannot import the backend modules - see above" }
 # 2026-09-16: the build only checked "does our own code import" and playwright was silently excluded - the shipped
 # app answered "No module named 'playwright'" on the first web task. Now the bundled python imports EVERYTHING the
 # product needs; a missing required module fails the build here instead of in the user's hands.
@@ -246,3 +248,14 @@ Write-Host "makeappx exit=$packExit"
 if ($packExit -ne 0 -or -not (Test-Path $msix)) { Write-Host $packLog; throw "makeappx pack failed (exit $packExit) - no package was written" }
 $size = (Get-ChildItem $App -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
 Write-Host ("layout {0:N0} MB, msix {1:N0} MB" -f $size, ((Get-Item $msix -ErrorAction SilentlyContinue).Length / 1MB))
+# 2026-12-05: store_upload kept every old package and filled the C: drive. After a successful -Store build keep only the
+# 3 most recently modified *.msix there and delete the rest (skipped when the folder is missing).
+if ($Store) {
+    $uploadDir = "C:\RoboMetaFit\tools\store_upload"
+    if (Test-Path $uploadDir) {
+        Get-ChildItem $uploadDir -Filter *.msix -File | Sort-Object LastWriteTime -Descending | Select-Object -Skip 3 | ForEach-Object {
+            Write-Host "store_upload: removing old package $($_.Name)"
+            Remove-Item $_.FullName -Force
+        }
+    }
+}

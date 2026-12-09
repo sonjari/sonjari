@@ -179,6 +179,17 @@ def _trailing_stage_refusals(steps: list[dict[str, Any]]) -> int:
     return count
 
 
+def _stage_search_stalled(steps: list[dict[str, Any]]) -> bool:
+    """같은 검색 손이 실행도 못 한 채 세 번 막히면 같은 답을 또 보낼 차례가 아니다."""
+    tail = steps[-3:]
+    if len(tail) != 3:
+        return False
+    tool = tail[-1].get("tool")
+    return tool in {"browser_search", "browser_site_search"} and all(
+        step.get("tool") == tool and not step.get("ok") and step.get("error") == _STAGE_REFUSAL for step in tail
+    )
+
+
 #: 명령을 도는 손. 모델이 여기 **다른 도구의 이름**을 명령으로 넣는 일이 있다.
 _COMMAND_RUNNERS = frozenset({"local_run_project_command", "local_run_shell"})
 
@@ -658,12 +669,33 @@ def _fallback_clauses(text: str, limit: int = 3) -> list[str]:
 
 
 def _unkeepable_notice(observation: dict[str, Any], asked: str) -> dict[str, Any]:
-    """도구가 「이 지시는 이 PC 에서 못 지킨다」를 관측했으면(지역 주소로 바뀜) **요청에 적힌 대안**을 같이 댄다 (2026-10-02 협업 1차).
-
-    도구의 안내만으로는 「대안이 있으면 따르라」까지다 — 대안이 무엇인지는 요청 안에 있고, 모델은 그걸 찾아 쓰지 않고 같은 주소를
-    다섯 번 열었다. 대안 문장을 그대로 옮겨 준다(지어내지 않는다). 요청에 대안이 없으면 도구 안내 그대로 둔다.
-    """
+    """조사 중 팝업에 막힌 클릭과 지역 리디렉션에 다음에 시도할 수 있는 방법을 덧붙인다."""
     payload = observation.get("result")
+    if (observation.get("tool") == "browser_click" and observation.get("ok") is False
+            and str(observation.get("error") or "").startswith(
+                ("browser_popup_blocking:", "browser_click_intercepted_inside_dialog:"))):
+        from .attention import classify
+        from .plan import extract
+        from .tool_roster import _is_web_research_job
+
+        if classify(observation) is not None or (isinstance(payload, dict) and payload.get("next_tool")):
+            return observation
+        requirements = extract(asked)
+        if not any(item.kind == "artifact" for item in requirements):
+            return observation
+        research_requested = bool(re.search(r"조사[해하]|\bresearch\b", asked, re.I))
+        if _is_web_research_job(requirements, asked, declared=research_requested):
+            details = dict(payload) if isinstance(payload, dict) else {}
+            note = ("조사 중 클릭이 팝업에 막혔다. 같은 창을 계속 누르기 전에, "
+                    "이미 보이는 공개 목록을 browser_extract로 읽고 필요한 항목과 상세 링크가 있는지 확인하라. "
+                    "표의 값을 옮길 때는 browser_extract(table=0)으로 보이는 표를 찾고 "
+                    "해당 표 번호로 읽어 같은 행의 값끼리 옮겨라. "
+                    "로그인·동의·권한이 필요한 내용은 사람이 처리할 때까지 두고, 확인한 값만 파일에 넣어라.")
+            if observation["error"].startswith("browser_popup_blocking:"):
+                note += (" 현재 화면에 요청한 목록이 없으면 직전 검색 결과를 확인하라. 이미 받은 결과 중 제목이나 "
+                         "주소가 요청과 맞는 항목은 browser_open_result로 열 수 있다. 순위를 추측하지 마라.")
+            details["instruction"] = (note + " " + str(details.get("instruction") or "")).strip()
+            return {**observation, "result": details}
     if not isinstance(payload, dict) or not payload.get("locale_redirect"):
         return observation
     clauses = _fallback_clauses(asked)

@@ -61,7 +61,7 @@ export const MessageView = memo(function MessageView({
     : null;
   // ★ 답이 기댄 페이지(대표사진 · 2026-10-18 대표 결정). 안착한 답에만 — 끝내지 못한 판의 메모 · 기억으로 쓴 답(0걸음)에는
   //   기댄 페이지가 없다. 그 판 번호(`metadata.job_id`)가 없는 옛 기록도 그리지 않는다.
-  const showcaseJob = message.role === "assistant" && !unfinished && !fromMemory && typeof message.metadata?.job_id === "string"
+  const answeredJob = message.role === "assistant" && !unfinished && !fromMemory && typeof message.metadata?.job_id === "string"
     ? message.metadata.job_id
     : "";
   // ★ 앱 안의 Claude Agent 가 쓴 답 (2026-10-26) — 이름은 「Claude Agent · Sonnet 5.5」, 표식은 주황 점(공식 로고는 안 씀), 끝에 영수증 줄.
@@ -101,7 +101,7 @@ export const MessageView = memo(function MessageView({
             <span>{unfinishedText}</span>
             {onContinue && <button type="button" onClick={onContinue}>{t("이어서 하기")}</button>}
           </p>
-        ) : message.role === "assistant" ? <MarkdownView className="workspace-markdown">{answer.body}</MarkdownView> : <p>{shownContent}</p>}
+        ) : message.role === "assistant" ? <div data-turn-render={String(message.metadata?.job_id || "")} data-turn-kind="answer"><MarkdownView className="workspace-markdown" runnable={!byClaude && !fromMemory} runJobId={answeredJob || undefined}>{answer.body}</MarkdownView></div> : <p>{shownContent}</p>}
         {quickReplies.length > 0 && (
           <div className="message-quick-replies" role="group" aria-label={t("바로 답하기")}>
             {quickReplies.map((item) => (
@@ -109,7 +109,7 @@ export const MessageView = memo(function MessageView({
             ))}
           </div>
         )}
-        {showcase && showcaseJob && <ShowcaseStrip jobId={showcaseJob} source={showcase} />}
+        {showcase && answeredJob && <ShowcaseStrip jobId={answeredJob} source={showcase} />}
         {answer.checks.length > 0 && (
           <details className="message-checks">
             <summary>{t("확인할 것 {0}", answer.checks.length)}</summary>

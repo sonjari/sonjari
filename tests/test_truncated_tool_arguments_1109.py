@@ -142,6 +142,79 @@ def test_a_missing_path_without_a_cut_still_goes_to_the_tool(tmp_path: Path) -> 
     assert "path_required" in model.seen[0]
 
 
+# ── 잘린 글 건지기 (2026-12-08 · 끔 판 4181a403: 8,192토큰 · 147초어치를 통째로 버림) ─────────────────
+
+
+_LONG = "# 16GB 실측\n\n" + "".join(f"| 행 {i} | RTX 4080 | 9 tok/s |\n" for i in range(80))
+
+
+def _cut_raw(path: str = "실측.md", extra: str = "") -> str:
+    import json as _json
+    body = _json.dumps(_LONG, ensure_ascii=False)[1:-1]
+    return '{"path": "' + path + '"' + extra + ', "text": "' + body[: len(body) - 7]  # 따옴표 · 괄호 없이 중간에서 끊김
+
+
+def test_salvage_takes_path_and_the_whole_lines_before_the_cut() -> None:
+    from alture_jarvis.truncated_call import salvage_arguments
+    got = salvage_arguments("local_write_document", _cut_raw())
+    assert got and got["path"] == "실측.md"
+    assert got["text"].endswith("\n") and _LONG.startswith(got["text"])
+    assert len(got["text"]) > len(_LONG) - 60
+
+
+def test_salvage_refuses_binary_documents_and_short_or_pathless_text() -> None:
+    from alture_jarvis.truncated_call import salvage_arguments
+    assert salvage_arguments("local_write_document", _cut_raw("실측.docx")) is None
+    assert salvage_arguments("local_write_document", _cut_raw("실측", ', "format": "docx"')) is None
+    assert salvage_arguments("local_write_document", '{"text": "' + "가" * 2000) is None
+    assert salvage_arguments("local_write_document", '{"path": "a.md", "text": "짧다') is None
+    assert salvage_arguments("browser_open", _cut_raw()) is None
+
+
+def test_bridge_keeps_the_raw_text_of_a_cut_call() -> None:
+    from alture_jarvis.engine_bridge import codec
+    raw = _cut_raw()
+    function = codec()._function("local_write_document", raw)
+    assert function["arguments"] == {} and function["arguments_raw"] == raw
+    assert "arguments_raw" not in codec()._function("local_write_document", '{"path": "a.md"}')
+
+
+def test_a_cut_write_is_salvaged_and_the_model_hears_where_to_continue(tmp_path: Path) -> None:
+    raw = _cut_raw()
+    first = {"role": "assistant", "content": "", "_metrics": dict(_CUT),
+             "tool_calls": [{"function": {"name": "local_write_document", "arguments": {}, "arguments_raw": raw}}]}
+    _result, gateway, model = _run(tmp_path, first)
+
+    assert gateway.calls and gateway.calls[0][0] == "local_write_document", "건진 앞부분을 써야 한다"
+    written = gateway.calls[0][1]
+    assert written["path"] == "실측.md" and _LONG.startswith(written["text"]) and len(written["text"]) > 1000
+    told = model.seen[0]
+    assert "append: true" in told and "실측.md" in told and "tool_arguments_truncated" not in told
+
+
+def test_decline_reason_names_why_nothing_was_salvaged() -> None:
+    from alture_jarvis.truncated_call import salvage_decline_reason
+    assert salvage_decline_reason("local_write_document", _cut_raw()) == ""
+    assert salvage_decline_reason("local_write_document", _cut_raw("실측.docx")) == "not_text_format:docx"
+    assert salvage_decline_reason("local_write_document", '{"text": "' + "가" * 2000) == "no_path"
+    assert salvage_decline_reason("local_write_document", "") == "no_raw"
+    assert salvage_decline_reason("local_write_document", '{"path": "a.md", "content": "' + "가" * 900) == "no_text"
+    assert salvage_decline_reason("browser_open", _cut_raw()) == "tool_not_appendable"
+
+
+def test_a_cut_write_that_cannot_be_salvaged_leaves_its_reason_and_raw_on_disk(tmp_path: Path) -> None:
+    """12-08 a820601e 12걸음: 운영 판에서만 안 건져졌는데 원문이 어디에도 없어 까닭을 못 갈랐다."""
+    import json as _json
+    raw = _cut_raw("실측.docx")
+    first = {"role": "assistant", "content": "", "_metrics": dict(_CUT),
+             "tool_calls": [{"function": {"name": "local_write_document", "arguments": {}, "arguments_raw": raw}}]}
+    _run(tmp_path, first)
+    lines = (tmp_path / "data" / "truncated_calls.jsonl").read_text(encoding="utf-8").splitlines()
+    got = _json.loads(lines[0])
+    assert got["reason"] == "not_text_format:docx" and got["raw_len"] == len(raw)
+    assert got["raw_head"].startswith('{"path": "실측.docx"') and got["has_arguments_raw"] is True
+
+
 # ── 이어 쓰기 ────────────────────────────────────────────────────────────────────
 
 

@@ -25,7 +25,7 @@ def host(tmp_path, events=None):
     clock = Clock()
     seen = events if events is not None else []
     return pairing.PairingHost(tmp_path, publish=lambda e, p: seen.append((e, p)), clock=clock,
-                               info=lambda: {"name": "DONGJU-PC", "gpu": "RTX 3090 24GB", "version": "x"}), clock, seen
+                               info=lambda: {"name": "HOME-PC", "gpu": "RTX 3090 24GB", "version": "x"}), clock, seen
 
 
 def test_code_goes_to_the_home_screen_not_to_the_asker(tmp_path):
@@ -44,7 +44,7 @@ def test_right_code_gives_a_device_token_kept_only_as_a_hash(tmp_path):
     rid = h.request("mac-mini", "dev-1")["request_id"]
     code = h.pending()[0]["code"]
     done = h.confirm(rid, code)
-    assert done["ok"] and len(done["token"]) >= 40 and done["home_name"] == "DONGJU-PC"
+    assert done["ok"] and len(done["token"]) >= 40 and done["home_name"] == "HOME-PC"
     stored = (tmp_path / pairing.DEVICES_FILE).read_text(encoding="utf-8")
     assert done["token"] not in stored and pairing._hash(done["token"]) in stored
     assert h.verify(done["token"])["device_id"] == "dev-1"
@@ -120,7 +120,7 @@ def test_subnet_scan_stays_inside_a_private_slash24():
 
 
 def test_paired_mac_uses_the_relay_and_the_home_model(tmp_path):
-    pairing.save_home(tmp_path, {"address": "192.0.2.10:8091", "name": "DONGJU-PC", "home_model": "swift:27b", "home_ctx": 131072})
+    pairing.save_home(tmp_path, {"address": "192.0.2.10:8091", "name": "HOME-PC", "home_model": "swift:27b", "home_ctx": 131072})
     config = JarvisConfig(data_dir=tmp_path, model_roles={"chat": "local-model"}, ollama_num_ctx=32768)
     model_place.forget_cache(config)
     assert model_place.home_url(config) == "http://127.0.0.1:8091/v1/home-llm"
@@ -136,7 +136,7 @@ def test_paired_mac_uses_the_relay_and_the_home_model(tmp_path):
 
 
 def test_a_paired_device_becomes_a_child_on_next_start(tmp_path, monkeypatch):
-    pairing.save_home(tmp_path, {"address": "192.0.2.10:8091", "name": "DONGJU-PC", "home_model": "swift:27b"})
+    pairing.save_home(tmp_path, {"address": "192.0.2.10:8091", "name": "HOME-PC", "home_model": "swift:27b"})
     monkeypatch.setenv("JARVIS_DATA_DIR", str(tmp_path))
     config = JarvisConfig.from_env()
     assert str(config.data_dir) == str(tmp_path)

@@ -57,7 +57,8 @@ export function updateFailureText(error: string | undefined): string {
  * 앱 꾸러미를 바꾸면 이 화면은 통째로 죽었다 다시 켜지므로 기억할 곳이 화면 밖에 있어야 한다.
  */
 export const MAC_UPDATE_KEY = "sonjari.macUpdate.pending";
-type MacPending = { from: string; to: string; road: "app" | "python" };
+// appFrom/appTo: 앱 꾸러미 단계는 「앱 판 번호」로 성공을 본다(12-07 대표 맥: 앱은 0.4.64 로 바뀌었는데 파이썬 판 번호로 견줘 「못 했습니다」가 떴다).
+type MacPending = { from: string; to: string; road: "app" | "python"; appFrom?: string; appTo?: string };
 type MacPhase = "idle" | "updating" | "failed" | "stuck";
 
 function readPending(): MacPending | null {
@@ -88,7 +89,7 @@ export function UpdateBar({ client, storePollMs = STORE_RESULT_POLL_MS }: { clie
   const [note, setNote] = useState("");
   const [storePhase, setStorePhase] = useState<StorePhase>("idle");
   const [macPhase, setMacPhase] = useState<MacPhase>("idle");
-  const [macDone, setMacDone] = useState<{ ok: boolean; from: string; to: string; now: string } | null>(null);
+  const [macDone, setMacDone] = useState<{ ok: boolean; from: string; to: string; now: string; more?: boolean } | null>(null);
   const alive = useRef(true);
   const macBusy = useRef(false);
   useEffect(() => { macBusy.current = macPhase === "updating"; }, [macPhase]);
@@ -111,7 +112,15 @@ export function UpdateBar({ client, storePollMs = STORE_RESULT_POLL_MS }: { clie
       if (pending) {
         writePending(null);
         const now = String(next.mine || "");
-        setMacDone({ ok: Boolean(now) && now === pending.to, from: pending.from, to: pending.to, now });
+        const appNow = String((next as { app_version?: string }).app_version || "");
+        if (pending.road === "app" && pending.appTo) {
+          // 앱 꾸러미 단계 — 앱 판 번호가 바뀌었으면 성공. 파이썬 묶음이 남았으면 「한 단계 더」(다음 막대가 그 단추를 보인다).
+          const ok = appNow === pending.appTo;
+          const more = ok && next.available === true && next.road === "python";
+          setMacDone({ ok, from: pending.appFrom || pending.from, to: pending.appTo, now: ok ? appNow : (appNow || now), more });
+        } else {
+          setMacDone({ ok: Boolean(now) && now === pending.to, from: pending.from, to: pending.to, now });
+        }
       }
     } catch {
       // 본체가 꺼져 있는 것은 흔한 일이다. 그때마다 빨간 것을 띄우면
@@ -224,7 +233,9 @@ export function UpdateBar({ client, storePollMs = STORE_RESULT_POLL_MS }: { clie
   const applyMac = async () => {
     if (!client || !status?.theirs || (status.road !== "app" && status.road !== "python")) return;
     const road = status.road;
-    writePending({ from: status.mine, to: status.theirs, road });
+    const appFrom = String((status as { app_version?: string }).app_version || "");
+    writePending({ from: status.mine, to: status.theirs, road,
+      ...(road === "app" ? { appFrom, appTo: String(status.app?.version || "") } : {}) });
     setNote("");
     macBusy.current = true;
     setMacPhase("updating");
@@ -286,7 +297,9 @@ export function UpdateBar({ client, storePollMs = STORE_RESULT_POLL_MS }: { clie
           {macDone.ok ? <Check size={14} /> : <AlertTriangle size={14} />}
           <b>{macDone.ok ? t("업데이트했습니다") : t("업데이트하지 못했습니다")}</b>
           <span>
-            {macDone.ok ? `${macDone.from} → ${macDone.to}`
+            {macDone.ok ? (macDone.more
+              ? `${macDone.from} → ${macDone.to} · ${t("마지막 한 단계가 남았습니다 — 「알겠습니다」 뒤 「지금 업데이트」를 한 번 더 눌러 주세요")}`
+              : `${macDone.from} → ${macDone.to}`)
               : t("지금은 {0} 입니다. 설치 페이지에서 새 버전을 직접 받아 주세요", macDone.now || macDone.from)}
           </span>
           <button onClick={() => setMacDone(null)}>{t("알겠습니다")}</button>

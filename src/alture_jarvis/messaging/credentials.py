@@ -81,16 +81,15 @@ class WindowsCredentialStore:
 class MacKeychainStore:
     """맥 로그인 키체인의 일반 암호 하나(2026-11-03 맥판) — 「키체인 접근」 앱에서 서비스 이름 `Sonjari/…` 로 보인다.
 
-    `security` 명령을 쓴다. 쓸 때 비밀이 명령줄 인자로 잠깐 지나간다(같은 맥의 프로세스 목록) — 파일에 평문으로 두는 것보다 낫고,
-    프레임워크를 직접 부르는 것은 다음 판 몫으로 둔다.
+    `security -i` 표준 입력으로 키 데이터를 보내 프로세스 인자에 남기지 않는다.
     """
 
     ACCOUNT = "sonjari"
 
-    def _run(self, *args: str) -> "subprocess.CompletedProcess[str]":
+    def _run(self, *args: str, stdin: str | None = None) -> "subprocess.CompletedProcess[str]":
         import subprocess
 
-        return subprocess.run(["/usr/bin/security", *args], capture_output=True, text=True, timeout=15,
+        return subprocess.run(["/usr/bin/security", *args], input=stdin, capture_output=True, text=True, timeout=15,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     def read(self, target: str) -> str | None:
@@ -102,9 +101,16 @@ class MacKeychainStore:
         return (done.stdout or "").strip() or None
 
     def write(self, target: str, secret: str) -> None:
-        done = self._run("add-generic-password", "-U", "-s", target, "-a", self.ACCOUNT, "-w", secret)
+        if any(char in target for char in "\x00\r\n"):
+            raise ValueError("invalid keychain service")
+        quoted = '"' + target.replace("\\", "\\\\").replace('"', '\\"') + '"'
+        line = f"add-generic-password -U -s {quoted} -a {self.ACCOUNT} -X {secret.encode('utf-8').hex()}\n"
+        # security의 줄 버퍼는 4096바이트다. 넘치면 한 명령이 두 줄로 잘린다.
+        if len(line.encode("utf-8")) >= 4096:
+            raise ValueError("keychain input too long")
+        done = self._run("-i", stdin=line)
         if done.returncode != 0:
-            raise OSError(f"keychain write failed ({done.returncode}): {(done.stderr or '').strip()[:120]}")
+            raise OSError(f"keychain write failed ({done.returncode})")
 
     def delete(self, target: str) -> bool:
         return self._run("delete-generic-password", "-s", target, "-a", self.ACCOUNT).returncode == 0

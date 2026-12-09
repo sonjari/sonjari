@@ -336,6 +336,9 @@ def _pack_ram_is_plenty_unless_a_test_says_so(monkeypatch, request):
 
     회귀가 Strata · 27B 와 겹치면 실제 램이 모자라 시험마다 글 모델 내리기가 끼어들 수 있다. 램 판정 시험은 스스로 값을 넣는다.
     """
+    # ★ 12-07: 「손자리 밖에서 굽는 중」 표시(`~/.sonjari/heavy`)도 **이 PC 의 진짜 폴더**를 보지 않게 — 다른 세션이 3D 를 굽는 동안
+    #   데우기 시험 넷이 「무거운 일이라 비킴」으로 끝나 떨어졌다. 시험마다 빈 임시 폴더를 준다(그 폴더를 직접 고르는 시험은 덮어쓴다).
+    monkeypatch.setenv("JARVIS_HEAVY_OUTSIDE_DIR", str(request.getfixturevalue("tmp_path_factory").mktemp("heavy_outside")))
     if request.module.__name__.endswith("test_pack_ram_1117"):
         return
     from alture_jarvis import pack_ram
@@ -397,7 +400,7 @@ _socket.socket.connect_ex = _guarded_connect_ex  # type: ignore[method-assign]
 # ── 검사는 **진짜 디스코드 봇 토큰 · 클립보드에 닿지 않는다** (2026-10-18) ─────────────────────────────
 #
 # 본체가 뜰 때 디스코드 다리를 같이 켠다(`messaging/service.py`). 다리는 윈도우 자격 증명 관리자에서 봇 토큰을 읽는데,
-# 대표 PC 에는 **진짜 토큰이 저장돼 있다.** 그대로 두면 앱을 띄우는 시험마다 진짜 봇으로 디스코드에 붙고, 잠금 파일은
+# 개발 PC 에는 **진짜 토큰이 저장돼 있다.** 그대로 두면 앱을 띄우는 시험마다 진짜 봇으로 디스코드에 붙고, 잠금 파일은
 # 시험의 임시 데이터 폴더에 생기니 따로 띄운 진짜 다리와도 안 부딪혀 **같은 메시지에 두 번 답한다.**
 # 자격 증명 관리자 자리를 프로세스 안의 빈 보관소로, 클립보드를 빈 가짜로 바꾼다. 진짜 저장소를 재는 시험은 없다.
 def _tests_never_touch_the_real_bot_token() -> None:

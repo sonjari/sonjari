@@ -38,20 +38,17 @@ def build(output: Path):
     transport = {"command": "sonjari-mcp", "args": ["-m", "alture_jarvis.mcp_server"]}
     tools = public_tools()
 
-    # 12-03: 클로드와 코덱스는 꾸러미 폴더를 따로 쓴다. OpenAI 제출 규칙(plugin_skills_path_unsupported)은 코덱스 스킬이
-    #   꾸러미 뿌리의 skills/ 에 있어야 하는데, 한 폴더(plugin/)를 같이 쓰면 그 skills/ 는 클로드 스킬 자리다(이름도 둘 다
-    #   sonjari-guide). 코덱스 0.172.0 은 .agents/plugins/marketplace.json 이 있으면 그것을 먼저 읽는다(임시 CODEX_HOME 실측) —
-    #   그래서 코덱스는 codex/ 를, 클로드는 .claude-plugin/marketplace.json 의 plugin/ 을 깐다. 설치 명령은 둘 다 그대로다.
+    # Both marketplaces reference the same root. Only each host's own skill is discovered.
     _json(output / ".claude-plugin/marketplace.json", {
         "name": "sonjari-plugins", "owner": {"name": "Sonjari"},
         "metadata": {"description": metadata["description"]},
         "plugins": [{"name": name, "source": "./plugin"}],
     })
-    _json(output / ".agents/plugins/marketplace.json", {
-        "name": "sonjari-plugins", "interface": {"displayName": "Sonjari"},
-        "plugins": [{"name": name, "source": {"source": "local", "path": "./codex"},
-                     "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
-                     "category": "Productivity"}],
+    _json(plugin / ".codex-plugin/plugin.json", {
+        **metadata, "repository": "https://github.com/sonjari/sonjari", "license": "Apache-2.0",
+        "author": {"name": "Sonjari"}, "skills": "./codex-skills", "requires_local_executor": True,
+        "interface": {"displayName": "Sonjari", "shortDescription": "Use your browser and files",
+                      "composerIcon": "./assets/icon.png"},
     })
     _json(plugin / ".claude-plugin/plugin.json", manifest)
     for filename in ("README.md", "LICENSE"):
@@ -59,22 +56,9 @@ def build(output: Path):
     icon = Path(".claude-plugin/icon.png")
     if (template / icon).resolve() != (plugin / icon).resolve():
         shutil.copyfile(template / icon, plugin / icon)
+    (plugin / "assets").mkdir(exist_ok=True)
+    shutil.copyfile(template / icon, plugin / "assets/icon.png")
     _text(plugin / "skills" / SKILL_NAME / "SKILL.md", claude_skill())
-
-    codex = output / "codex"
-    _json(codex / ".codex-plugin/plugin.json", {
-        **metadata, "repository": "https://github.com/sonjari/sonjari", "license": "Apache-2.0",
-        "author": {"name": "Sonjari"}, "skills": "./skills/", "requires_local_executor": True,
-        "interface": {"displayName": "Sonjari", "shortDescription": "Use your browser and files",
-                      "composerIcon": "./assets/icon.png"},
-    })
-    _text(codex / "LICENSE", (template / "LICENSE").read_text(encoding="utf-8"))
-    (codex / "assets").mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(template / icon, codex / "assets/icon.png")
-    _text(codex / "README.md",
-          "# Sonjari for Codex\n\nInstall the Sonjari desktop app first, then press **Connect** next to Codex in "
-          "**Settings › Connect**. This plugin adds the `sonjari-guide` skill only; the tools come from the app.\n\n"
-          "```sh\ncodex plugin marketplace add sonjari/sonjari\ncodex plugin add sonjari@sonjari-plugins\n```\n")
     for src in sorted((ROOT / "capabilities").rglob("*.md")):
         if src.relative_to(ROOT / "capabilities").parts[0] in GENERATION_PACK_CARDS:
             continue  # 생성 팩(3D 등)은 팩을 깐 사람의 앱이 카드를 깐다 — 공개 꾸러미에는 넣지 않는다(12-02)
@@ -105,7 +89,7 @@ def build(output: Path):
           "The subdirectory selects the Antigravity MCP configuration, rules, and skill.\n")
 
     for host, directory in (("hermes", hermes / "skills"), ("antigravity", agy / "skills"),
-                            ("codex", codex / "skills")):
+                            ("codex", plugin / "codex-skills")):
         _text(directory / SKILL_NAME / "SKILL.md", render_skill(tools, "en", agent=host))
 
 

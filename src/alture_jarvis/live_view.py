@@ -34,7 +34,11 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from typing import Any
+import uuid
+from contextlib import contextmanager
+from typing import Any, Callable
+
+from .config import setting
 
 LOG = logging.getLogger(__name__)
 
@@ -75,6 +79,19 @@ class LiveView:
         self._input_lock = threading.Lock()
         self._replies: dict[int, dict[str, Any]] = {}
         self._reply_cond = threading.Condition()
+        self._pending: set[int] = set()
+        self._generation = ""
+        self._input_context = threading.local()
+        self._action_target = ""
+        self._paint_ready = ""
+        self._paint_enabled = setting("JARVIS_LIVE_BACKGROUND_PAINT", "1") != "0"
+        self._adaptive = setting("JARVIS_LIVE_ADAPTIVE_QUALITY", "1") != "0"
+        self._reduced = False
+        self._casting = False
+        self._slow_paints = 0
+        self._quick_paints = 0
+        self._last_paint_ms = 0
+        self._last_feedback_seq = 0
         self._control_active = False
         self._control_since = 0.0
         self._control_last_input = 0.0
@@ -87,6 +104,7 @@ class LiveView:
         self._history: dict[str, Any] = {"index": -1, "entries": []}
         self._history_dirty = True
         self._main_frame = ""
+        self._loader = ""
         self._tabs: list[dict[str, Any]] = []
         #: 사람이 고른 탭. 비면 온텔릭이 일하는 탭을 본다. 돌려주면 비운다.
         self._view_override = ""
@@ -106,7 +124,8 @@ class LiveView:
                 #   0 부터 세는데, 창은 재시작 전 번호(수만)를 그대로 들고 「이것보다 새 것」을 달라고 했다 — 우리는 새 장이 없다고만
                 #   답했고, 큰 화면은 재시작 직전 마지막 장(12일 전 YTN 기사)을 붙든 채 30분 넘게 멈춰 보였다(작은 창은 스크린샷 길이라 멀쩡).
                 #   받는 쪽이 앞설 수는 없다 — 그때는 지금 장을 바로 준다.
-                if current is not None and (int(current["seq"]) > int(after) or int(after) > self._seq):
+                if (current is not None and self._target_current()
+                        and (int(current["seq"]) > int(after) or int(after) > self._seq)):
                     return dict(current)
                 remaining = deadline - time.time()
                 if remaining <= 0:
@@ -116,9 +135,13 @@ class LiveView:
     def status(self) -> dict[str, Any]:
         frame = self._frame or {}
         return {
-            "status": self._status,
+            "status": ("snapshot_only" if self._status == "no_page" and
+                       getattr(self.worker, "_connect_mode", "") == "launched" else self._status),
             "streaming": self._ws is not None,
             "seq": int(frame.get("seq") or 0),
+            "generation": self._generation if self._target_current() else "",
+            "paint_ms": self._last_paint_ms,
+            "reduced_quality": self._reduced,
             "width": int(frame.get("width") or 0),
             "height": int(frame.get("height") or 0),
             "control": self.control_state(),
@@ -131,6 +154,7 @@ class LiveView:
         controlling = self.human_in_control()
         return {
             **self._nav,
+            "generation": self._generation,
             "tabs": list(self._tabs),
             "viewing": self._target_id,
             "dialog": dict(self._dialog) if (self._dialog and controlling) else None,
@@ -140,9 +164,52 @@ class LiveView:
 
     def _watch(self) -> None:
         self._watch_until = time.time() + WATCH_IDLE_SEC
-        if self._thread is None or not self._thread.is_alive():
-            self._thread = threading.Thread(target=self._run, daemon=True, name="ontelic-live-view")
-            self._thread.start()
+        self._start_thread()
+
+    def _start_thread(self) -> None:
+        with self._cond:
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._run, daemon=True, name="ontelic-live-view")
+                self._thread.start()
+
+    def _agent_target(self) -> str:
+        page = getattr(self.worker, "_page", None)
+        if id(page) in getattr(self.worker, "_ambiguous_pages", ()):
+            return ""
+        return getattr(page, "_jarvis_owned_target", "") or ""
+
+    def _target_current(self) -> bool:
+        return self._target_id == (self._view_override or self._agent_target())
+
+    @contextmanager
+    def painting_for_click(self, page: Any):
+        target = getattr(page, "_jarvis_owned_target", "")
+        if self.human_in_control():
+            raise RuntimeError("browser_human_in_control")
+        if (not self._paint_enabled or not target or target != self._agent_target()
+                or not self.worker._browser_is_ours()):
+            yield
+            return
+        self._action_target = target
+        try:
+            self._start_thread()
+            with self._cond:
+                self._cond.wait_for(lambda: self._paint_ready == target or self._control_active, timeout=1.25)
+            if self._control_active or target != self._agent_target():
+                raise RuntimeError("browser_target_changed_or_human_in_control")
+            yield
+        finally:
+            self._action_target = ""
+
+    def note_paint(self, generation: str, seq: int, elapsed_ms: int) -> None:
+        with self._cond:
+            if (not generation or generation != self._generation or not self._target_current()
+                    or not self._last_feedback_seq < seq <= self._seq or not 0 <= elapsed_ms <= 10000):
+                return
+            self._last_feedback_seq = seq
+            self._last_paint_ms = elapsed_ms
+            self._slow_paints = self._slow_paints + 1 if elapsed_ms >= 180 else 0
+            self._quick_paints = self._quick_paints + 1 if elapsed_ms < 65 else 0
 
     # ── 넘겨받기 ─────────────────────────────────────────────────────────────
     def human_in_control(self) -> bool:
@@ -176,7 +243,8 @@ class LiveView:
         if self._control_active:
             self._control_active = False
             self._control_reason = reason
-            self._send("Emulation.setFocusEmulationEnabled", {"enabled": False}, wait=False)
+            if not self._paint_ready:
+                self._send("Emulation.setFocusEmulationEnabled", {"enabled": False}, wait=False)
             # 사람이 답하지 않은 알림창을 남기면 페이지가 멈추고 온텔릭의 다음 걸음이 매달린다 — 취소로 닫는다.
             if self._dialog is not None:
                 self._send("Page.handleJavaScriptDialog", {"accept": False}, wait=False)
@@ -209,12 +277,27 @@ class LiveView:
 
     def input(self, event: dict[str, Any]) -> dict[str, Any]:
         """사람의 입력 한 개를 크롬 탭에 넣는다. 넘겨받기를 안 했으면 이 입력이 곧 넘겨받기다."""
-        with self._input_lock:
-            return self._input(event)
-
-    def _input(self, event: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(event, dict):
             return {"ok": False, "error": "bad_event"}
+        return self.displayed_action(event.get("generation"), self._input, event)
+
+    def displayed_action(self, generation: str | None, action: Callable[..., dict], *args: Any) -> dict:
+        with self._input_lock:
+            if (generation is not None or self._generation) and (
+                    not self._generation or generation != self._generation
+                    or not self._target_current() or self._frame is None):
+                return {"ok": False, "error": "stale_frame"}
+            self._input_context.generation = generation
+            try:
+                return action(*args)
+            except RuntimeError as exc:
+                if str(exc) != "stale_frame":
+                    raise
+                return {"ok": False, "error": "stale_frame"}
+            finally:
+                self._input_context.generation = None
+
+    def _input(self, event: dict[str, Any]) -> dict[str, Any]:
         if not self._control_active:
             self.take_control()
         self._control_last_input = time.time()
@@ -479,14 +562,17 @@ class LiveView:
         checked_at = 0.0
         while True:
             try:
-                watching = time.time() < self._watch_until or self._control_active
+                watching = time.time() < self._watch_until or self._control_active or bool(self._action_target)
                 if not watching:
                     self._close("idle")
                     if time.time() > self._watch_until + 60:
-                        return  # 오래 아무도 안 봤다 — 다음에 보면 다시 선다
+                        with self._cond:
+                            if time.time() > self._watch_until + 60 and not self._action_target and not self._control_active:
+                                self._thread = None
+                                return
                     time.sleep(0.25)
                     continue
-                if time.time() - checked_at > 1.0:
+                if time.time() - checked_at > 1.0 or (self._ws and not self._target_current()):
                     checked_at = time.time()
                     target = self._pick_target()
                     if target is None:
@@ -496,6 +582,20 @@ class LiveView:
                         continue
                     if target["id"] != self._target_id or self._ws is None:
                         self._open(target)
+                    wants_cast = time.time() < self._watch_until or self._control_active
+                    if wants_cast and not self._casting:
+                        self._send("Page.setInterceptFileChooserDialog", {"enabled": True}, wait=False)
+                        self._start_cast()
+                    elif self._casting and not wants_cast:
+                        self._send("Page.stopScreencast", {}, wait=False)
+                        self._send("Page.setInterceptFileChooserDialog", {"enabled": False}, wait=False)
+                        self._casting = False
+                    if self._adaptive and self._casting:
+                        reduced = self._slow_paints >= 3 or (self._reduced and self._quick_paints < 20)
+                        if reduced != self._reduced:
+                            self._reduced = reduced
+                            self._send("Page.stopScreencast", {}, wait=False)
+                            self._start_cast()
                     try:
                         self._apply_fit()
                     except Exception:  # noqa: BLE001 — 창 맞춤 실패가 스트림을 죽이면 안 된다(닫고 다시 열고 또 실패하는 고리)
@@ -503,7 +603,7 @@ class LiveView:
                         self._fit_done = self._fit_wanted
                     if self._history_dirty and self._ws is not None:
                         self._refresh_history()
-                    if (self._ws is not None and self._last_frame_at < self._stream_started_at
+                    if (self._casting and self._last_frame_at < self._stream_started_at
                             and time.time() - self._stream_started_at > NO_FRAME_SEC):
                         self._status = "no_frames"  # 뒤쪽 탭 — 화면은 예전 스크린샷 길을 쓴다
                 self._pump(0.25)
@@ -533,16 +633,8 @@ class LiveView:
         if not pages:
             self._tabs = []
             return None
-        wanted = ""
-        page = getattr(self.worker, "_page", None)
-        try:
-            wanted = str(getattr(page, "url", "") or "")
-        except Exception:  # noqa: BLE001
-            wanted = ""
-        agent = next((item for item in pages if wanted and str(item.get("url") or "") == wanted), None)
-        if agent is None:
-            wanted_bare = wanted.split("#", 1)[0]
-            agent = next((item for item in pages if wanted_bare and str(item.get("url") or "").split("#", 1)[0] == wanted_bare), None)
+        wanted = self._agent_target()
+        agent = next((item for item in pages if item.get("id") == wanted), None)
         self._tabs = [{"id": str(item.get("id")), "title": str(item.get("title") or "")[:120], "url": str(item.get("url") or "")[:500],
                        "agent": agent is not None and item.get("id") == agent.get("id")} for item in pages[:12]]
         if self._view_override:
@@ -550,10 +642,7 @@ class LiveView:
             if chosen is not None:
                 return chosen
             self._view_override = ""
-        if agent is not None:
-            return agent
-        current = next((item for item in pages if item.get("id") == self._target_id), None)
-        return current or pages[0]
+        return agent
 
     def _open(self, target: dict[str, Any]) -> None:
         from websockets.sync.client import connect
@@ -564,6 +653,9 @@ class LiveView:
         #   (`keepalive ping timeout`) — 그 틈에 사람이 친 아이디가 사라졌다. 로컬 크롬 연결이고, 끊김은 받기 오류로 이미 안다.
         self._ws = connect(url, max_size=32 * 1024 * 1024, open_timeout=3, compression=None, ping_interval=None)
         self._target_id = str(target["id"])
+        self._generation = uuid.uuid4().hex
+        self._nav.update(url=str(target.get("url") or ""), title=str(target.get("title") or ""),
+                         loading=False, can_back=False, can_forward=False)
         self._stream_started_at = time.time()
         self._status = "streaming"
         self._fit_done = None
@@ -571,17 +663,41 @@ class LiveView:
         self._file_chooser = None
         self._history_dirty = True
         self._main_frame = ""
+        self._loader = ""
         self._send("Page.enable", {}, wait=False)
         # 파일 고르기를 가로챈다 — 안 그러면 크롬이 화면 밖 창에 윈도우 파일 창을 띄워 아무도 못 본다.
-        self._send("Page.setInterceptFileChooserDialog", {"enabled": True}, wait=False)
-        self._send("Page.startScreencast", {"format": "jpeg", "quality": 72, "maxWidth": 2560, "maxHeight": 1600,
-                                            "everyNthFrame": 1}, wait=False)
-        if self._control_active:
+        if self._paint_enabled and self._target_id == self._agent_target() and self.worker._browser_is_ours():
+            # A CDP focus override is scoped to this session. Closing it releases the override.
+            painted = self._send("Emulation.setFocusEmulationEnabled", {"enabled": True}, timeout=1)
+            with self._cond:
+                self._paint_ready = self._target_id if painted is not None else ""
+                self._cond.notify_all()
+        elif self._control_active:
             self._send("Emulation.setFocusEmulationEnabled", {"enabled": True}, wait=False)
+
+    def _start_cast(self) -> None:
+        self._casting = True
+        self._stream_started_at = time.time()
+        self._send("Page.startScreencast", {"format": "jpeg", "quality": 60 if self._reduced else 72,
+                   "maxWidth": 1440 if self._reduced else 2560, "maxHeight": 900 if self._reduced else 1600,
+                   "everyNthFrame": 1}, wait=False)
 
     def _close(self, why: str) -> None:
         ws = self._ws
         self._ws = None
+        with self._cond:
+            self._frame = None
+            self._generation = self._target_id = self._paint_ready = ""
+            self._casting = False
+            self._slow_paints = self._quick_paints = 0
+            self._reduced = False
+            self._dialog = self._file_chooser = None
+            self._nav.update(url="", title="", loading=False, can_back=False, can_forward=False)
+            self._cond.notify_all()
+        with self._reply_cond:
+            self._pending.clear()
+            self._replies.clear()
+            self._reply_cond.notify_all()
         if ws is None:
             return
         try:
@@ -602,8 +718,9 @@ class LiveView:
         message = json.loads(raw)
         if "id" in message:
             with self._reply_cond:
-                self._replies[int(message["id"])] = message
-                self._reply_cond.notify_all()
+                if message["id"] in self._pending:
+                    self._replies[message["id"]] = message
+                    self._reply_cond.notify_all()
             return
         method = str(message.get("method") or "")
         if method and method != "Page.screencastFrame":
@@ -612,13 +729,11 @@ class LiveView:
         if message.get("method") == "Page.screencastFrame":
             params = message.get("params") or {}
             self._send("Page.screencastFrameAck", {"sessionId": params.get("sessionId")}, wait=False)
+            if not self._target_current():
+                return
             meta = params.get("metadata") or {}
             data = base64.b64decode(params.get("data") or "")
-            page = getattr(self.worker, "_page", None)
-            try:
-                url = str(getattr(page, "url", "") or "")
-            except Exception:  # noqa: BLE001
-                url = ""
+            url = self._nav.get("url", "")
             with self._cond:
                 self._seq += 1
                 self._frame = {
@@ -632,6 +747,7 @@ class LiveView:
                     "height": float(meta.get("deviceHeight") or 0),
                     "url": url,
                     "target": self._target_id,
+                    "generation": self._generation,
                 }
                 self._last_frame_at = time.time()
                 self._status = "streaming"
@@ -641,6 +757,15 @@ class LiveView:
         if method == "Page.frameNavigated":
             frame = params.get("frame") or {}
             if not frame.get("parentId"):
+                loader = str(frame.get("loaderId") or "")
+                if loader and loader != self._loader and (self._loader or self._frame):
+                    with self._cond:
+                        self._generation = uuid.uuid4().hex
+                        self._frame = None
+                        self._dialog = self._file_chooser = None
+                        self._cond.notify_all()
+                if loader:
+                    self._loader = loader
                 self._main_frame = str(frame.get("id") or self._main_frame)
                 self._nav["url"] = str(frame.get("url") or self._nav["url"])
                 self._history_dirty = True
@@ -667,14 +792,22 @@ class LiveView:
     def _send(self, method: str, params: dict[str, Any] | None = None, *, wait: bool = True,
               timeout: float = 3.0) -> dict[str, Any] | None:
         ws = self._ws
+        expected = getattr(self._input_context, "generation", None)
+        if expected and (expected != self._generation or not self._target_current()):
+            raise RuntimeError("stale_frame")
         if ws is None:
             return None
         with self._id_lock:
             self._msg_id += 1
             message_id = self._msg_id
+        if wait:
+            with self._reply_cond:
+                self._pending.add(message_id)
         try:
             ws.send(json.dumps({"id": message_id, "method": method, "params": params or {}}))
         except Exception:  # noqa: BLE001
+            with self._reply_cond:
+                self._pending.discard(message_id)
             return None
         if not wait:
             return None
@@ -685,9 +818,11 @@ class LiveView:
             while True:
                 reply = self._replies.pop(message_id, None)
                 if reply is not None:
-                    return reply.get("result") if isinstance(reply.get("result"), dict) else {}
+                    self._pending.discard(message_id)
+                    return reply.get("result") if isinstance(reply.get("result"), dict) else None
                 remaining = deadline - time.time()
-                if remaining <= 0:
+                if remaining <= 0 or ws is not self._ws:
+                    self._pending.discard(message_id)
                     return None
                 if on_stream:
                     self._reply_cond.release()

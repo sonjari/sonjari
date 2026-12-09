@@ -133,13 +133,19 @@ def pick(speed: np.ndarray, n: int, kp: np.ndarray | None = None, w: int = 8, ga
             right = np.nanmax(speed[t + 1:t + 1 + w])
         cand.append((min(left, right) - b, t))
     picks: list[int] = []
-    for _d, t in sorted(cand, reverse=True):
-        if not all(abs(t - p) >= gap for p in picks):
-            continue
-        if kp is not None and any(np.nanmean(np.abs(pose_vec(kp[t + 1]) - pose_vec(kp[p + 1]))) < same for p in picks):
-            continue
-        picks.append(t)
-        if len(picks) >= n:
+    # 12-09: 흐르는 동작(봉술 영상)에선 「앞에 뽑은 것과 닮음」이 멈춘 순간 28개 중 21개를 뺐다 — 0.5초 떨어진 두 자세의
+    # 거리(중앙값 0.277)가 문턱 0.35 보다 작았다. 문턱을 그냥 낮추면 예전에 다 뽑히던 영상의 결과가 바뀐다 →
+    # 먼저 원래 문턱으로 뽑고, 모자랄 때만 문턱을 낮춰 「더 얹는다」(앞서 뽑힌 것은 그대로 · 바닥 = 원래의 절반).
+    for level in (same, same * 0.7, same * 0.5):
+        for _d, t in sorted(cand, reverse=True):
+            if len(picks) >= n:
+                break
+            if t in picks or not all(abs(t - p) >= gap for p in picks):
+                continue
+            if kp is not None and any(np.nanmean(np.abs(pose_vec(kp[t + 1]) - pose_vec(kp[p + 1]))) < level for p in picks):
+                continue
+            picks.append(t)
+        if len(picks) >= n or kp is None:
             break
     return sorted(picks)
 

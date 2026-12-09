@@ -246,7 +246,7 @@ class McpHub:
     def claude_desktop_paths() -> list[Path]:
         """클로드가 MCP 서버를 적어 두는 파일들. 데스크톱 채팅 설정 + **클로드 코드 사용자 설정(`~/.claude.json`)**.
 
-        ★ 2026-11-04 운영 첫 시험: 대표 PC 에서 가져오기가 0개였다. 데스크톱 설정 파일은 프로필 폴더
+        ★ 2026-11-04 운영 첫 시험: 개발 PC 에서 가져오기가 0개였다. 데스크톱 설정 파일은 프로필 폴더
         (`LocalCache/Local/Claude-Profile-*/`)에 있었고 `mcpServers` 칸이 아예 없었다 — 사용자가 실제로 꽂은
         서버(sonjari · 3dsmax-mcp)는 전부 클로드 코드 설정 `~/.claude.json` 의 맨 위 `mcpServers` 에 있었다.
         클로드 코드 사용자가 손자리의 대상이니 그 파일이 먼저다.

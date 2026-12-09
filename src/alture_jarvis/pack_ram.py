@@ -94,6 +94,21 @@ def should_unload(need_mib: int | None, status: dict[str, Any], *, disabled: boo
 # ── 「무거운 일 중」 깃발 ──────────────────────────────────────────────────
 _lock = threading.Lock()
 _busy = 0
+_yield_engine = None
+
+
+@contextmanager
+def engine_yield(wait_for_card):
+    """엔진을 쥔 스레드가 팩에 카드가 비었음을 알려 준다."""
+    global _yield_engine
+    with _lock:
+        _yield_engine = wait_for_card
+    try:
+        yield
+    finally:
+        with _lock:
+            if _yield_engine is wait_for_card:
+                _yield_engine = None
 
 
 @contextmanager
@@ -109,9 +124,53 @@ def heavy_work() -> Iterator[None]:
             _busy = max(0, _busy - 1)
 
 
+#: 바깥 표시 파일을 이 초 안에 고쳤으면 「굽는 중」. 거는 쪽은 30초마다 고친다 — 그 쪽이 죽으면 2분 뒤 저절로 풀린다(지우는 걸 잊어도).
+OUTSIDE_FRESH_SEC = 120.0
+
+
+def outside_heavy_dir() -> "os.PathLike[str]":
+    """손자리 **밖**(굽기 스크립트 · 다른 앱)이 「그래픽카드로 굽는 중」을 거는 폴더 — 기본 `~/.sonjari/heavy`.
+
+    ★ 2026-12-03 저녁 맥 손자리 「서버에 닿지 못함」의 뿌리: 3D 굽기 시험 스크립트가 손자리 밖에서 돌며 15초마다 27B 를
+      `ollama stop` 으로 내렸고, 손자리는 굽는 줄 몰라 워치독이 5분마다 도로 올렸다(22:0x~22:3x 매 판 33~60초 적재 · 기록
+      `ollama_watchdog.log`). 그 사이 맥이 빌리러 온 요청은 모델이 내려지며 끊겼다(`upstream_unreachable: ReadError`).
+      「굽는 중」 깃발이 이 프로세스 안에만 있어 바깥 굽기를 못 봤던 것 — 파일 하나로 밖에서도 걸게 한다.
+    거는 법(배시): `mkdir -p ~/.sonjari/heavy; ( while true; do touch ~/.sonjari/heavy/<이름>; sleep 30; done ) & H=$!` · 끝나면
+      `kill $H; rm -f ~/.sonjari/heavy/<이름>`. 거는 동안 손자리 · 워치독은 모델을 올리지 않고, 짝지은 기기에는 「굽는 중」이라 답한다.
+    """
+    from pathlib import Path
+
+    from .config import setting
+
+    custom = setting("JARVIS_HEAVY_OUTSIDE_DIR", "").strip()
+    return Path(custom) if custom else Path.home() / ".sonjari" / "heavy"
+
+
+def outside_heavy() -> list[str]:
+    """바깥에서 걸어 둔 「굽는 중」 이름들(최근 `OUTSIDE_FRESH_SEC` 초 안에 고친 파일만 · 못 읽으면 빈 목록)."""
+    from pathlib import Path
+
+    folder = Path(outside_heavy_dir())
+    try:
+        entries = list(folder.iterdir())
+    except OSError:
+        return []
+    now = time.time()
+    names: list[str] = []
+    for entry in entries:
+        try:
+            if entry.is_file() and now - entry.stat().st_mtime <= OUTSIDE_FRESH_SEC:
+                names.append(entry.name)
+        except OSError:
+            continue
+    return sorted(names)
+
+
 def heavy_busy() -> bool:
     with _lock:
-        return _busy > 0
+        if _busy > 0 or (_yield_engine is not None and _holders):
+            return True
+    return bool(outside_heavy())
 
 
 # ── 한 줄 대기열 (11-18 · 설계 `설계_블렌더공통층_워크플로우` §14-2) ─────────────────
@@ -183,11 +242,13 @@ def heavy_slot(who: str, *, wait: bool, exclusive: bool | None = None,
                     pass
             _slot.acquire()
             got = True
-    info = {"busy_wait_sec": round(time.monotonic() - started, 1), "one_line": excl}
     with _lock:
         _holders.append(who)
+        release_engine = _yield_engine
     try:
-        yield info
+        if release_engine is not None and not release_engine(120):
+            raise HeavyBusy(["글 엔진 카드 비우기"])
+        yield {"busy_wait_sec": round(time.monotonic() - started, 1), "one_line": excl}
     finally:
         with _lock:
             if who in _holders:
@@ -299,4 +360,5 @@ def unload_note(names: list[str], why: str) -> str:
 
 
 __all__ = ["COMMIT_LIMIT_SHARE", "GEN3D_NEED_MIB", "NEED_FACTOR", "VIDEO_NEED_MIB", "heavy_busy", "heavy_work",
+           "OUTSIDE_FRESH_SEC", "outside_heavy", "outside_heavy_dir",
            "lift_to_normal", "memory_status", "note_unloaded", "priority_of", "should_unload", "take_reprime", "unload_disabled", "unload_note"]

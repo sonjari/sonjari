@@ -12,9 +12,6 @@
   <a href="https://apps.microsoft.com/detail/9N458V8HPTR2"><img alt="Microsoft Store" src="https://img.shields.io/badge/Microsoft%20Store-free-107C10"></a>
   <a href="https://github.com/sonjari/sonjari/releases/latest"><img alt="Mac download" src="https://img.shields.io/badge/Mac-%EB%B0%9B%EA%B8%B0-555555"></a>
   <a href="https://glama.ai/mcp/servers/sonjari/sonjari"><img alt="sonjari MCP server on Glama" src="https://glama.ai/mcp/servers/sonjari/sonjari/badges/score.svg" height="20"></a>
-  <a href="https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/sonjari.yaml"><img alt="헤르메스 플러그인 목록 등재" src="https://img.shields.io/badge/%ED%97%A4%EB%A5%B4%EB%A9%94%EC%8A%A4%20%ED%94%8C%EB%9F%AC%EA%B7%B8%EC%9D%B8%20%EB%AA%A9%EB%A1%9D-%EB%93%B1%EC%9E%AC-6E40C9"></a>
-  <a href="https://registry.modelcontextprotocol.io/v0/servers?search=io.github.sonjari/sonjari"><img alt="공식 MCP 레지스트리 등재" src="https://img.shields.io/badge/%EA%B3%B5%EC%8B%9D%20MCP%20%EB%A0%88%EC%A7%80%EC%8A%A4%ED%8A%B8%EB%A6%AC-%EB%93%B1%EC%9E%AC-2F6FEB"></a>
-  <a href="https://github.com/punkpeye/awesome-mcp-servers"><img alt="awesome-mcp-servers 등재" src="https://img.shields.io/badge/awesome--mcp--servers-%EB%93%B1%EC%9E%AC-FC60A8"></a>
 </p>
 
 <p align="center">
@@ -73,7 +70,7 @@ flowchart LR
 | 클로드 데스크톱 | ✅ | [`packaging/mcpb`](packaging/mcpb) 에 `.mcpb` 꾸러미가 있음 | — |
 | 코덱스 | ✅ | 플러그인: `codex plugin marketplace add sonjari/sonjari` 다음 `codex plugin add sonjari@sonjari-plugins` | 신청 안 함 |
 | 커서 | ✅ | 직접 넣기: [MCP 안내](docs/guide/mcp.ko.md) | — |
-| 헤르메스 | ✅ | 플러그인 꾸러미(윈도우 · 헤르메스 0.22.0 이상): `hermes plugins install sonjari/sonjari#hermes` 다음 `hermes plugins enable sonjari` | 목록에 올라감(윈도우) · [plugin-catalog/sonjari.yaml](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/sonjari.yaml) |
+| 헤르메스 | ✅ | 플러그인 꾸러미(윈도우 · 헤르메스 0.22.0 이상): `hermes plugins install sonjari/sonjari#hermes` 다음 `hermes plugins enable sonjari` | 신청함 · 검토 중 |
 | 제미나이 CLI | ✅ | 직접 넣기: [MCP 안내](docs/guide/mcp.ko.md) | — |
 | 안티그래비티 | ✅ | 윈도우 먼저. `agy plugin install https://github.com/sonjari/sonjari/tree/main/antigravity`. 맥 agy 1.5.5에서는 설치되지만 앱이 `sonjari-mcp`를 PATH에 넣지 않아 MCP가 켜지지 않습니다. | 마켓플레이스 관심 신청서 보냄 |
 
@@ -131,7 +128,7 @@ flowchart LR
 | 유니티 | 열려 있는 유니티 에디터를 읽고 고치고, 되돌리기까지 | ✅ | ✅ | 유니티 |
 | 영상 읽기 | 참고 영상을 장면 단위로 읽어 표로 | ✅ | ✅ | — |
 | [노래](docs/guide/packs.ko.md#노래-팩) | 가사와 스타일 글 → 노래 후보 여러 곡과 곡마다 길이 · 소리 흐름 · 한 구간만 다시 그리기 | ✅ | — | RTX 3060 12GB |
-| [애니메이터](docs/guide/packs.ko.md#애니메이터-팩) | 클로드와 같이 하는 3ds Max 게임 애니메이션. 모션 창고에서 찾아 바이페드에 입히기 · 엇박자 루프(꼬리 · 머리카락 · 옷자락) · 포즈 시트 · 영상 → 블로킹 초안. 일부는 블렌더에서도 · 여러 기능이 시험 중 | ✅ | 일부(영상 → 자세 도구는 안 됨) | — |
+| [애니메이터](packs/animator) | 클로드와 같이 하는 3ds Max 게임 애니메이션. 모션 창고에서 찾아 바이페드에 입히기 · 엇박자 루프(꼬리 · 머리카락 · 옷자락) · 포즈 시트 · 영상 → 블로킹 초안. 일부는 블렌더에서도 · 여러 기능이 시험 중 | ✅ | 일부(영상 → 자세 도구는 안 됨) | — |
 
 3D · 영상 · 노래 팩은 [PolyForm Noncommercial](https://polyformproject.org/licenses/noncommercial/1.0.0) 과 [PolyForm Small Business](https://polyformproject.org/licenses/small-business/1.0.0) 1.0.0 중 맞는 쪽을 고르시면 됩니다.
 개인 · 비상업 용도, 그리고 100명 미만이면서 연 매출 100만 달러(2019년 달러 · 물가 반영) 미만인 회사는 무료입니다. 그보다 큰 회사는 [연락 주세요](https://github.com/sonjari/sonjari/discussions).

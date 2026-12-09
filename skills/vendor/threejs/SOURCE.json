@@ -1,0 +1,36 @@
+{
+  "repo": "https://github.com/CloudAI-X/threejs-skills",
+  "commit": "0e181866f095b5f06d005133876e926515390d95",
+  "license": "MIT",
+  "fetched_at": "2026-12-07",
+  "skills": [
+    "threejs-animation",
+    "threejs-asset-pipeline",
+    "threejs-fundamentals",
+    "threejs-geometry",
+    "threejs-interaction",
+    "threejs-lighting",
+    "threejs-loaders",
+    "threejs-materials",
+    "threejs-performance",
+    "threejs-postprocessing",
+    "threejs-react-three-fiber",
+    "threejs-shaders",
+    "threejs-textures"
+  ],
+  "dropped_executable_files": {
+    "threejs-animation": 0,
+    "threejs-asset-pipeline": 0,
+    "threejs-fundamentals": 0,
+    "threejs-geometry": 0,
+    "threejs-interaction": 0,
+    "threejs-lighting": 0,
+    "threejs-loaders": 0,
+    "threejs-materials": 0,
+    "threejs-performance": 0,
+    "threejs-postprocessing": 0,
+    "threejs-react-three-fiber": 0,
+    "threejs-shaders": 0,
+    "threejs-textures": 0
+  }
+}

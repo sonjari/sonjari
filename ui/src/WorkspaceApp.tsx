@@ -28,6 +28,7 @@ import { applyLooking } from "./workspace/looking";
 import { LookingAt } from "./workspace/LookingAt";
 import { CapabilityDrawer } from "./workspace/CapabilityDrawer";
 import { SettingsScreen } from "./workspace/SettingsScreen";
+import { byokNotice } from "./workspace/ByokSection";
 import { DISCORD_REQUESTS_EVENT, DiscordRequestBanner } from "./workspace/DiscordSection";
 import { PAIR_REQUESTS_EVENT, PairRequestBanner } from "./setup/Pairing";
 import { HOME_LLM_EVENT } from "./setup/ModelPlace";
@@ -231,6 +232,8 @@ export function liveText(state: LiveState | undefined, now = Date.now()): string
       return "";
   }
 }
+
+import { useModePreparation } from "./workspace/modePreparation";
 
 export function WorkspaceApp() {
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(savedWorkspaceMode);
@@ -1412,6 +1415,14 @@ export function WorkspaceApp() {
               step: last?.step ?? 0, text, fold: true };
             return keepNarration([...rows.filter((r) => r.key !== line.key), line]);
           });
+        } else if (event.event === "byok_notice") {
+          const reason = String(payload.reason ?? "");
+          setNarration((rows) => {
+            const key = `${jobId}:byok:${reason}`;
+            const last = rows.filter((row) => row.jobId === jobId && !row.you).at(-1);
+            return keepNarration([...rows.filter((row) => row.key !== key),
+              { key, jobId, step: last?.step ?? 0, text: byokNotice(reason) }]);
+          });
         } else if (event.event === "agent_says") {
           // 같은 걸음이 두 번 오면 나중 것만 남긴다. 최근 열두 줄만 — 길면 답을 가린다.
           const line = {
@@ -1956,6 +1967,7 @@ export function WorkspaceApp() {
   // 잠글 이유가 없었다 — 생각난 질문을 답이 끝날 때까지 들고 있어야 했던 게 이 화면의
   // 가장 답답한 부분이었다.
   const send = async (event?: FormEvent, override?: string, observe = false) => {
+    const began = performance.now();
     event?.preventDefault();
     // `override` 는 화면이 대신 보내는 말(작업이 끝나 못 전한 덧붙인 말). 그때는 입력창·첨부를 건드리지 않는다.
     const prompt = (override ?? draft).trim();
@@ -2032,6 +2044,7 @@ export function WorkspaceApp() {
       }).catch(() => undefined);
     }
     try {
+      const bindTurn = modePreparation.sending(began);
       const job = await client.sendChat(
         prompt,
         targetSession,
@@ -2047,6 +2060,7 @@ export function WorkspaceApp() {
         reasoning,
         observe,
       );
+      bindTurn(job.id);
       if (sentFolder) {
         setFolderHistory(rememberRecentFolder(sentFolder));
         rememberSessionFolder(targetSession, workspaceMode, sentFolder);
@@ -2343,6 +2357,8 @@ export function WorkspaceApp() {
   const selectedPilotModel = pilotModel(pilotModelId);
   // 이 대화의 두뇌가 Claude Agent 인가 — 갈래가 있을 때만(파일럿 · 브라우저 미리보기는 늘 내 PC 모델).
   const claudeBrain = Boolean(claudeLane) && isClaudeBrain(brain);
+  const modePreparation = useModePreparation(clientRef.current, workspaceMode, sessionId,
+    workspaceMode === "code" ? codeWorkspace : coworkFolder, connected && !pilotMode && !claudeBrain);
   const claudeChoice: ClaudeChoice | undefined = claudeLane ? {
     brain,
     status: claudeStatus,
@@ -2538,6 +2554,7 @@ export function WorkspaceApp() {
                 onChanged={() => window.dispatchEvent(new Event("ontelic:model-changed"))}
                 claude={claudeChoice}
                 readiness={readiness}
+                onOpenSettings={() => openSettingsAt("model")}
               />
             )}
           </div>
@@ -2625,7 +2642,7 @@ export function WorkspaceApp() {
                           말이 쌓이면 화면이 아래를 따라가 그 상자는 위로 밀려 안 보인다. 눈이 가 있는 자리가 여기다
                           (사람에게 묻는 카드를 입력칸 위로 내린 것과 같은 까닭). */}
                       {looking[hereJobId || settlingJobId] && <LookingAt looking={looking[hereJobId || settlingJobId]} />}
-                      {streaming ? <MarkdownView className="workspace-markdown">{streaming}</MarkdownView> : (
+                      {streaming ? <div data-turn-render={hereJobId || settlingJobId} data-turn-kind="answer"><MarkdownView className="workspace-markdown">{streaming}</MarkdownView></div> : (
                         /* 점만 먼저 둔다. 무엇을 하는 중인지는 3초를 넘길 때만 말한다 —
                            0.3초에 답이 나와도 "판단하고 있습니다"가 뜨면 그건 거짓말이다. */
                         elapsed >= 3 && coldModel
@@ -2861,6 +2878,9 @@ export function WorkspaceApp() {
                   두 번째부터는 아무도 안 읽고, 자리만 차지한다. 첨부 규격은
                   클립 단추의 title 에 있고, 코드 모드 절차는 첫 화면(Welcome)에서
                   한 번 말한다. **지금 달라진 것만** 여기 남긴다. */}
+              {modePreparation.state && !hereJobId && <span className="mode-preparation" role="status">
+                {modePreparation.state === "ready" ? t("도구 준비됨") : t("도구 준비 중")}
+              </span>}
               {queuedCount > 0 && <span>{t("질문")} {queuedCount}{t("개가 차례를 기다리는 중")}</span>}
               {/* 보내기와 중지가 함께 있어야 한다. 답이 나오는 동안 하나만 고를 수
                   있게 만들면, 다음 질문을 보내려고 지금 답을 멈추게 된다. */}
@@ -2905,6 +2925,7 @@ export function WorkspaceApp() {
           mode={pane.mode}
           frameMode={workspaceMode}
           codeWorkspace={pane.codeWorkspace}
+          projectFolder={pane.mode === "code" ? pane.codeWorkspace : coworkFolder}
           live={hasLiveJob || Boolean(activeJobId)}
           jobId={computerJobId}
           progress={progress}

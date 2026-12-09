@@ -66,7 +66,14 @@ ATTACH_INSTRUCTION = ("뒤에서 돈다. 끝나면 결과(파일 · 영수증)�
 #   산출물 없음 · partial」이었다. 산출물은 파일 쓰기 도구가 선언한 경로만 셌고, 그림 경로(`image`)는 그 표 밖이었다. 그래서 「파일 만들
 #   차례」가 걸려 자기가 만든 그림 보기(local_view_image)가 `not_this_stage` 로 막히고, 모델은 PNG 를 문서 도구로 쓰려다
 #   `format_not_writable:png` 를 다섯 번 되풀이했다. 뒤에서 도는 팩(3D · 영상 · 노래)은 상태 도구가 「끝남」을 돌려줄 때 영수증의 파일이 산출물이다.
-PACK_MADE_TOOLS = frozenset({"gen_image", "gen_3d_status", "gen_video_status", "gen_song_status"})
+_DIRECT_FILES = {
+    "gen_image": ("image",), "gen_3d_prep": ("image", "grid", "zoom"), "gen_3d_views": ("file", "files"),
+    "gen_3d_print": ("files",), "gen_3d_finish": ("files",), "gen_3d_export": ("files",),
+    "gen_3d_render": ("files",), "gen_3d_part": ("files",), "gen_3d_fit_test": ("files",),
+    "gen_3d_split": ("files",), "mv_assemble": ("path",), "anim_pose_sheet": ("sheet",),
+    "anim_blender_block": ("saved",), "anim_blender_fix": ("saved",),
+}
+PACK_MADE_TOOLS = frozenset(_DIRECT_FILES) | {"gen_3d_status", "gen_video_status", "gen_song_status", "mv_frames_status"}
 
 #: 뒤에서 오래 도는 팩 일 — (맡기는 도구 → 상태 도구). 맡긴 결과가 끝나면 그 대화에 저절로 붙는 것만 넣는다(`result_attaches`).
 #  agent `_pack_handoff`(판을 접는 문)와 plan `check`(산출물 대조)가 **같은 표**를 본다 — 둘이 갈라서면 판은 접었는데 대조표는 「파일 없음」이 된다.
@@ -145,8 +152,21 @@ def made_files(tool: str, result: Any) -> list[str]:
     if tool not in PACK_MADE_TOOLS or not isinstance(result, dict) or result.get("ok") is False:
         return []
     raw: list[Any] = []
-    if tool == "gen_image":
-        raw.append(result.get("image"))
+    if result.get("cached") or result.get("skipped"):
+        return []
+    if tool in _DIRECT_FILES:
+        for key in _DIRECT_FILES[tool]:
+            value = result.get(key)
+            if isinstance(value, dict):
+                for label, paths in value.items():
+                    if label not in _NOT_MADE_KEYS:
+                        raw.extend(paths if isinstance(paths, (list, tuple)) else [paths])
+            else:
+                raw.extend(value if isinstance(value, (list, tuple)) else [value])
+    elif tool == "mv_frames_status" and result.get("state") == "done":
+        for shot in result.get("shots") or []:
+            raw.extend(row.get("image") for row in shot.get("results", []) if row.get("ok"))
+        raw.append(((result.get("cast") or {}).get("group") or {}).get("image"))
     elif str(result.get("state") or "") == "done":
         receipt = result.get("receipt")
         files = receipt.get("files") if isinstance(receipt, dict) else None

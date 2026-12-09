@@ -1,0 +1,49 @@
+/* 답 속 「▶ 실행」 (2026-12-07 · 승인된 시안 generated_reports/ux_files_run_1207/run_button.html).
+   색 뜻: 실행 = signal(사람이 눌러야 움직인다) · 고위험 = stop(되돌릴 수 없다) · 끝 = ok. */
+.run-block { margin: 6px 0 10px; border: 1px solid rgb(var(--machine-line)); border-radius: var(--r-2); background: rgb(var(--machine-2)); overflow: hidden; }
+.run-block-top { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 12px; border-bottom: 1px solid rgb(var(--machine-line)); font-size: 12px; color: rgb(var(--m-text-3)); }
+.run-block-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.markdown .run-block pre.run-block-code { margin: 0; border: 0; border-radius: 0; background: none; padding: 10px 12px; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto; }
+.markdown .run-block pre.run-block-code code { color: rgb(var(--m-text-1)); font-size: 12.5px; line-height: 1.6; }
+
+.run-btn { border: 1px solid rgb(var(--line-strong)); background: transparent; color: rgb(var(--text-3)); border-radius: 7px; font: inherit; font-size: 12px; padding: 3px 10px; cursor: pointer; }
+.run-btn:hover:not(:disabled) { color: rgb(var(--text-1)); border-color: rgb(var(--text-4)); }
+.run-btn:disabled { opacity: .45; cursor: default; }
+.run-btn-go { background: rgb(var(--signal)); border-color: rgb(var(--signal)); color: rgb(var(--ground)); font-weight: 600; }
+.run-btn-go:hover:not(:disabled) { background: rgb(var(--signal-bright)); border-color: rgb(var(--signal-bright)); color: rgb(var(--ground)); }
+.run-btn:focus-visible, .run-go:focus-visible, .run-check input:focus-visible, .run-full:focus-visible, .run-settings-chip:focus-visible { outline: 2px solid rgb(var(--signal-bright)); outline-offset: 2px; }
+
+.run-block-live { display: inline-flex; align-items: center; gap: 6px; color: rgb(var(--signal-bright)); font-variant-numeric: tabular-nums; }
+.run-block-spin { width: 10px; height: 10px; border-radius: 50%; border: 2px solid rgb(var(--signal) / .35); border-top-color: rgb(var(--signal)); animation: run-spin 0.9s linear infinite; }
+@keyframes run-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .run-block-spin { animation: none; } }
+
+.run-confirm { margin: 0 10px 10px; padding: 12px 14px; border-radius: 10px; background: rgb(var(--signal) / .07); border: 1px solid rgb(var(--signal) / .35); }
+.run-confirm.is-high { background: rgb(var(--stop) / .08); border-color: rgb(var(--stop) / .45); }
+.run-confirm h4 { margin: 0 0 6px; font-size: 13px; color: rgb(var(--text-1)); }
+.run-chip { display: inline-block; margin-left: 6px; padding: 0 8px; border-radius: 999px; font-size: 11px; line-height: 19px; vertical-align: 1px; font-weight: 500; }
+.run-chip.is-read { color: rgb(var(--ok)); background: rgb(var(--ok) / .14); }
+.run-chip.is-change { color: rgb(var(--signal-bright)); background: rgb(var(--signal) / .18); }
+.run-chip.is-high { color: rgb(var(--stop-bright)); background: rgb(var(--stop) / .2); }
+.run-full { margin: 6px 0; padding: 8px 10px; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word; border-radius: 7px; background: rgb(var(--machine-3)); color: rgb(var(--m-text-1)); font: 12px/1.55 var(--font-mono); }
+.run-check { display: flex; align-items: flex-start; gap: 8px; margin: 8px 0; font-size: 12.5px; color: rgb(var(--text-2)); cursor: pointer; }
+.run-check input { margin-top: 3px; accent-color: rgb(var(--stop)); }
+.run-confirm-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.run-go { border: 0; border-radius: 8px; padding: 5px 14px; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; background: rgb(var(--signal)); color: rgb(var(--ground)); }
+.run-go.is-stop { background: rgb(var(--stop)); color: rgb(var(--text-1)); }
+.run-go:disabled { opacity: .4; cursor: default; }
+.run-note { margin-left: auto; font-size: 12px; color: rgb(var(--text-4)); }
+.run-result-bar .run-note { margin-left: 0; }
+
+.run-result { margin: 0 10px 10px; }
+.markdown .run-result pre.run-out { margin: 0; padding: 8px 10px; max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.6 var(--font-mono); color: rgb(var(--m-text-2)); background: rgb(var(--ground)); border: 1px solid rgb(var(--machine-line)); border-radius: 8px; }
+.run-result-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; }
+.run-done { font-variant-numeric: tabular-nums; }
+.run-done.is-ok { color: rgb(var(--ok)); }
+.run-done.is-fail { color: rgb(var(--stop-bright)); }
+.run-error { margin: 0 10px 10px; padding: 8px 10px; border-radius: 8px; border: 1px solid rgb(var(--stop) / .45); background: rgb(var(--stop) / .08); color: rgb(var(--stop-bright)); font-size: 12.5px; display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+
+.run-settings { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 10px; }
+.run-settings-chip { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 9px; border: 1px solid rgb(var(--line-strong)); background: rgb(var(--surface-3)); color: rgb(var(--text-1)); font: inherit; font-size: 13px; cursor: pointer; }
+.run-settings-chip:hover { border-color: rgb(var(--signal)); }
+.run-settings-error { font-size: 12px; color: rgb(var(--stop-bright)); align-self: center; }

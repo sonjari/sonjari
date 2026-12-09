@@ -284,7 +284,9 @@ BLENDER_BLOCK = _tool(
     "손 · 발끝 · 머리 · 몸 위치는 맞추지 않는다 — 초안이다. 결과에 facing_unsure 가 있으면 그 장면은 몸 방향이 뒤집혔을 수 있다고 사람에게 말해라.",
     {"blend": _BLEND, "armature": _ARM, "sheet": {"type": "string", "description": "anim_pose_sheet 의 sheet_id(비우면 가장 최근)"},
      "poses": {"type": "array", "items": {"type": "integer"}, "description": "쓸 장면 번호(비우면 전부)"},
-     "start": {"type": "integer", "description": "첫 키 프레임(기본 1)"}, "fps": {"type": "number", "description": "기본 30"}},
+     "start": {"type": "integer", "description": "첫 키 프레임(기본 1)"}, "fps": {"type": "number", "description": "기본 30"},
+     "arm_spread": {"type": "number", "description": "체형 보정 · 위팔을 몸 바깥쪽으로 더 벌리는 도(0~60 · 기본 0 = 그대로). 머리 · 후드가 커서 팔이 가리는 "
+                    "캐릭터(2~3등신)면 숫자를 묻지 말고 두세 벌(0 · 20 · 35) 만들어 사람이 고르게 한다 — 창고 입히기의 arm_spread 와 같은 뜻 · 현업이 고른 값 35"}},
     ["blend"],
 )
 

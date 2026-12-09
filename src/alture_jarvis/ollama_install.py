@@ -798,7 +798,9 @@ class OllamaInstaller:
         env = self._launch_env()
         if needs_gpu_only():
             env["OLLAMA_VULKAN"] = "0"
-        flags = (CREATE_NO_WINDOW | 0x00000008) if os.name == "nt" else 0  # DETACHED_PROCESS
+        # ★ 12-08: DETACHED_PROCESS 를 같이 주면 CREATE_NO_WINDOW 가 무시돼 서버에 콘솔이 아예 없고, 서버가 띄우는 자식(러너 llama-server ·
+        #   gpu-discover)마다 새 터미널 창이 번쩍 떴다(재시작 한 번에 창 십여 개 실측). 숨은 콘솔(CREATE_NO_WINDOW)을 주면 자식이 그걸 물려받는다.
+        flags = (CREATE_NO_WINDOW | 0x00000200) if os.name == "nt" else 0  # + CREATE_NEW_PROCESS_GROUP
         # ★ 11-08 대표: 트레이 앱(`ollama app.exe`)은 켜질 때 제 창을 앞으로 띄운다. 같은 폴더의 서버(`ollama.exe serve`)만
         #   창 없이 켠다 — 공식 설치 파일은 둘을 늘 같이 깐다(이 PC `%LOCALAPPDATA%\Programs\Ollama` 확인). 없으면 예전대로 앱.
         server = app.with_name("ollama.exe")
@@ -918,7 +920,9 @@ class OllamaInstaller:
         #   3090 + 3060(화면 카드) 두 장에 모델을 나눠 올렸고, 적재율을 못 읽어 다음 적용이 거절됐다.
         #   Ollama 를 켜는 다른 두 자리(`serve`·시스템 앱)는 이미 이 함수를 쓴다 — 세 번째 자리만 빠져 있었다.
         env = {**self._launch_env(), **env_updates}
-        flags = (CREATE_NO_WINDOW | 0x00000008) if os.name == "nt" else 0  # DETACHED_PROCESS
+        # ★ 12-08: DETACHED_PROCESS 를 같이 주면 CREATE_NO_WINDOW 가 무시돼 서버에 콘솔이 아예 없고, 서버가 띄우는 자식(러너 llama-server ·
+        #   gpu-discover)마다 새 터미널 창이 번쩍 떴다(재시작 한 번에 창 십여 개 실측). 숨은 콘솔(CREATE_NO_WINDOW)을 주면 자식이 그걸 물려받는다.
+        flags = (CREATE_NO_WINDOW | 0x00000200) if os.name == "nt" else 0  # + CREATE_NEW_PROCESS_GROUP
         command = [app] if app else [exe, "serve"]
         self.popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL, creationflags=flags)
@@ -990,6 +994,14 @@ class OllamaKeeper:
         self._failures = 0
         self._last_error = ""
 
+    def pause_for_engine(self) -> bool:
+        """Reject handoff while a scheduled serve is starting, including before Thread.start()."""
+        with self._lock:
+            if self._thread and (self._thread.ident is None or self._thread.is_alive()):
+                return False
+            self.enabled = False
+            return True
+
     def _serve_once(self) -> None:
         try:
             result = self.installer.serve()
@@ -1024,6 +1036,8 @@ class OllamaKeeper:
         if not installed:
             return False
         with self._lock:
+            if not self.enabled:
+                return False
             if self._thread is not None and self._thread.is_alive():
                 return True
             if self._failures >= self.give_up_after:

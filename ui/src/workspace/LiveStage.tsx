@@ -57,6 +57,11 @@ export function LiveStage(props: {
   const { client, active, stage } = props;
   const [imageUrl, setImageUrl] = useState("");
   const imageUrlRef = useRef("");
+  const generationRef = useRef<string | undefined>(undefined);
+  const decodedGeneration = useRef<string | undefined>(undefined);
+  const pendingImage = useRef<{ url: string; seq: number; started: number; width: number; height: number } | null>(null);
+  const paintReceipt = useRef<{ generation: string; seq: number; ms: number } | undefined>(undefined);
+  const [waitingForTarget, setWaitingForTarget] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [control, setControl] = useState(false);
   const [releaseIn, setReleaseIn] = useState(0);
@@ -66,6 +71,7 @@ export function LiveStage(props: {
   const imgRef = useRef<HTMLImageElement | null>(null);
   const keysRef = useRef<HTMLTextAreaElement | null>(null);
   const pressedRef = useRef<"left" | "middle" | "none">("none");
+  const pressBounds = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
   const lastMoveRef = useRef(0);
   const pendingEnterRef = useRef(false);
   const controlRef = useRef(false);
@@ -104,8 +110,30 @@ export function LiveStage(props: {
       while (alive) {
         if (document.hidden) { await sleep(600); continue; }
         const started = performance.now();
-        const frame = await client.getLiveFrame(seq, 1);
+        const receipt = paintReceipt.current;
+        paintReceipt.current = undefined;
+        const frame = await client.getLiveFrame(seq, 1, receipt);
         if (!alive) break;
+        if (frame.generation !== undefined && frame.generation !== generationRef.current) {
+          const switching = Boolean(generationRef.current || frame.generation);
+          lastFrameAt = 0;
+          generationRef.current = frame.generation;
+          decodedGeneration.current = undefined;
+          pendingImage.current = null;
+          queueRef.current = [];
+          pressedRef.current = "none";
+          frameDimsRef.current = { fw: 0, fh: 0 };
+          setSelectMenu(null);
+          setNav(null);
+          setPageUrl("");
+          setImageUrl("");
+          setWaitingForTarget(switching);
+          URL.revokeObjectURL(imageUrlRef.current);
+          imageUrlRef.current = "";
+        }
+        if (frame.status === "snapshot_only" || (frame.generation && frame.status === "no_frames")) {
+          setWaitingForTarget(false);
+        }
         if (frame.control || Date.now() - tookAtRef.current > 2_500) setControl(frame.control);
         setReleaseIn(frame.releaseIn);
         if (frame.blob) {
@@ -114,9 +142,10 @@ export function LiveStage(props: {
           const url = URL.createObjectURL(frame.blob);
           const previous = imageUrlRef.current;
           imageUrlRef.current = url;
+          pendingImage.current = { url, seq, started: performance.now(), width: frame.width, height: frame.height };
+          setWaitingForTarget(false);
           setImageUrl(url);
           if (frame.url) setPageUrl(frame.url);
-          if (frame.width > 0 && frame.height > 0) frameDimsRef.current = { fw: frame.width, fh: frame.height };
           if (previous) window.setTimeout(() => URL.revokeObjectURL(previous), 1_000);
         }
         // ★ 가만히 있는 페이지는 크롬이 새 장을 안 보낸다 — 「마지막 장이 오래됐다」로 끊김을 재면 멀쩡한 스트림을 버린다
@@ -133,7 +162,22 @@ export function LiveStage(props: {
       }
     };
     void loop();
-    return () => { alive = false; };
+    return () => {
+      alive = false;
+      pressedRef.current = "none";
+      decodedGeneration.current = undefined;
+      pendingImage.current = null;
+      paintReceipt.current = undefined;
+      if (generationRef.current !== undefined) {
+        queueRef.current = [];
+        URL.revokeObjectURL(imageUrlRef.current);
+        imageUrlRef.current = "";
+        setImageUrl("");
+        setNav(null);
+        setStreaming(false);
+        setWaitingForTarget(true);
+      }
+    };
   }, [client, active]);
 
   // ── 브라우저 틀 상태(주소·탭·알림창) ─────────────────────────────────────
@@ -141,9 +185,10 @@ export function LiveStage(props: {
     if (!client || !active || !streaming) return;
     let alive = true;
     const pull = async () => {
+      if (document.hidden) return;
       try {
         const next = await client.getLiveState();
-        if (alive) setNav(next);
+        if (alive && (next.generation === undefined || next.generation === generationRef.current)) setNav(next);
       } catch {
         // 옛 백엔드(3차 전)면 틀 없이 화면만 보여 준다.
       }
@@ -189,6 +234,12 @@ export function LiveStage(props: {
       while (queueRef.current.length) {
         const batch = queueRef.current.splice(0, queueRef.current.length);
         const result = await client.sendLiveInput(batch).catch(() => null);
+        if (result?.errors?.includes("stale_frame")) {
+          pressedRef.current = "none";
+          tookAtRef.current = 0;
+          setControl(false);
+          setSelectMenu(null);
+        }
         if (result?.select) {
           pressedRef.current = "none";
           setSelectMenu(result.select);
@@ -200,8 +251,10 @@ export function LiveStage(props: {
   }, [client]);
   const send = useCallback((events: LiveInputEvent[]) => {
     if (!client || !events.length) return;
+    const generation = generationRef.current;
+    if (generation !== undefined && (!generation || generation !== decodedGeneration.current)) return;
     for (const raw of events) {
-      const event = raw.kind === "mouse" || raw.kind === "wheel" ? { ...raw, ...frameDimsRef.current } : raw;
+      const event = { ...raw, generation, ...(raw.kind === "mouse" || raw.kind === "wheel" ? frameDimsRef.current : {}) };
       const last = queueRef.current[queueRef.current.length - 1];
       if (event.kind === "mouse" && event.type === "move" && last?.kind === "mouse" && last.type === "move") {
         queueRef.current[queueRef.current.length - 1] = event;
@@ -213,7 +266,13 @@ export function LiveStage(props: {
   }, [client, flush]);
 
   /** 화면 좌표 → 크롬 화면 기준 0..1. 그림 밖(여백)이면 null. */
-  const toPage = useCallback((clientX: number, clientY: number): { x: number; y: number } | null => {
+  const toPage = useCallback((clientX: number, clientY: number, startingPress = false): { x: number; y: number } | null => {
+    // 직접 조작 표시줄이 나타나면 그림이 아래로 이동한다. 한 번의 누르기와 떼기는 같은 그림 위치에서 잰다.
+    if (!startingPress && pressedRef.current !== "none" && pressBounds.current) {
+      const b = pressBounds.current;
+      return { x: Math.max(0, Math.min(1, (clientX - b.left) / b.width)),
+               y: Math.max(0, Math.min(1, (clientY - b.top) / b.height)) };
+    }
     const img = imgRef.current;
     if (!img || !img.naturalWidth || !img.naturalHeight) return null;
     const rect = img.getBoundingClientRect();
@@ -227,6 +286,7 @@ export function LiveStage(props: {
     const x = (clientX - left) / width;
     const y = (clientY - top) / height;
     if (x < 0 || x > 1 || y < 0 || y > 1) return null;
+    if (startingPress) pressBounds.current = { left, top, width, height };
     return { x, y };
   }, []);
 
@@ -236,7 +296,8 @@ export function LiveStage(props: {
 
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button === 2) return;
-    const point = toPage(event.clientX, event.clientY);
+    if (generationRef.current !== undefined && decodedGeneration.current !== generationRef.current) return;
+    const point = toPage(event.clientX, event.clientY, true);
     if (!point) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -266,9 +327,10 @@ export function LiveStage(props: {
   const onPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
     const button = pressedRef.current;
     if (button === "none") return;
+    const point = toPage(event.clientX, event.clientY);
     pressedRef.current = "none";
-    const point = toPage(event.clientX, event.clientY) ?? { x: -1, y: -1 };
-    if (point.x < 0) return;
+    pressBounds.current = null;
+    if (!point) return;
     send([{ kind: "mouse", type: "up", ...point, button, clickCount: Math.max(1, event.detail || 1), ...mods(event) }]);
   };
 
@@ -381,16 +443,17 @@ export function LiveStage(props: {
 
   const answerDialog = (accept: boolean) => {
     if (nav?.dialog?.at) answeredRef.current.add(nav.dialog.at);
-    void client?.liveDialog(accept, promptText).catch(() => null);
+    void client?.liveDialog(accept, promptText, nav?.generation).catch(() => null);
     setNav((current) => (current ? { ...current, dialog: null } : current));
   };
 
-  const chooseFiles = async () => {
+  const chooseFiles = async (cancel = false) => {
     if (nav?.file_chooser?.at) answeredRef.current.add(nav.file_chooser.at);
     const multiple = nav?.file_chooser?.mode === "selectMultiple";
-    const paths = isTauri() ? await invoke<string[]>("pick_upload_files", { multiple }).catch(() => [] as string[]) : [];
-    await client?.liveFiles(paths).catch(() => null);
-    setNav((current) => (current ? { ...current, file_chooser: null } : current));
+    const paths = !cancel && isTauri() ? await invoke<string[]>("pick_upload_files", { multiple }).catch(() => [] as string[]) : [];
+    await client?.liveFiles(paths, nav?.generation).catch(() => null);
+    setNav((current) => (current && current.generation === nav?.generation && current.file_chooser?.at === nav?.file_chooser?.at
+      ? { ...current, file_chooser: null } : current));
   };
 
   const handBack = () => {
@@ -403,6 +466,23 @@ export function LiveStage(props: {
     void client?.showBrowser().catch(() => null);
   };
 
+  const imageLoaded = (event: React.SyntheticEvent<HTMLImageElement>) => {
+    const image = event.currentTarget;
+    const pending = pendingImage.current;
+    if (!pending || pending.url !== image.currentSrc) return;
+    decodedGeneration.current = generationRef.current;
+    frameDimsRef.current = { fw: pending.width, fh: pending.height };
+    const generation = generationRef.current;
+    if (!generation || document.hidden) return;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (document.hidden || !image.isConnected || generation !== generationRef.current || image.currentSrc !== pending.url) return;
+      const box = image.getBoundingClientRect();
+      if (box.width && box.height && box.bottom > 0 && box.top < window.innerHeight && box.right > 0 && box.left < window.innerWidth) {
+        paintReceipt.current = { generation, seq: pending.seq, ms: Math.round(performance.now() - pending.started) };
+      }
+    }));
+  };
+  if (waitingForTarget) return <p className="live-stage-caption">{t("화면을 준비하는 중입니다")}</p>;
   if (!streaming && imageUrl && props.holdLastFrame) {
     // ★ 2026-09-30 대표 스크린샷: 작은 창이 「화면을 준비하는 중입니다」 한 줄로만 남았다. 페이지가 뒤쪽 탭으로 가거나(no_frames)
     //   판이 끝나 스트림이 멈추면 큰 화면은 예전 스크린샷으로 돌아가지만, 작은 창에는 돌아갈 화면이 없다. 받은 마지막 장을 둔다.
@@ -510,7 +590,7 @@ export function LiveStage(props: {
         onPointerLeave={() => setHover(false)}
         onContextMenu={(event) => event.preventDefault()}
       >
-        <img ref={imgRef} src={imageUrl} alt={shownUrl ? t("{0} 화면", shortUrl(shownUrl)) : t("Sonjari가 보고 있는 화면")} draggable={false} />
+        <img ref={imgRef} src={imageUrl} onLoad={imageLoaded} alt={shownUrl ? t("{0} 화면", shortUrl(shownUrl)) : t("Sonjari가 보고 있는 화면")} draggable={false} />
         {!control && hover && <span className="live-stage-hint"><Hand size={12} /> {t("눌러서 직접 조작")}</span>}
         {!control && props.caption && <p className="live-stage-caption">{props.caption}</p>}
         {selectMenu && menuAt && (
@@ -554,10 +634,7 @@ export function LiveStage(props: {
                 <small>{shortUrl(shownUrl) || t("이 페이지")}</small>
                 <p>{t("이 페이지가 파일을 달라고 합니다.")}</p>
                 <div className="live-modal-actions">
-                  <button type="button" onClick={() => {
-                    if (chooser.at) answeredRef.current.add(chooser.at);
-                    void client?.liveFiles([]).then(() => setNav((c) => (c ? { ...c, file_chooser: null } : c)));
-                  }}>{t("취소")}</button>
+                  <button type="button" onClick={() => void chooseFiles(true)}>{t("취소")}</button>
                   <button type="button" className="live-stage-primary" onClick={() => void chooseFiles()}><FileUp size={13} /> {t("파일 고르기")}</button>
                 </div>
               </div>

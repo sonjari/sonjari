@@ -750,6 +750,11 @@ class JarvisMcpBridge:
                 # 「끝까지」(2026-11-15) — 호스트가 일의 크기를 알고 켠다. 참일 때만 싣는다(문자열 "true" 같은 것은 받지 않는다).
                 if arguments.get("finish_all") is True:
                     body["finish_all"] = True
+                # 모델 자리(2026-12-07) — 정확히 "local" · "free" 일 때만 싣는다.
+                # ★ 12-07 대표: 저장소 일(repo · check)은 새 브랜치에서 고치므로 맡긴 AI 가 free 를 고를 수 있다(예전엔 늘 local 로 눌렀다).
+                #   마지막 판정은 본체의 `never_free_cloud` 한 곳 — 무료가 안 켜져 있으면 본체가 이 PC 로 한다.
+                if arguments.get("model") in ("local", "free"):
+                    body["model_place"] = arguments["model"]
                 needs = clean_needs(arguments.get("needs"))
                 if needs:
                     body["needs"] = needs

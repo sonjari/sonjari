@@ -5,13 +5,16 @@ import fnmatch
 import functools
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
+import threading
 import time
 from collections import Counter
+from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from . import code_syntax
 from .config import setting
@@ -105,6 +108,9 @@ class CodeIndex:
         #: 마지막 따라잡기가 어떻게 끝났나 — 시간 상한에 걸렸으면 도구 결과가 그 사실을 말한다(`local_computer`).
         self.last_refresh: dict[str, Any] = {}
         self.storage_root = storage_root.resolve(strict=False)
+        self._refresh_condition = threading.Condition()
+        self._refreshing: dict[Path, str] = {}
+        self._graph_cache: tuple[Path, str, tuple[dict[str, dict[str, float]], dict[str, list[str]]]] | None = None
 
     def _database_path(self, root: Path) -> Path:
         key = hashlib.sha256(str(root).lower().encode("utf-8")).hexdigest()[:20]
@@ -166,13 +172,14 @@ class CodeIndex:
         return digest.hexdigest()
 
     @staticmethod
-    def _python_facts(text: str) -> tuple[list[dict[str, Any]], list[str]]:
+    def _python_facts(text: str, tree: ast.Module | None = None) -> tuple[list[dict[str, Any]], list[str]]:
         symbols: list[dict[str, Any]] = []
         imports: list[str] = []
-        try:
-            tree = ast.parse(text)
-        except SyntaxError:
-            return symbols, imports
+        if tree is None:
+            try:
+                tree = ast.parse(text)
+            except SyntaxError:
+                return symbols, imports
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 symbols.append(
@@ -217,11 +224,12 @@ class CodeIndex:
     # 에게 **이름 대신 실제 코드 조각**을 줘야 하기 때문이다.
 
     @staticmethod
-    def _python_chunks(text: str) -> list[dict[str, Any]]:
-        try:
-            tree = ast.parse(text)
-        except SyntaxError:
-            return []
+    def _python_chunks(text: str, tree: ast.Module | None = None) -> list[dict[str, Any]]:
+        if tree is None:
+            try:
+                tree = ast.parse(text)
+            except SyntaxError:
+                return []
         lines = text.splitlines()
         chunks: list[dict[str, Any]] = []
         module_doc = ast.get_docstring(tree) or ""
@@ -306,6 +314,17 @@ class CodeIndex:
                 return chunks
         return cls._generic_chunks(text)
 
+    @classmethod
+    def _analyze_file(cls, text: str, language: str) -> tuple[list[dict[str, Any]], list[str], list[dict[str, Any]]]:
+        if language != "python":
+            symbols, imports = cls._generic_facts(text, language)
+            return symbols, imports, cls._chunks_for(text, language)
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            return [], [], cls._generic_chunks(text)
+        symbols, imports = cls._python_facts(text, tree)
+        return symbols, imports, cls._python_chunks(text, tree) or cls._generic_chunks(text)
 
     # ── FTS: 본문을 실제로 검색한다 ──────────────────────────────────────
     #
@@ -340,6 +359,13 @@ class CodeIndex:
                 # 그때는 그냥 기본값으로 도는 게 맞다 — 느릴 뿐 틀리지 않는다.
                 pass
         return db
+
+    @classmethod
+    @contextmanager
+    def _connect(cls, path: Path) -> Iterator[sqlite3.Connection]:
+        # Connection.__exit__ ends the transaction but keeps the file open.
+        with closing(sqlite3.connect(path)) as db, db:
+            yield cls._tune(db)
 
     @classmethod
     def _ensure_chunk_tables(cls, db: sqlite3.Connection) -> None:
@@ -490,7 +516,7 @@ class CodeIndex:
         if not base_terms:
             return []
         per_tokenizer: list[list[dict[str, Any]]] = []
-        with self._tune(sqlite3.connect(self._database_path(root))) as db:
+        with self._connect(self._database_path(root)) as db:
             self._ensure_chunk_tables(db)
             for tokenizer in self.FTS_TOKENIZERS:
                 terms = self._fts_terms(base_terms, tokenizer)
@@ -626,7 +652,7 @@ class CodeIndex:
         root = root.resolve(strict=False)
         embedded = 0
         failed = ""
-        with self._tune(sqlite3.connect(self._database_path(root))) as db:
+        with self._connect(self._database_path(root)) as db:
             self._ensure_chunk_tables(db)
             self._ensure_embed_table(db)
             pending = db.execute(
@@ -688,6 +714,14 @@ class CodeIndex:
         root = root.resolve(strict=False)
         if not str(query or "").strip():
             return []
+        # A new lexical index has no vectors to compare. Probe before loading numpy
+        # or calling the embedding service, including when only an older model exists.
+        try:
+            with closing(sqlite3.connect(self._database_path(root))) as db:
+                if not db.execute("SELECT 1 FROM chunk_vectors WHERE model=? LIMIT 1", (self.EMBED_MODEL,)).fetchone():
+                    return []
+        except sqlite3.OperationalError:
+            return []  # Lexical search also works before the vector table exists.
         try:
             import numpy as np
 
@@ -701,7 +735,7 @@ class CodeIndex:
         if not norm:
             return []
         needle = needle / norm
-        with self._tune(sqlite3.connect(self._database_path(root))) as db:
+        with self._connect(self._database_path(root)) as db:
             self._ensure_embed_table(db)
             try:
                 rows = db.execute(
@@ -845,8 +879,10 @@ class CodeIndex:
         """
         root = root.resolve(strict=False)
         try:
-            with self._tune(sqlite3.connect(self._database_path(root))) as db:
+            with self._connect(self._database_path(root)) as db:
                 self._ensure_chunk_tables(db)
+                # Read the revision and the graph rows from one SQLite snapshot.
+                db.execute("BEGIN")
                 docs = {
                     str(path): next(
                         (
@@ -860,7 +896,17 @@ class CodeIndex:
                         "SELECT path, doc FROM chunks WHERE kind = 'module' AND doc != ''"
                     )
                 }
-                edges, signatures = self._reference_graph(db)
+                try:
+                    revision = db.execute("SELECT value FROM index_meta WHERE key='graph_revision'").fetchone()
+                except sqlite3.OperationalError:
+                    revision = None  # An older index can still produce a card.
+                cached = self._graph_cache
+                if revision and cached and cached[:2] == (root, revision[0]):
+                    edges, signatures = cached[2]
+                else:
+                    edges, signatures = self._reference_graph(db)
+                    if revision:
+                        self._graph_cache = (root, revision[0], (edges, signatures))
                 try:
                     every_file = [(str(path), int(size or 0)) for path, size in db.execute("SELECT path, size FROM files")]
                 except sqlite3.OperationalError:
@@ -981,6 +1027,43 @@ class CodeIndex:
             return {"reused_fresh": True, "stopped": "", "updated_files": 0, "seconds": 0.0}
         return None
 
+    def _finish_refresh(self, root: Path) -> None:
+        with self._refresh_condition:
+            del self._refreshing[root]
+            self._refresh_condition.notify_all()
+
+    def refresh_if_needed(self, root: Path, *, budget_sec: float, on_progress=None) -> dict[str, Any]:
+        with self._refresh_condition:
+            self._refresh_condition.wait_for(lambda: root not in self._refreshing)
+            reused = self._reused_backlog(root)
+            if reused:
+                return reused
+            self._refreshing[root] = "foreground"
+        try:
+            return self.refresh(root, on_progress=on_progress, budget_sec=budget_sec)
+        finally:
+            self._finish_refresh(root)
+
+    def prepare_after_target(self, root: Path) -> None:
+        """Share one bounded background refresh; a foreground query for this root joins it."""
+        with self._refresh_condition:
+            if root in self._refreshing or "background" in self._refreshing.values() or self._reused_backlog(root):
+                return
+            self._refreshing[root] = "background"
+
+        def prepare() -> None:
+            try:
+                self.refresh(root, budget_sec=self.CARD_BUDGET_SEC)
+            except Exception as exc:
+                logging.getLogger(__name__).warning("Background code index failed (%s)", type(exc).__name__)
+            finally:
+                self._finish_refresh(root)
+
+        try:
+            threading.Thread(target=prepare, name="repo-card-refresh", daemon=True).start()
+        except RuntimeError:
+            self._finish_refresh(root)
+
     def refresh(
         self, root: Path, *, scan_limit: int = 50_000,
         on_progress: "Callable[[dict[str, int]], None] | None" = None,
@@ -1008,7 +1091,7 @@ class CodeIndex:
         skipped_large = 0
         scanned = 0
         languages: Counter[str] = Counter()
-        with self._tune(sqlite3.connect(db_path)) as db:
+        with self._connect(db_path) as db:
             db.execute(
                 """CREATE TABLE IF NOT EXISTS files (
                     path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL,
@@ -1021,6 +1104,11 @@ class CodeIndex:
             #   「변경 없음」이라 **영원히 옛 덩어리로 남는다**(덩어리 색인이 처음 생겼을 때와 같은 모양 — 아래 backfill 주석).
             #   판을 적어 두고, 다르면 그 언어들의 파일 행만 지워 이번 따라잡기에서 다시 읽게 한다.
             db.execute("CREATE TABLE IF NOT EXISTS index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            # Old clients and other processes can write this same index. Invalidate
+            # inside their transaction too. A rolled-back edit leaves the revision intact.
+            for event in ("INSERT", "UPDATE", "DELETE"):
+                db.execute(f"""CREATE TRIGGER IF NOT EXISTS graph_changed_{event} AFTER {event} ON chunks
+                               BEGIN DELETE FROM index_meta WHERE key='graph_revision'; END""")
             chunker = f"{code_syntax.CHUNKER_VERSION}:{','.join(code_syntax.supported_languages())}"
             stored = db.execute("SELECT value FROM index_meta WHERE key = 'chunker'").fetchone()
             if stored is None or stored[0] != chunker:
@@ -1093,13 +1181,9 @@ class CodeIndex:
                             backfilled += 1
                         continue
                     text = path.read_text(encoding="utf-8", errors="replace")
-                    symbols, imports = (
-                        self._python_facts(text)
-                        if language == "python"
-                        else self._generic_facts(text, language)
-                    )
+                    symbols, imports, chunks = self._analyze_file(text, language)
                     self._replace_chunks(
-                        db, relative, language, self._chunks_for(text, language), aligned=aligned
+                        db, relative, language, chunks, aligned=aligned
                     )
                     db.execute(
                         """INSERT INTO files(path, mtime_ns, size, sha256, language,
@@ -1129,6 +1213,7 @@ class CodeIndex:
                 db.executemany("DELETE FROM files WHERE path = ?", [(path,) for path in stale])
                 for path in stale:
                     self._replace_chunks(db, path, "", [], aligned=aligned)
+            db.execute("INSERT OR IGNORE INTO index_meta(key,value) VALUES ('graph_revision',hex(randomblob(16)))")
             db.commit()
             total = int(db.execute("SELECT COUNT(*) FROM files").fetchone()[0])
             chunk_total = int(db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0])
@@ -1224,11 +1309,11 @@ class CodeIndex:
         max_chars: int = 16_000,
     ) -> dict[str, Any]:
         root = root.resolve(strict=True)
-        stats = self._reused_backlog(root) or self.refresh(root, budget_sec=self.REFRESH_BUDGET_SEC)
+        stats = self.refresh_if_needed(root, budget_sec=self.REFRESH_BUDGET_SEC)
         terms = self._query_terms(query)
         candidates: list[dict[str, Any]] = []
         all_candidates: list[dict[str, Any]] = []
-        with self._tune(sqlite3.connect(self._database_path(root))) as db:
+        with self._connect(self._database_path(root)) as db:
             records = db.execute(
                 "SELECT path, language, symbols_json, imports_json FROM files ORDER BY path"
             )

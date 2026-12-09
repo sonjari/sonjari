@@ -52,10 +52,14 @@ def test_a_number_no_tool_gave_marks_the_result_for_review() -> None:
     assert summary["review_notes"]
 
 
-def test_numbers_written_into_the_file_are_checked_too() -> None:
-    summary = summarize_job(_job("파일로 만들었습니다.", tool_numbers=["3500"], write_text="월급 9900만원"))
+def test_numbers_written_into_the_file_are_checked_too(tmp_path) -> None:
+    path = tmp_path / "result.docx"
+    path.touch()
+    job = _job("파일로 만들었습니다.", tool_numbers=["3500"], write_text="월급 9900만원")
+    job["result"]["agent_trace"]["steps"][-1]["evidence"]["output_path"] = str(path)
+    summary = summarize_job(job)
     assert summary["unsupported_numbers"] == ["9900"]
-    assert summary["files"] == ["C:/Users/u/Documents/Ontelic/a.docx"]
+    assert summary["files"] == [str(path)]
 
 
 def test_grounded_numbers_are_not_accused() -> None:
@@ -63,6 +67,33 @@ def test_grounded_numbers_are_not_accused() -> None:
     assert summary["status"] == "done"
     assert summary["unsupported_numbers"] == []
     assert summary["sources"] == ["https://www.saramin.co.kr/a"]
+
+
+def test_files_and_resume_keep_only_live_outputs(tmp_path):
+    kept = tmp_path / "index.html"
+    removed = tmp_path / "removed.py"
+    missing = tmp_path / "missing.py"
+    remade = tmp_path / "remade.py"
+    for path in (kept, removed, remade):
+        path.touch()
+
+    def write(path):
+        return {"tool": "local_write_file", "ok": True, "evidence": {"output_path": str(path)},
+                "evidence_record": {"effect": "write_local", "source_id": str(path)}}
+
+    def delete(path):
+        return {"tool": "local_delete_file", "ok": True, "arguments": {"path": path.name},
+                "evidence": {"output_path": str(path), "deleted": True},
+                "evidence_record": {"effect": "write_local", "source_id": str(path)}}
+
+    job = _job("결과입니다.", [])
+    job["payload"] = {"code_workspace": str(tmp_path)}
+    job["result"]["agent_trace"]["steps"].extend([
+        write(kept), write(removed), write(missing), write(remade), delete(removed),
+        delete(remade), write(remade), {"tool": "browser_open", "ok": False, "error": "stopped"},
+    ])
+    summary = summarize_job(job)
+    assert summary["files"] == summary["resume"]["files"] == [str(kept), str(remade)]
 
 
 def test_partial_is_a_note_not_a_review_flag() -> None:
@@ -373,36 +404,40 @@ def test_numbers_the_person_wrote_in_the_task_are_not_unsupported() -> None:
     assert summary["unsupported_numbers"] == ["391"]
 
 
-def test_box_outputs_are_listed_by_their_real_path_not_the_run_id() -> None:
+def test_box_outputs_are_listed_by_their_real_path_not_the_run_id(tmp_path) -> None:
     """★ 2026-09-30 QR 판: files 에 상자 실행 번호(`...\48cdbd03a6a7`)가 경로처럼 찍혔다. 실제 경로는 saved_to 에 있다."""
+    path = tmp_path / "qr.png"
+    path.touch()
     job = _job("만들었습니다.", tool_numbers=[])
     job["result"]["agent_trace"]["steps"] = [{
         "ok": True, "tool": "sandbox_run",
-        "evidence": {"saved_to": [{"name": "qr.png", "path": "C:/out/job/qr.png", "bytes": 548}]},
+        "evidence": {"saved_to": [{"name": "qr.png", "path": str(path), "bytes": 548}]},
         "evidence_record": {"effect": "write_local", "source_id": "48cdbd03a6a7"},
     }]
 
     files = summarize_job(job)["files"]
 
-    assert files == ["C:/out/job/qr.png"]
+    assert files == [str(path)]
 
 
-def test_box_outputs_in_the_ledgers_real_shape() -> None:
+def test_box_outputs_in_the_ledgers_real_shape(tmp_path) -> None:
     """★ 2026-09-30 워드클라우드 v2: 위 시험은 `saved_to` 를 사전으로 넣었는데 **실제 장부는 글자로 뭉개 둔다.**
     그래서 고친 줄 알았던 것이 운영에서 또 실행 번호를 찍었다. 아래 걸음은 실제 잡(f1756d1b)의 장부 모양 그대로다."""
+    path = tmp_path / "wordcloud.png"
+    path.touch()
     job = _job("완성했습니다.", tool_numbers=[])
     job["result"]["agent_trace"]["steps"] = [{
         "ok": True, "tool": "sandbox_run",
         "evidence": {
-            "saved_to": ["{'name': 'sonjari_wordcloud_v2.png', 'path': 'C:\\\\Users\\\\user\\\\Desktop\\\\sonjari"],
-            "output_paths": ["C:\\Users\\user\\Desktop\\sonjari_wordcloud_v2.png"],
+            "saved_to": ["{'name': 'wordcloud.png', 'path': '<truncated>"],
+            "output_paths": [str(path)],
         },
         "evidence_record": {"effect": "write_local", "source_id": "c:\\robometafit\\tools\\alture-jarvis\\dd1e25288c56"},
     }]
 
     files = summarize_job(job)["files"]
 
-    assert files == ["C:\\Users\\user\\Desktop\\sonjari_wordcloud_v2.png"]
+    assert files == [str(path)]
 
 
 def test_a_human_gate_tells_the_host_to_keep_polling() -> None:

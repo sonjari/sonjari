@@ -22,6 +22,7 @@ use std::os::windows::process::CommandExt;
 mod claude_agent;
 mod mac_setup;
 mod mover;
+mod ext_allow;
 mod mac_update;
 mod notify;
 mod package;
@@ -1614,7 +1615,7 @@ fn pilot_cancel(app: AppHandle, job_id: String) -> Result<bool, String> {
 
 /// 사람이 손자리 크롬을 **직접 부른** 순간(`/레시피` · 「다시 보여 주기」)에 앞창인 이 화면이 「다음 앞창 바꾸기를 허락」한다.
 ///
-/// ★ 2026-10-30 대표 PC: 백엔드(뒤쪽 프로세스)의 `SetForegroundWindow` 는 앞창 입력에 이어도 윈도우가 막을 때가 있다 —
+/// ★ 2026-10-30 개발 PC: 백엔드(뒤쪽 프로세스)의 `SetForegroundWindow` 는 앞창 입력에 이어도 윈도우가 막을 때가 있다 —
 ///   기록 `chrome raise for human: raised=False attached=True`. 앞창 프로세스만 `AllowSetForegroundWindow` 로 허락을 넘길 수 있다.
 ///   허락은 다음 한 번의 앞창 바꾸기에만 쓰인다 — 사람이 부른 두 자리에서만 부른다(아무 때나 부르면 남이 앞을 가로챌 수 있다).
 #[tauri::command]
@@ -2253,6 +2254,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             backend_bootstrap,
             mover::mover_click,
+            ext_allow::extension_allow,
             app_package_status,
             startup_task,
             retry_backend,

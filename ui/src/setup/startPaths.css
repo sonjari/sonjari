@@ -1,0 +1,88 @@
+/* 첫 실행 갈림길 (시안 A · 12-09) — 길 셋을 권하는 순서대로. 고른 길만 노란 테두리로 펼친다. */
+.start-paths .setup-lead { margin-bottom: 14px; }
+
+.start-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+
+.start-path {
+  border: 1px solid rgb(var(--line-strong));
+  border-radius: var(--r-1);
+  background: rgb(var(--surface-3));
+  transition: border-color .15s;
+}
+.start-path.is-open { border-color: rgb(var(--signal)); }
+
+.start-path-head {
+  all: unset;
+  box-sizing: border-box;
+  width: 100%;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: start;
+  padding: 13px 15px;
+  cursor: pointer;
+}
+.start-path-head:focus-visible { outline: 2px solid rgb(var(--brand-bright)); outline-offset: -2px; border-radius: var(--r-1); }
+
+.start-ord {
+  width: 22px; height: 22px; margin-top: 1px;
+  display: grid; place-items: center;
+  border-radius: 50%;
+  border: 1px solid rgb(var(--line-strong));
+  color: rgb(var(--text-4));
+  font: var(--fs-1) var(--font-mono);
+}
+.start-path.is-open .start-ord { background: rgb(var(--signal)); border-color: rgb(var(--signal)); color: rgb(var(--ground)); }
+
+.start-name b { display: block; color: rgb(var(--text-1)); font-size: var(--fs-3); font-weight: var(--fw-mid); }
+.start-name small { display: block; margin-top: 2px; color: rgb(var(--text-4)); font-size: var(--fs-2); }
+.start-badge { margin-left: 8px; font-style: normal; font-size: var(--fs-1); font-weight: var(--fw-mid); color: rgb(var(--signal)); vertical-align: 2px; }
+
+.start-out { padding-top: 3px; white-space: nowrap; font-size: var(--fs-1); color: rgb(var(--text-5)); }
+.start-out.is-local { color: rgb(var(--ok)); }
+
+.start-body { padding: 0 15px 15px 51px; display: grid; gap: 10px; justify-items: start; }
+
+.start-row { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.start-note { margin: 0; color: rgb(var(--text-4)); font-size: var(--fs-2); line-height: 1.6; }
+
+.start-consent {
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid rgb(var(--signal) / .45);
+  border-left-width: 3px;
+  border-radius: var(--r-1);
+  background: rgb(var(--signal) / .06);
+  display: grid;
+  gap: 10px;
+}
+.start-consent > p { margin: 0; color: rgb(var(--text-2)); font-size: var(--fs-2); line-height: 1.6; }
+
+.start-paste { width: 100%; display: grid; gap: 10px; }
+.start-field { display: grid; gap: 4px; font-size: var(--fs-2); color: rgb(var(--text-4)); }
+.start-field input, .start-field select {
+  padding: 8px 10px;
+  border: 1px solid rgb(var(--line-strong));
+  border-radius: var(--r-0);
+  background: rgb(var(--surface-2));
+  color: rgb(var(--text-1));
+  font: inherit;
+}
+.start-check { display: flex; gap: 8px; align-items: flex-start; font-size: var(--fs-2); color: rgb(var(--text-3)); }
+
+.start-on {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: var(--r-1);
+  border: 1px solid rgb(var(--ok) / .45);
+  background: rgb(var(--ok) / .07);
+  color: rgb(var(--text-2));
+  font-size: var(--fs-2);
+}
+.start-on small { display: block; margin-top: 2px; color: rgb(var(--text-4)); }
+
+.start-warm { margin: 8px 0 0; }
+.start-warm .start-note .imp-link { margin-left: 2px; }
+
+@media (prefers-reduced-motion: reduce) { .start-path { transition: none; } }
