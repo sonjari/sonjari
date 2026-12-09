@@ -59,10 +59,17 @@ def test_no_ollama_path(operation):
     assert getattr(SetupService, operation)(service, *args)["error"] == "engine_model"
 
 
+def _roomy(monkeypatch, er):
+    """12-10: 깃허브 시험기(램 16GB)에서는 엔진 켜기 램 조건에 막혔다 — 이 PC 램과 상관없이 넉넉하다고 정한다."""
+    monkeypatch.setattr(er, "memory_room", lambda: (48.0, 64.0))
+    monkeypatch.setattr(er, "installed_memory_gib", lambda: 64.0)
+
+
 def test_engine_api_fake_lifecycle(tmp_path, monkeypatch):
     from alture_jarvis import engine_api as api, engine_runtime as er
     from alture_jarvis.config import JarvisConfig
     from alture_jarvis.settings import read_text_engine
+    _roomy(monkeypatch, er)
     model = tmp_path / "model-00001-of-00002.gguf"
     exe = tmp_path / "llama-server.exe"
     model.touch()
@@ -114,6 +121,7 @@ def test_saved_choice_is_applied_on_desktop_restart(tmp_path, monkeypatch):
     from alture_jarvis import engine_api as api, engine_runtime as er
     from alture_jarvis.config import JarvisConfig
     from alture_jarvis.settings import SettingsService
+    _roomy(monkeypatch, er)
     cfg = JarvisConfig(runtime_root=tmp_path, data_dir=tmp_path/"data", output_dir=tmp_path/"out",
                        control_token="fixture", voice_enabled=False, camera_enabled=False)
     SettingsService(cfg).save_text_engine("llamacpp")

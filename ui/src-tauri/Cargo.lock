@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "alture-jarvis-hud"
-version = "0.4.73"
+version = "0.4.74"
 dependencies = [
  "base64 0.22.1",
  "rfd",

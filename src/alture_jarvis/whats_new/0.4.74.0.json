@@ -1,0 +1,8 @@
+{
+  "ko": {
+    "changes": "이번 업데이트에서 고친 것\n- PC 안 엔진(Qwen4)이 다음 토큰을 한 번에 하나 더 미리 맞혀 봅니다. 그래픽카드 24GB PC 에서 코드 · 도구 호출 쓰기가 9~16% 빨라졌습니다.\n- 스토어판에서 PC 안 엔진이 아예 켜지지 않던 것을 고쳤습니다.\n- 긴 일을 하다 엔진 창이 넘쳐 「막혔습니다」로 끝나던 것을 고쳤습니다. 이제 지난 걸음을 접고 다시 부릅니다.\n- 모델 답이 도중에 끊겨도 반쪽을 정상 답으로 받던 것을 고쳤습니다. 이제 한 번 다시 받고, 또 끊기면 끊겼다고 알립니다."
+  },
+  "en": {
+    "changes": "Fixed in this update\n- The on-PC engine (Qwen4) now guesses one more token ahead at a time. On 24GB graphics cards, writing code and tool calls got 9-16% faster.\n- Fixed the on-PC engine not starting at all in the Store version.\n- Fixed long tasks ending with \"stuck\" when the engine window overflowed. Sonjari now folds older steps and asks again.\n- When a model reply was cut off partway, Sonjari used the half it had received as a normal answer. It now asks once more, and says so if the reply is cut again."
+  }
+}

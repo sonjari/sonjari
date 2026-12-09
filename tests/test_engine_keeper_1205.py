@@ -82,7 +82,10 @@ def test_lease_recovery_retries_then_clears_warning(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("choice", ["ollama", "llamacpp"])
 def test_boot_with_lease_reaches_health_even_if_recovery_fails(tmp_path, monkeypatch, choice):
-    from alture_jarvis import api
+    from alture_jarvis import api, engine_runtime
+    # 12-10: 깃허브 시험기(램 16GB)에서는 엔진 켜기 램 조건에 막혔다 — 이 PC 램과 상관없이 넉넉하다고 정한다.
+    monkeypatch.setattr(engine_runtime, "memory_room", lambda: (48.0, 64.0))
+    monkeypatch.setattr(engine_runtime, "installed_memory_gib", lambda: 64.0)
     cfg = JarvisConfig(runtime_root=tmp_path, data_dir=tmp_path / "data", output_dir=tmp_path / "out")
     SettingsService(cfg).save_text_engine(choice)
     (cfg.data_dir / "engine_card_lease.json").write_text("{}")

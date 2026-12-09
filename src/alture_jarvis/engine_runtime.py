@@ -194,7 +194,10 @@ SMALL_FIT = Profile(65536, 1, "f16", auto_fit=True, min_ram_gib=20)
 #: ★ 12-09 카드 몫을 적는다 — 비어 있으면 `profile_problem` 의 카드 검사를 그냥 통과해, 다른 프로그램(3ds Max 등)이 카드를 이미 잡은
 #:   24GB PC 에서도 이 판으로 떴다가 밀린 뒤에야 내려갔다. 3090 실측 17,523MiB(엔진 프로세스만 · 그림 부품 포함 · b13071 + ISTA ·
 #:   MTP 2 · `gpu_process_memory.dedicated_mib`). 손님 조합(b12973 + unsloth)은 미실측 — 같은 크기로 본다.
-LARGE_ONE_SLOT = replace(LARGE, context=100000, slots=1, kv="f16", unified=False, mtp=2, measured_vram_mib=17523)
+#: ★ 12-10 대표 「MTP3로 가고」 — 깊이 2 → 3. 같은 b13071 + ISTA · 칸 하나 100K f16 · 시험 포트로 맞대기(bench/engine_spec_1209 ·
+#:   정답 9/9 같음 · 초당): 표 옮겨 쓰기 181→200 · 도구 162→176 · 코드 183→211 · 긴 생각 149~155→155~158 · 생각 끈 글짓기 111→103.
+#:   12-08 위 줄의 「3 117~126」은 옛 엔진 판 값이라 이번 판과 다르다. 긴 판 CUDA 오류(#33673)는 운영 영수증으로 지켜본다.
+LARGE_ONE_SLOT = replace(LARGE, context=100000, slots=1, kv="f16", unified=False, mtp=3, measured_vram_mib=17523)
 
 
 def one_slot_enabled() -> bool:

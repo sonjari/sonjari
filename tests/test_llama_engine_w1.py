@@ -585,7 +585,12 @@ def test_api_selects_engine_and_suppresses_strata_watch(monkeypatch, tmp_path):
     from alture_jarvis import strata_runtime
     from alture_jarvis.api import create_app
     from alture_jarvis.config import JarvisConfig
+    from alture_jarvis import engine_runtime
     from alture_jarvis.engine_runtime import EngineService
+
+    # 12-10: 깃허브 시험기(램 16GB)에서는 엔진 켜기 램 조건에 막혔다 — 이 PC 램과 상관없이 넉넉하다고 정한다.
+    monkeypatch.setattr(engine_runtime, "memory_room", lambda: (48.0, 64.0))
+    monkeypatch.setattr(engine_runtime, "installed_memory_gib", lambda: 64.0)
 
     monkeypatch.setenv("JARVIS_TEXT_ENGINE", "llamacpp")
     cfg = JarvisConfig(

@@ -18,8 +18,8 @@ def test_default_is_a_single_slot_100k_f16(monkeypatch):
     assert "--kv-unified" not in argv
     assert argv[argv.index("-np") + 1] == "1" and argv[argv.index("-c") + 1] == "100000"
     assert argv[argv.index("-ctk") + 1] == "f16" and argv[argv.index("-ctv") + 1] == "f16"
-    # 12-08 밤: MTP 깊이 2 (3090 실측 쓰기 +36~39%)
-    assert argv[argv.index("--spec-type") + 1] == "draft-mtp" and argv[argv.index("--spec-draft-n-max") + 1] == "2"
+    # 12-08 밤 MTP 깊이 2 → 12-10 대표 「MTP3로 가고」 깊이 3 (b13071 맞대기 코드 +16% · 도구 +9% · 생각 끈 글 −8%)
+    assert argv[argv.index("--spec-type") + 1] == "draft-mtp" and argv[argv.index("--spec-draft-n-max") + 1] == "3"
 
 
 def test_mtp_only_on_the_24gb_profile():

@@ -21,9 +21,16 @@ WASM = (ROOT / "count.wasm").read_bytes()
 
 
 def _mini():
-    spec = importlib.util.spec_from_file_location("wasm_mini_sample", ROOT / "wasm_mini.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # 12-10: 불러올 때 견본 폴더에 __pycache__ 가 생기면 「잠금에 없는 폴더」가 되어 잠금 · 가둔 시험이 떨어졌다
+    #   (깃허브 시험기 · 바이트코드 쓰기가 켜진 곳에서만). 견본 폴더는 건드리지 않는다.
+    before = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec = importlib.util.spec_from_file_location("wasm_mini_sample", ROOT / "wasm_mini.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = before
     return module
 
 

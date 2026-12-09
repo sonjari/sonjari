@@ -151,6 +151,11 @@ def test_install_all_files_and_atomic_receipt(tmp_path, monkeypatch):
 
 
 def test_assets_endpoint_is_authenticated_and_cancel_calls_worker(tmp_path, monkeypatch):
+    # 12-10: 받기 전에 카드 조건을 본다 — 카드 없는 깃허브 시험기에서는 409(조건 미달)가 맞는 답이라 카드를 정해 준다.
+    monkeypatch.setattr(engine_api, "device_memory", lambda: ("GPU test", 24576, 23000))
+    monkeypatch.setattr(engine_api.er, "cuda_details", lambda: ("610.88", "8.6"))
+    monkeypatch.setattr(engine_api.er, "memory_room", lambda: (48.0, 64.0))
+    monkeypatch.setattr(engine_api.er, "installed_memory_gib", lambda: 64.0)
     cfg = JarvisConfig(runtime_root=tmp_path, data_dir=tmp_path/"data", output_dir=tmp_path/"out", control_token="fixture")
     app = engine_api.create_app(cfg, start_services=False)
     worker = app.state.desktop_engine.assets
