@@ -117,9 +117,10 @@ def test_a_zero_token_failure_is_measured_again_in_the_background(monkeypatch):
     assert len(rt.self_care.runs) == 1
 
 
-@pytest.mark.parametrize("last", [_down(0.0, age=10), _down(3.1, age=600)])
-def test_fresh_or_slow_failures_are_left_for_the_button(last):
-    rt = _runtime(last)
+# 표본은 시험이 돌 때 만든다 — 모을 때 만들면 긴 회귀(12분)에서 「10초 전 고장」이 2분 넘은 고장이 된다(12-10 전체 회귀에서 걸림).
+@pytest.mark.parametrize(("tokens", "age"), [(0.0, 10), (3.1, 600)])
+def test_fresh_or_slow_failures_are_left_for_the_button(tokens, age):
+    rt = _runtime(_down(tokens, age=age))
     rt.self_check_latest()
     time.sleep(0.05)
     assert rt.self_care.runs == []

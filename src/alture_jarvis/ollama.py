@@ -374,6 +374,14 @@ class _RunnerStopped(RuntimeError):
     """모델 실행기가 꺼졌다 — 한 번 다시 묻는다(Ollama 가 다시 올린다). 밖으로 새지 않는다."""
 
 
+class _StreamCut(RuntimeError):
+    """흘려 받기가 「끝」 표시 없이 닫혔거나 중간에 오류 줄이 왔다(12-09) — 한 번 다시 받는다. 밖으로 새지 않는다.
+
+    예전엔 그때까지 받은 반쪽(잘린 글 · 사라진 도구 호출)을 정상 답으로 돌려줬다. 엔진 다리는 위쪽이 헤더 뒤에
+    끊기면 연결만 닫는다(`engine_bridge` 922~) — 받는 쪽이 「done 없음」으로 알아야 한다.
+    """
+
+
 class _Transient404(RuntimeError):
     """**지금만** 404 인 상태. 모델은 설치돼 있는데 러너가 잠깐 모른다고 한다.
 
@@ -2656,6 +2664,7 @@ class OllamaClient:
         #   그래도 모아 둔 것을 비우고 다시 시작한다 — 「아직 없을 것이다」에 기대지
         #   않는다.
         runner_retried = False
+        stream_retried = False
         for _attempt in range(_STREAM_404_RETRIES + 1):
             try:
                 with httpx.Client(verify=shared_verify(), timeout=timeout) as client:
@@ -2719,6 +2728,8 @@ class OllamaClient:
                             if not line:
                                 continue
                             payload = json.loads(line)
+                            if payload.get("error") and not payload.get("done"):
+                                raise _StreamCut(str(payload.get("error"))[:300])
                             chunk = dict(payload.get("message") or {})
                             thinking = str(chunk.get("thinking") or "")
                             content = str(chunk.get("content") or "")
@@ -2822,6 +2833,22 @@ class OllamaClient:
                                     )
                                     if payload.get(key) is not None
                                 }
+                        else:
+                            # 끝까지 읽었는데 「done」이 한 번도 없었다 — 서버가 도중에 닫았다(예산 · 되풀이로 우리가 끊은 것은 break 라 여기 안 온다).
+                            if not final_payload:
+                                raise _StreamCut("stream closed without a done line")
+            except _StreamCut as cut:
+                if stream_retried or _attempt >= _STREAM_404_RETRIES:
+                    raise RuntimeError(
+                        f"model_stream_cut: 모델 답이 도중에 끊겼습니다 ({cut}) (model={body.get('model')})"
+                    ) from cut
+                stream_retried = True
+                self.__dict__["_stream_cuts"] = int(self.__dict__.get("_stream_cuts") or 0) + 1
+                thinking_parts.clear()
+                content_parts.clear()
+                tool_calls.clear()
+                started = time.monotonic()
+                continue
             except _FoldSystemRetry:
                 # 아직 한 조각도 안 읽었다(헤더 직후) — 접은 메시지로 곧장 다시 연다.
                 thinking_parts.clear()
@@ -2932,6 +2959,13 @@ class OllamaClient:
         self._note_reload(body, final_payload or {})
         self._log_call(body, final_payload or {}, first_byte, first_token,
                        thinking_chars=len("".join(thinking_parts)), content_chars=len("".join(content_parts)))
+        if metrics.get("done_reason") == "context_full":
+            # 12-10: 엔진 다리가 「창이 꽉 차서 멈췄다」고 알렸다 — 반쪽(대개 빈 답)을 돌려주지 않고 창 넘침으로 올린다.
+            #   하네스(`agent._context_overflow`)가 한 번 접고 다시 부른다(운영 판 a1483179: 99,063토큰에서 빈 답).
+            raise RuntimeError(
+                f"ollama_400: context_full — the reply stopped because it exceeds the available context size "
+                f"(model={body.get('model')})"
+            )
         if content_loop:
             metrics = {**metrics, "done_reason": "content_loop_cut"}
         message: dict[str, Any] = {

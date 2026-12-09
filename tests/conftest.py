@@ -206,7 +206,7 @@ def _tests_leave_playing_media_alone() -> None:
 #
 # 실제로 일어난 일: 라이브 상자 검사가 `성적표 (최종).csv` 를 만들자,
 # 새로 붙인 「결과물이면 띄워 준다」가 그 파일로 **엑셀을 실행**했다. 회귀가
-# 69% 에서 멎었고(py-spy 로 `sandbox.run` 에 걸린 것을 확인), 대표님 화면에는
+# 69% 에서 멎었고(py-spy 로 `sandbox.run` 에 걸린 것을 확인), 사용자님 화면에는
 # 엑셀 창이 떴다.
 #
 # 코드 쪽은 이미 고쳤다(잡이 없으면 안 띄운다). 그래도 이 그물을 둔다 —
@@ -255,7 +255,7 @@ def _never_launch_apps_during_tests(monkeypatch, request):
         monkeypatch.setattr("alture_jarvis.file_open._ask_windows", lambda suffix: "app")
     if sys.platform == "darwin":
         # ★ 2026-11-04 맥 첫 전체 회귀: 예전엔 윈도우가 아니면 yield 전에 return 해서 **모든 시험이 준비 단계에서 오류**
-        #   (9,360개 「did not yield a value」)였다. 맥에서 앱을 띄우는 길은 `open` · `osascript` 다 — 대표님이 맥을 쓰는 중에도
+        #   (9,360개 「did not yield a value」)였다. 맥에서 앱을 띄우는 길은 `open` · `osascript` 다 — 사용자님이 맥을 쓰는 중에도
         #   시험이 화면을 건드리지 않게 그 둘만 가로채 기록한다(다른 명령은 그대로 돈다).
         _launches_on_mac(monkeypatch, launched)
     yield
@@ -400,7 +400,7 @@ _socket.socket.connect_ex = _guarded_connect_ex  # type: ignore[method-assign]
 # ── 검사는 **진짜 디스코드 봇 토큰 · 클립보드에 닿지 않는다** (2026-10-18) ─────────────────────────────
 #
 # 본체가 뜰 때 디스코드 다리를 같이 켠다(`messaging/service.py`). 다리는 윈도우 자격 증명 관리자에서 봇 토큰을 읽는데,
-# 대표 PC 에는 **진짜 토큰이 저장돼 있다.** 그대로 두면 앱을 띄우는 시험마다 진짜 봇으로 디스코드에 붙고, 잠금 파일은
+# 개발 PC 에는 **진짜 토큰이 저장돼 있다.** 그대로 두면 앱을 띄우는 시험마다 진짜 봇으로 디스코드에 붙고, 잠금 파일은
 # 시험의 임시 데이터 폴더에 생기니 따로 띄운 진짜 다리와도 안 부딪혀 **같은 메시지에 두 번 답한다.**
 # 자격 증명 관리자 자리를 프로세스 안의 빈 보관소로, 클립보드를 빈 가짜로 바꾼다. 진짜 저장소를 재는 시험은 없다.
 def _tests_never_touch_the_real_bot_token() -> None:

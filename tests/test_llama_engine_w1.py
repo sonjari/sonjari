@@ -77,12 +77,23 @@ def rig(tmp_path, monkeypatch):
                 if data.get("stream"):
                     self.send_response(200)
                     self.end_headers()
+                    last = data["messages"][-1]["content"]
+                    if last in ("fill", "short"):
+                        # 12-10: 길이로 끝난 답 — 「fill」은 앞부분 + 쓴 것이 창(131072) 끝에 닿았고 「short」는 출력 한도다
+                        timing = ({"prompt_n": 100000, "cache_n": 31000, "predicted_n": 72} if last == "fill"
+                                  else {"prompt_n": 50, "cache_n": 0, "predicted_n": 72})
+                        for frame in ({"choices": [{"delta": {"content": "반쪽"}, "finish_reason": "length"}]},
+                                      {"choices": [], "timings": timing}):
+                            self.wfile.write(b"data: " + json.dumps(frame).encode() + b"\n\n")
+                        self.wfile.write(b"data: [DONE]\n\n")
+                        return
                     frames = [
                         {"choices": [{"delta": {"reasoning_content": "thinking"}}]},
                         {"choices": [{"delta": {"content": "yes"}, "finish_reason": "stop"}]},
                         {
                             "choices": [],
-                            "timings": {"cache_n": 19, "prompt_n": 7, "predicted_per_second": 81},
+                            "timings": {"cache_n": 19, "prompt_n": 7, "predicted_per_second": 81,
+                                        "predicted_n": 12, "draft_n": 10, "draft_n_accepted": 8},
                             "usage": {"prompt_tokens": 26},
                         },
                     ]
@@ -268,6 +279,9 @@ def test_stream_reasoning_counters_and_generate(rig):
         assert chunks[0]["message"]["thinking"] == "thinking"
         # 12-09: 보낸 대화 전체 크기(새로 읽은 7 + 재사용 19)를 알린다 — 하네스가 이 값으로 글자 예산을 맞춘다.
         assert chunks[-1]["done"] and chunks[-1]["prompt_eval_count"] == 26
+        # 12-10: 추측 디코딩 맞힘 수가 영수증에 남는다(설정을 운영 숫자로 고르려고)
+        receipt = json.loads((rig.path / "engine_calls.jsonl").read_text("utf8").splitlines()[-1])
+        assert (receipt["predicted_n"], receipt["draft_n"], receipt["draft_accepted"]) == (12, 10, 8)
         assert rig.events[-1][2]["chat_template_kwargs"]["reasoning_effort"] == "high"
         assert call(url + "/api/generate", {"prompt": "hello"})["response"] == "yes"
         assert call(url + "/api/show", {})["model_info"]["qwen4exp.context_length"] == 131072
@@ -607,3 +621,12 @@ def test_context_overflow_detail_reaches_the_harness(rig):
         assert "engine request failed" in text and "exceeds the available context size" in text
     receipts = [json.loads(line) for line in (rig.path / "engine_calls.jsonl").read_text("utf8").splitlines()]
     assert receipts[-1]["status"] == "error" and "exceed_context_size" in receipts[-1]["error_detail"]
+
+@pytest.mark.parametrize(("last", "reason"), [("fill", "context_full"), ("short", "length")])
+def test_length_at_the_window_edge_is_named_context_full(rig, last, reason):
+    """12-10 운영 판 a1483179: 99,063토큰(창 100K)에서 「length」로 빈 답 — 출력 한도와 창 참을 가른다."""
+    with serving(rig.b.handler()) as url:
+        data = {**body("F", last), "stream": True}
+        with urllib.request.urlopen(url + "/api/chat", json.dumps(data).encode(), timeout=3) as res:
+            chunks = [json.loads(line) for line in res]
+    assert chunks[-1]["done"] and chunks[-1]["done_reason"] == reason

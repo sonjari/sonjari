@@ -824,6 +824,10 @@ class EngineBridge:
                         ("prompt_n", "prompt_n"),
                         ("cache_n", "cache_n"),
                         ("gen_tps", "predicted_per_second"),
+                        # 12-10: 추측 디코딩이 실제 일감에서 몇 토큰을 맞히나 — 설정(MTP 2 · 3 · n-gram)을 운영 숫자로 고르려고.
+                        ("predicted_n", "predicted_n"),
+                        ("draft_n", "draft_n"),
+                        ("draft_accepted", "draft_n_accepted"),
                     ):
                         if source in tm:
                             row[field] = tm[source]
@@ -907,6 +911,12 @@ class EngineBridge:
                                     #   넓어졌다 — 운영 판 f7dcc30e: 706토큰으로 알려 예산 128,531 → 306,283자 · 실제 99,063토큰에서 창(100K) 넘침.
                                     if row["prompt_n"] is not None:
                                         final["prompt_eval_count"] = row["prompt_n"] + (row["cache_n"] or 0)
+                                    # 12-10: 「length」는 출력 한도로도, 창이 꽉 차서도 난다 — 앞부분 + 쓴 것이 창 끝에 닿았으면
+                                    #   창이 찬 것이다(운영 판 a1483179: 99,063토큰에서 빈 답). 하네스가 접고 다시 부르게 이름을 가른다.
+                                    used = (row["prompt_n"] or 0) + (row["cache_n"] or 0) + (row.get("predicted_n") or 0)
+                                    if final.get("done_reason") == "length" and bridge.context and used >= bridge.context - 64:
+                                        final["done_reason"] = "context_full"
+                                        row["context_full"] = True
                                     break
                                 elif stream:
                                     self.wfile.write(json.dumps(chunk, ensure_ascii=False).encode() + b"\n")

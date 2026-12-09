@@ -37,7 +37,8 @@ _INLINE = re.compile(r'"name":\s*"([a-z][a-z0-9_]{2,})"')
 
 # 화면에 도구로 안 뜨는 것들. 스키마 모양은 같지만 걸음이 되지 않는다.
 # byok.py 의 `check` 는 키를 넣을 때 그 API 가 도구 부르기를 되는지 떠보는 가짜 도구 — 판 걸음으로 안 나온다(12-07).
-_NOT_STEPS: set[str] = {"check"}
+# "answer" 는 도구가 아니라 JSON 답 양식 이름(`ollama_bridge.to_openai_request` 의 response_format · 12-09 다리 본체를 src 로 옮기며 잡힘).
+_NOT_STEPS: set[str] = {"check", "answer"}
 
 
 def declared_tools() -> set[str]:
