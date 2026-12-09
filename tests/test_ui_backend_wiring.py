@@ -17,7 +17,8 @@ from pathlib import Path
 from fastapi import routing
 from fastapi.routing import APIRoute, APIWebSocketRoute
 
-from alture_jarvis.api import create_app
+# 12-05: 운영이 실제로 띄우는 앱은 `__main__` 의 `engine_api:create_app`(본체 앱 + 엔진 API)이다 — 그 앱과 대조한다.
+from alture_jarvis.engine_api import create_app
 from alture_jarvis.config import JarvisConfig
 
 ROOT = Path(__file__).resolve().parents[1]

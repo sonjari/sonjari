@@ -24,9 +24,20 @@ def test_every_tool_that_can_change_the_repo_tells_the_index() -> None:
         assert "note_write" not in inspect.getsource(getattr(local_computer.LocalComputerTools, name)), name
 
 
-def test_the_repo_card_reuses_a_fresh_refresh_too() -> None:
-    source = inspect.getsource(local_computer.LocalComputerTools.repo_card)
-    assert "_reused_backlog(resolved) is None" in source
+def test_the_repo_card_reuses_a_fresh_refresh_too(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "module.py").write_text('"""A module."""')
+    index = CodeIndex(tmp_path / "index")
+    index.refresh(repo)
+    refresh = Mock(wraps=index.refresh)
+    monkeypatch.setattr(index, "refresh", refresh)
+    tools = SimpleNamespace(code_index=index, _resolve=lambda *args, **kw: repo)
+    assert local_computer.LocalComputerTools.repo_card(tools, str(repo), "질문")
+    refresh.assert_not_called()
 
 
 def test_a_write_during_the_scan_is_not_lost(tmp_path: Path) -> None:

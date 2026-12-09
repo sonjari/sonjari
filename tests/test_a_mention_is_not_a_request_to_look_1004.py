@@ -51,4 +51,5 @@ def test_both_places_that_decide_the_demand_use_it() -> None:
     source = inspect.getsource(runtime_module)
 
     assert "self._requires_web_research(model_prompt)\n                     and not self._only_mentions_the_tool(model_prompt)" in source
-    assert "self._requires_web_research(steer_plan)\n                 and not self._only_mentions_the_tool(steer_plan)" in source
+    # 12-05: 이어받기 판정 글이 `steer_plan` 에서 그것을 품은 `inspection_text` 로 넓어졌다(제작 요청 원문도 본다).
+    assert "self._requires_web_research(inspection_text)\n                 and not self._only_mentions_the_tool(inspection_text)" in source

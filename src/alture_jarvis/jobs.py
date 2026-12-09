@@ -1158,7 +1158,10 @@ class JobRunner:
                 self._notify_terminal(job_id)
                 return
             try:
-                result = handler(job)
+                from .engine_trace import job_turn
+
+                with job_turn(job):
+                    result = handler(job)
                 latest = self.store.get_job(job_id)
                 if latest and latest["status"] == JobStatus.CANCELLED.value:
                     # 답을 다 만든 순간에 멈췄으면 그 결과를 버리지 않는다 — 상태는 「멈춤」 그대로 두고 결과만 붙인다

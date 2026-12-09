@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -109,11 +110,31 @@ def _retry_exe(exe: Path) -> tuple[str, Path] | None:
     return None
 
 
+def model_dir_arg(models_dir: Path, platform: str | None = None) -> tuple[str, Path | None]:
+    """실행기 `-m` 칸에 넣을 값과, 그때 실행기를 띄울 작업 폴더(None 이면 예전대로 실행기 폴더).
+
+    윈도우 trellis-cli 는 `int main(int argc, char** argv)` 라 인자를 시스템 코드페이지(한국어 윈도우 CP949)로
+    받는데, gguf 는 `ggml_fopen` 이 그 바이트를 UTF-8 로 보고 `_wfopen` 한다(ggml.c). 그래서 모델 폴더 경로에
+    한글(예: 한글 사용자 이름 `C:\\Users\\김…`)이 있으면 2단계에서 `failed to open GGUF file` 로 멈춘다
+    (12-03 사용자 제보 스토어판 6번 · 12-04 이 PC 에서 같은 단계 · 같은 문구로 재현). 그림 · 출력 경로는 같은
+    코드페이지로 읽어 괜찮다(12-04 실측). 8.3 짧은 이름은 답이 아니다 — CP949 로 8바이트 이하인 한글 이름은
+    짧은 이름이 따로 안 생긴다(12-04 실측).
+
+    그래서 영문이 아닌 모델 폴더는 작업 폴더로 두고 `-m .` 로 넘긴다 — 작업 폴더는 CreateProcessW 가
+    유니코드 그대로 건넨다. 영문 폴더 · 맥 · 리눅스(인자가 UTF-8)는 예전 그대로.
+    (12-04 고침 11c4c3c2 가 다른 가지에만 있어 12-07 지금 가지로 옮김.)
+    """
+    text = str(models_dir)
+    if (platform or sys.platform) != "win32" or text.isascii():
+        return text, None
+    return ".", Path(models_dir).absolute()
+
+
 def _launch_header(log: BinaryIO, route: str, cmd: list[str], env: dict[str, str],
-                   overrides: dict[str, str], windows: bool) -> None:
+                   overrides: dict[str, str], windows: bool, cwd: Path | None = None) -> None:
     exe = Path(cmd[0])
     command = subprocess.list2cmdline(cmd) if windows else shlex.join(cmd)
-    lines = [f"route={route}", f"exe={exe}", f"exists={exe.is_file()}", f"cwd={exe.parent}",
+    lines = [f"route={route}", f"exe={exe}", f"exists={exe.is_file()}", f"cwd={cwd or exe.parent}",
              f"command={command}"]
     lines.extend(f"{key}={value}" for key, value in overrides.items())
     for index, entry in enumerate(env.get("PATH", "").split(os.pathsep)[:4]):
@@ -242,6 +263,57 @@ def find_exe(bin_dir: Path, platform: str | None = None) -> Path | None:
     return None
 
 
+_HELP_BY_SHA: dict[str, bool] = {}
+
+
+def engine_info(exe: Path, bin_dir: Path) -> dict:
+    """Probe the selected binary even when it was installed outside the pack."""
+    info = {"source": "직접 설정", "supports_view": False}
+    try:
+        with exe.open("rb") as f:
+            digest = hashlib.sha256()
+            for block in iter(lambda: f.read(1024 * 1024), b""):
+                digest.update(block)
+        key = info["sha256"] = digest.hexdigest()
+        marker = bin_dir / ".ready.json"
+        if marker.is_file():
+            try:
+                receipt = json.loads(marker.read_text("utf8"))
+            except (ValueError, OSError):
+                receipt = {}
+            if isinstance(receipt, dict) and receipt.get("exe_sha256") == key:
+                info.update(source=receipt.get("engine_source", "직접 설정"),
+                            asset=receipt.get("asset"), archive_sha256=receipt.get("sha256"))
+                if receipt.get("fallback_reason"):
+                    info["fallback_reason"] = receipt["fallback_reason"]
+            elif isinstance(receipt, dict) and receipt.get("id"):
+                info["source"] = "기존 설치 · 실행 파일 출처 미확인"
+        if key not in _HELP_BY_SHA:
+            result = subprocess.run(
+                [str(exe.resolve()), "--help"],
+                cwd=exe.parent,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                timeout=10,
+                creationflags=_NO_WINDOW,
+            )
+            if result.returncode:
+                info["probe_error"] = f"--help exit {result.returncode}"
+                return info
+            # An option declaration or usage synopsis is evidence; a prose warning is not.
+            option = rb"--view(?=[\s=,\]]|$)"
+            declaration = rb"^\s*(?:options?:\s*|-[\w-]+\s*,\s*)?" + option
+            synopsis = rb"^\s*usage:.*?(?<![\w-])" + option
+            _HELP_BY_SHA[key] = bool(
+                re.search(declaration + b"|" + synopsis, result.stdout, re.I | re.M)
+            )
+        info["supports_view"] = _HELP_BY_SHA[key]
+    except (OSError, subprocess.SubprocessError) as exc:
+        info["probe_error"] = type(exc).__name__
+    return info
+
+
 def models_ready(models_dir: Path) -> list[str]:
     """빠진 모델 파일(실측 q8 폴더의 512 판에 꼭 있는 것들). 빈 목록이면 됐다."""
     need = ["birefnet.gguf", "dinov3.gguf", "ss_flow.gguf", "ss_dec.gguf", "shape_dec.gguf", "tex_dec.gguf"]
@@ -334,12 +406,18 @@ class Job:
     #: 실행기를 「보통」 순위로 올린 뒤 순위(11-17 · `pack_ram.lift_to_normal`) — {cpu_class, memory, io}.
     priority: dict[str, Any] | None = None
 
+    tex_res: int | None = None
+    mode: str | None = None
+    views: list[tuple[Path, float]] = field(default_factory=list)
+    engine: dict = field(default_factory=dict)
+
     def public(self) -> dict[str, Any]:
         stage = self.tracker.current() if self.state == "running" else None
         return {
             "job_id": self.job_id, "state": self.state, "stage": stage,
             "stages": list(self.tracker.stages), "receipt": self.receipt, "error": self.error,
-            "res": self.res, "image": self.input_name or None, "vram_mib": self.vram_now, "swap": self.swap,
+            "res": self.res, "tex_res": self.tex_res, "mode": self.mode,
+            "views": [{"image":p.name,"angle":a} for p,a in self.views], "image": self.input_name or None, "vram_mib": self.vram_now, "swap": self.swap,
             "print_step": self.print_step if self.state == "running" else None,
         }
 
@@ -442,10 +520,23 @@ class Gen3DRunner:
                 done["failed"].append(f"{name}: {exc.__class__.__name__}")
         return done
 
-    def submit(self, image: Path, *, res: int = 512, model: str = "trellis", seed: int | None = None,
+    def submit(self, image: Path, *, res: int | None = None, model: str = "trellis", seed: int | None = None,
                gpu: int | None = None, export: list[str] | None = None, size_mm: float | None = None,
                printer: str | None = None, detail: str = "auto", orientation: str | None = None, floor_cut_mm: float | None = None,
-               shape_clean: bool = False) -> str:
+               shape_clean: bool = False, tex_res: int | None = None, mode: str | None = None,
+               views: list[tuple[Path, float]] | None = None) -> str:
+        import math
+
+        if mode not in (None, "head") or tex_res not in (None,512,1024):
+            raise ValueError("mode=head, tex_res=512 또는 1024 필요")
+        res = res if res is not None else (1024 if mode=="head" else 512)
+        if mode=="head":
+            tex_res = tex_res or 1024
+        views = list(views or [])
+        if len(views)>3 or any(not Path(p).is_file() or not math.isfinite(deg) or abs(deg)>360 for p,deg in views):
+            raise ValueError("추가 그림은 최대 세 장, 유한한 각도와 파일이 필요하다")
+        if views and model!="trellis":
+            raise ValueError("멀티뷰는 trellis 모델이 필요하다")
         if res not in RESOLUTIONS:
             raise ValueError(f"res 는 {RESOLUTIONS} 가운데 하나")
         if model not in MODELS:
@@ -480,6 +571,11 @@ class Gen3DRunner:
                       gpu if gpu is None else int(gpu), sorted(set(wanted) | {"glb"}), size,
                       printer=printer or None, detail=detail or "auto", orientation=orientation or None)
             job.floor_cut_mm = _floor(floor_cut_mm)
+            job.mode, job.tex_res = mode, tex_res
+            for index,(path,deg) in enumerate(views):
+                copy = folder / f"view_{index+1}{Path(path).suffix.lower()}"
+                shutil.copyfile(path,copy)
+                job.views.append((copy,float(deg)))
             # 넣은 그림 사본 — 무대가 판 폴더 안의 것만 받아 가게(원본 경로를 화면에 내주지 않는다).
             try:
                 copy = folder / f"input{Path(image).suffix.lower()}"
@@ -1199,9 +1295,50 @@ class Gen3DRunner:
             if problems:
                 job.error = "not_enough_memory: " + " · ".join(problems)
 
+    def prepare_command(self, job: Job, exe: Path, out_glb: Path) -> list[str]:
+        job.engine = engine_info(exe, self.bin_dir)
+        job.engine["multiview"] = (
+            "가능" if job.engine["supports_view"] else "불가 · 실행기 판"
+        )
+        job.engine["requested_views"] = len(job.views)
+        return self._command(job, exe, out_glb)
+
+    def _child_view(self, path: Path) -> Path:
+        """실행기(자식)가 열어야 할 실제 디스크 경로.
+
+        스토어판에서 실행기는 설치 폴더가 아니라 AppData 의 팩 폴더에 있어 「패키지 밖 실행 파일」이라
+        AppData 가상화를 못 본다(msix.py 머리말 실측). 우리가 쓴 AppData 파일은 실제로는
+        `Packages\\<PFN>\\LocalCache\\…` 에 있으니 그 경로로 넘긴다(12-03 사용자 제보: 실행기는 LocalCache 경로로
+        떴는데 `-m` 은 `AppData\\Local\\Sonjari\\…` 라 dinov3.gguf 를 못 엶). 스토어판이 아니면 그대로.
+        아직 없는 파일(출력 GLB)은 폴더를 바꾸고 이름을 붙인다.
+        """
+        if self.platform != "win32":
+            return path
+        from ..msix import external_path
+
+        try:
+            if path.exists():
+                return external_path(path)
+            return external_path(path.parent) / path.name
+        except (OSError, ValueError):
+            return path
+
+    def _child_cwd(self, exe: Path) -> Path:
+        return model_dir_arg(self._child_view(self.models_dir), self.platform)[1] or self._child_view(exe.parent)
+
     def _command(self, job: Job, exe: Path, out_glb: Path) -> list[str]:
-        cmd = [str(exe), "-i", str(job.image), "-o", str(out_glb), "-m", str(self.models_dir),
+        model_arg, model_cwd = model_dir_arg(self._child_view(self.models_dir), self.platform)
+        image, out = self._child_view(job.image), self._child_view(out_glb)
+        if model_cwd is not None:
+            image, out = image.absolute(), out.absolute()
+        cmd = [str(exe), "-i", str(image), "-o", str(out), "-m", model_arg,
                "--res", str(job.res), "--model", job.model]
+        if job.tex_res is not None:
+            cmd.extend(["--tex-res",str(job.tex_res)])
+        if job.mode=="head":
+            cmd.extend(["--steps","24"])
+        for path,angle in (job.views if job.engine.get("supports_view", True) else []):
+            cmd.extend(["--view",f"{path}:{angle:g}"])
         if job.seed is not None:
             cmd += ["--seed", seed_arg(job.seed)]
         if job.model == "pixal3d" and not (self.models_dir / PIXAL3D_NAF).is_file():
@@ -1380,14 +1517,17 @@ class Gen3DRunner:
                     env = {**os.environ, **overrides}
                     if windows:
                         inherited = env.get("PATH", "")
-                        env["PATH"] = str(exe.parent.absolute()) + (os.pathsep + inherited if inherited else "")
-                    cmd = self._command(job, exe, out_glb)
-                    _launch_header(log, route, cmd, env, overrides, windows)
+                        # 스토어판이면 실제(LocalCache) 경로 — 실행기는 가상 경로를 못 본다(_child_view).
+                        env["PATH"] = str(self._child_view(exe.parent).absolute()) + (os.pathsep + inherited if inherited else "")
+                    cmd = self.prepare_command(job, exe, out_glb)
+                    # 한글 모델 폴더는 `-m .` + 작업 폴더로 넘긴다(model_dir_arg · 12-03 사용자 제보 6번 실패).
+                    cwd = self._child_cwd(exe)
+                    _launch_header(log, route, cmd, env, overrides, windows, cwd)
                     attempts.append({"route": route, "exit_code": None})
                     started = time.monotonic()
                     try:
                         process = self._popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                              stdin=subprocess.DEVNULL, cwd=str(exe.parent), env=env, creationflags=_NO_WINDOW)
+                                              stdin=subprocess.DEVNULL, cwd=str(cwd), env=env, creationflags=_NO_WINDOW)
                     except OSError as exc:
                         detail = f"spawn_error={type(exc).__name__} winerror={getattr(exc, 'winerror', None)} errno={exc.errno}"
                         log.write(_LAUNCH_PREFIX + detail.encode("ascii", "backslashreplace") + b"\n")
@@ -1444,6 +1584,8 @@ class Gen3DRunner:
         except Exception as exc:  # noqa: BLE001
             job.error = f"measure_failed: {exc}"
             job.receipt = self._failure_receipt(job, "GLB 는 만들었지만 재기에 실패했다")
+        if job.engine:
+            job.receipt.update(engine=job.engine, multiview=job.engine["multiview"])
         if attempts:
             job.receipt["launch_attempts"] = attempts
         if launched:

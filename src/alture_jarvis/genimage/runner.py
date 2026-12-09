@@ -3,7 +3,7 @@
 - 한 줄 잠금 `pack_ram.heavy_slot`(3D · 영상 굽기와 한 줄) · 굽는 동안 `heavy_work`(앞부분 데우기가 글 모델을 도로 올리지 않게).
 - 카드가 하나면(글 모델과 같은 카드) 굽기 전에 글 모델을 내린다 — 영상 팩과 같은 판정(`pack_ram.should_unload`).
 - 카드가 여럿이면 남는 메모리가 가장 큰 카드(영상 팩 `_pick_card` 와 같음).
-- 모델 · 실행기 자리 판정은 `locate` 한 곳(11-26 밤 대표 PC: 러너는 찾고 받기 카드는 「없다」 — 판정이 두 군데서 갈렸다).
+- 모델 · 실행기 자리 판정은 `locate` 한 곳(11-26 밤 개발 PC: 러너는 찾고 받기 카드는 「없다」 — 판정이 두 군데서 갈렸다).
   받기 카드(`fetch.configured_finder`)도 같은 함수 · 같은 자리 목록 · 같은 믿음 판정(`trusted`)을 쓴다.
 - 실행기는 본체의 낮은 순위(CPU 아래 · 메모리 2 · 디스크 1)를 물려받지 않게 「보통」으로 올린다(`pack_ram.lift_to_normal`) —
   11-26 밤 실물: 본체 자식으로 띄운 판은 첫 걸음까지 280초(손으로 띄운 11-24 같은 줄은 한 장 14~28초 · 영상 팩 11-17 과 같은 뿌리 후보).
@@ -105,7 +105,7 @@ def _always(_path: Path) -> bool:
     return True
 
 
-def find_files(roots: list[Path], depth: int = 2, *, trusted: Callable[[Path], bool] | None = None) -> dict[str, Path]:
+def find_files(roots: list[Path], depth: int = 2, *, trusted: Callable[[Path], bool] | None = None, patterns=None) -> dict[str, Path]:
     """역할 → 파일. `trusted` 가 False 인 파일은 건너뛴다(받는 중 · 해시 대조 전 파일 — `fetch.trust_filter`)."""
     import fnmatch
 
@@ -116,7 +116,7 @@ def find_files(roots: list[Path], depth: int = 2, *, trusted: Callable[[Path], b
         if not root.is_dir():
             continue
         candidates = [p for p in root.rglob("*") if p.is_file() and len(p.relative_to(root).parts) <= depth + 1 and ok(p)]
-        for role, pats in commands.FILE_PATTERNS.items():
+        for role, pats in (patterns or commands.FILE_PATTERNS).items():
             if role in found:
                 continue
             hit = sorted(p for p in candidates if any(fnmatch.fnmatch(p.name.lower(), pat.lower()) for pat in pats))
@@ -150,7 +150,7 @@ def find_trusted_exe(bin_dirs: list[Path], name: str | None = None, *,
 
 
 def locate(bin_dirs: list[Path], model_roots: list[Path], *, trusted: Callable[[Path], bool] | None = None,
-           exe_name: str | None = None, need_cudart: bool = False) -> dict[str, Any]:
+           exe_name: str | None = None, need_cudart: bool = False, prefer_flux3: bool = False) -> dict[str, Any]:
     """그림 기능이 「있다」를 가르는 **한 곳**(11-26 밤). 러너 · 받기 카드 · 도구 목록이 다 이것을 본다.
 
     돌려주는 값: {exe, files(역할 → 파일), cudart(폴더 · need_cudart 일 때만 찾음), missing(사람 말 목록)}.
@@ -158,6 +158,16 @@ def locate(bin_dirs: list[Path], model_roots: list[Path], *, trusted: Callable[[
     """
     exe = find_trusted_exe(bin_dirs, exe_name, trusted=trusted)
     files = find_files(model_roots, trusted=trusted)
+    if prefer_flux3:
+        roots=list(model_roots)
+        if os.environ.get("SONJARI_FLUX3_KLEIN_DIR"):
+            roots.insert(0,Path(os.environ["SONJARI_FLUX3_KLEIN_DIR"]))
+        if os.name=="nt":
+            roots.append(Path("D:/models/flux3_klein"))
+        third=find_files(roots,trusted=trusted,patterns={
+            "klein":("flux3-image-klein*.gguf",),"klein_text":("qwen3vl-4b-instruct*.gguf",)})
+        if len(third)==2 and "klein_vae" in files:
+            files.update(third)
     cudart = find_cudart(bin_dirs, exe, trusted=trusted) if need_cudart else None
     missing: list[str] = []
     if exe is None:
@@ -211,10 +221,11 @@ class ImageRunner:
         self.trusted = trusted
         #: 윈도우 CUDA 실행기는 CUDA 런타임이 있어야 뜬다 — 받기 카드도 이 칸을 따로 센다(`GenImageTools` 가 켠다).
         self.need_cudart = need_cudart
+        self.prefer_flux3 = False
 
     # ── 되나 ─────────────────────────────────────────────────────────
     def locate(self) -> dict[str, Any]:
-        return locate(self.bin_dirs, self.model_roots, trusted=self.trusted, need_cudart=self.need_cudart)
+        return locate(self.bin_dirs, self.model_roots, trusted=self.trusted, need_cudart=self.need_cudart, prefer_flux3=self.prefer_flux3)
 
     def exe(self) -> Path | None:
         return self.locate()["exe"]
@@ -363,14 +374,17 @@ class ImageRunner:
                              preview=preview_dir / PREVIEW_NAME if preview_dir is not None else None)
         started = time.time()
         preview_on = preview_dir is not None
+        model_info = commands.model_block(files)
+        total_steps = model_info["steps"]
+        label = "FLUX 3 Klein" if model_info["name"].lower().startswith("flux3-") else commands.MODEL_LABEL
         last: dict[str, Any] = {"step": 0, "preview": None}
 
         def tell(state: str, **extra: Any) -> None:
             if on_progress is None:
                 return
-            row = {"gen_id": folder.name, "state": state, "prompt": prompt, "step": last["step"], "total": commands.STEPS,
+            row = {"gen_id": folder.name, "state": state, "prompt": prompt, "step": last["step"], "total": total_steps,
                    "sec": round(time.time() - started, 1), "width": width, "height": height, "seed": seed,
-                   "model": commands.MODEL_LABEL, "preview": last["preview"], "preview_on": preview_on}
+                   "model": label, "preview": last["preview"], "preview_on": preview_on}
             row.update(extra)
             try:
                 on_progress(row)
@@ -380,7 +394,7 @@ class ImageRunner:
         marks: dict[str, float] = {}
 
         def on_step(step: int, preview_name: str) -> None:
-            last["step"], last["preview"] = min(step, commands.STEPS), preview_name
+            last["step"], last["preview"] = min(step, total_steps), preview_name
             marks.setdefault("first_step", time.time())
             marks["last_step"] = time.time()
             tell("drawing")
@@ -431,7 +445,7 @@ class ImageRunner:
                    "sec": round(time.time() - started, 1), "gen_sec": round(gen_sec, 1),
                    "slot_wait_sec": slot.get("busy_wait_sec") if isinstance(slot, dict) else None,
                    "card": {k: card.get(k) for k in ("index", "name", "free_mib", "auto")} if card else None,
-                   "text_model": unload, "model": commands.model_block(files),
+                   "text_model": unload, "model": model_info,
                    # 실행기 순위(올린 뒤) — 본체의 낮은 순위를 물려받았나를 영수증으로 본다(11-26 밤 280초 판).
                    "priority": priority.get("lifted"),
                    # 나눠 잰 시간(미리보기가 켜졌을 때만): 올리기 = 첫 걸음까지 · 걸음 · 마무리(그림 풀기 + 쓰기).
@@ -446,7 +460,7 @@ class ImageRunner:
         receipt["preview"] = commands.PREVIEW_METHOD if preview_on else None
         (folder / "receipt.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=1), encoding="utf-8")
         if ok:
-            last["step"] = commands.STEPS
+            last["step"] = total_steps
             tell("done", image=out.name, sec=receipt["sec"])
         else:
             tell("failed", error=receipt.get("error") or "sd_cli_failed")

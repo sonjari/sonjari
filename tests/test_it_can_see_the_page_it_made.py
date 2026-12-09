@@ -34,7 +34,7 @@ from pathlib import Path
 import pytest
 
 from alture_jarvis.config import JarvisConfig
-from alture_jarvis.local_computer import LocalComputerTools
+from alture_jarvis.local_computer import LocalComputerTools, start_preview_server
 
 
 def _tools(tmp_path: Path) -> tuple[LocalComputerTools, Path]:
@@ -79,12 +79,12 @@ def test_it_only_serves_the_work_folder(tmp_path: Path) -> None:
 
 def test_only_loopback_can_reach_it(tmp_path: Path) -> None:
     """다른 기기에 열어 주지 않는다 — 이 PC 안에서만 보는 창이다."""
-    import inspect
-
-    source = inspect.getsource(LocalComputerTools.serve_page)
-    # 주석은 세지 않는다 — 왜 그랬는지 적어 둔 기록에 그 주소가 나온다(§12).
-    code = "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("#"))
-    assert "127.0.0.1" in code and "0.0.0.0" not in code
+    server = start_preview_server(tmp_path)
+    try:
+        assert server.server_address[0] == "127.0.0.1"
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_the_tool_is_registered_so_the_model_can_call_it() -> None:

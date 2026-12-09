@@ -46,7 +46,8 @@ def main() -> None:
     apply_process_gpu_policy()
     config = JarvisConfig.from_env()
     uvicorn.run(
-        "alture_jarvis.api:app",
+        "alture_jarvis.engine_api:create_app",
+        factory=True,
         host=config.host,
         port=config.port,
         log_level="info",

@@ -51,6 +51,7 @@ import type { Gen3dState } from "./gen3dState";
 import { paneWidth } from "./jobs";
 import { UnityStageView } from "./UnityEditorSection";
 import { StepTimes } from "./StepTimes";
+import { FolderTab } from "./FolderTab";
 import { HandoffCard } from "../claudeAgent/HandoffCard";
 import { CLAUDE_JOB_PREFIX } from "../claudeAgent/lane";
 import type { ClaudeHandoff } from "../types";
@@ -66,6 +67,8 @@ export function ComputerPane(props: {
   /** 창 틀의 모드(사람이 고른 탭). 칸의 **폭**은 이것을 따른다 — `mode` 는 무엇을 보일지만 정한다. 안 주면 `mode` 와 같다. */
   frameMode?: WorkspaceMode;
   codeWorkspace?: string;
+  /** 사람이 둘러볼 프로젝트 폴더(코드 모드 작업공간 · 코워크 프로젝트 폴더). 있으면 「폴더」 갈래가 생긴다(12-07). */
+  projectFolder?: string;
   /** 열려 있는가. 일이 도는 동안만 참이고, 닫히면 아무것도 안 가져온다. */
   open: boolean;
   /** 지금 도는 작업이 있는가. 폴링이 도는 조건이다. */
@@ -146,6 +149,9 @@ export function ComputerPane(props: {
   const [item, setItem] = useState<Observation | null>(null);
   const [loading, setLoading] = useState(false);
   const [missing, setMissing] = useState("");
+  // 「폴더」 갈래(12-07) — 걸음이 아니라 프로젝트 폴더를 둘러보는 칸. 사람이 눌렀을 때만 연다(따라가기가 가로채지 않는다).
+  const [folderView, setFolderView] = useState(false);
+  const projectFolder = (props.projectFolder ?? "").trim();
   // ★ 2026-09-28 제품 결정: 코드 모드의 주인공은 **작업 근거**다. 제품 화면은 띄운 프론트가 없으면 「기다리고 있습니다」 빈 칸뿐이었다.
   //   에이전트가 실제로 프론트를 띄운(local_preview_page 성공) 그때만 제품 화면으로 넘어간다 — 아래 agentPreviewUrl 효과.
   const [codeView, setCodeView] = useState<"preview" | "evidence">("evidence");
@@ -169,6 +175,7 @@ export function ComputerPane(props: {
     setRows([]); setPinned(null); setSelected(null); setItem(null); setMissing("");
     setAgentPreviewUrl("");
   }, [jobId]);
+  useEffect(() => { if (!projectFolder) setFolderView(false); }, [projectFolder]);
 
   // ── 화면 한 장 ────────────────────────────────────────────────────────
   useEffect(() => {
@@ -306,13 +313,14 @@ export function ComputerPane(props: {
   });
 
   const counts = useMemo(() => tabCounts(rows), [rows]);
-  const activeTab: TabKey | null = useMemo(() => {
+  const activeTab: TabKey | "folder" | null = useMemo(() => {
+    if (folderView && projectFolder) return "folder";
     // 본문이 열려 있으면 그 칸에 밑줄이 간다 — 「지금」이어도 마찬가지다.
     // 예전에는 selected 만 봐서, 도는 동안 내내 밑줄이 꺼져 있었다.
     if (bodyStep === null) return null;
     const row = rows.find((entry) => entry.step === bodyStep);
     return row ? tabOf(row.kind) : null;
-  }, [rows, bodyStep]);
+  }, [rows, bodyStep, folderView, projectFolder]);
 
   useLayoutEffect(() => {
     const bar = tabsRef.current;
@@ -322,7 +330,7 @@ export function ComputerPane(props: {
     // 보고 있다고 거짓말한다.
     if (!active) { setUnderline((value) => ({ ...value, opacity: 0 })); return; }
     setUnderline({ transform: `translateX(${active.offsetLeft}px)`, width: active.offsetWidth, opacity: 1 });
-  }, [activeTab, rows.length, open]);
+  }, [activeTab, rows.length, open, projectFolder]);
 
   const seam = seamLabel(selected, latest, live);
   const problem = screenProblem(status, frame);
@@ -507,15 +515,16 @@ export function ComputerPane(props: {
               </div>
             )}
 
-            {(!codeMode || codeView === "evidence") && <StepScrubber
+            {/* 폴더를 둘러보는 동안은 걸음 눈금자를 접는다 — 위쪽이 길면 나무 · 미리보기 자리가 모자란다(12-07). */}
+            {(!codeMode || codeView === "evidence") && !(folderView && projectFolder) && <StepScrubber
               rows={rows}
               selected={selected}
               live={live}
-              onSelect={(next) => setPinned(next === null && !live ? null : next)}
+              onSelect={(next) => { setFolderView(false); setPinned(next === null && !live ? null : next); }}
             />}
 
             {/* 칸 — 누르면 그 칸의 마지막 걸음으로 간다. 빈 칸은 안 눌린다. */}
-            {rows.length > 0 && (!codeMode || codeView === "evidence") && (
+            {(rows.length > 0 || projectFolder) && (!codeMode || codeView === "evidence") && (
               <div className="obs-tabs" role="tablist" aria-label={t("본 것 갈래")} ref={tabsRef}>
                 {TABS.map((tab) => {
                   const count = counts[tab.key];
@@ -529,6 +538,7 @@ export function ComputerPane(props: {
                       className={`obs-tab${activeTab === tab.key ? " on" : ""}`}
                       disabled={!count}
                       onClick={() => {
+                        setFolderView(false);
                         const target = latestOfTab(rows, tab.key);
                         if (target !== null) setPinned(target);
                       }}
@@ -537,6 +547,18 @@ export function ComputerPane(props: {
                     </button>
                   );
                 })}
+                {projectFolder && (
+                  <button
+                    type="button"
+                    data-tab="folder"
+                    role="tab"
+                    aria-selected={folderView}
+                    className={`obs-tab${folderView ? " on" : ""}`}
+                    onClick={() => setFolderView(true)}
+                  >
+                    {t("폴더")}
+                  </button>
+                )}
                 {/* 밑줄은 **하나**다. 칸 사이를 미끄러져 어디서 어디로 갔는지 남긴다.
                     자리는 직접 잰다 — layoutId 투영은 이 칸처럼 자주 다시 그려지는
                     곳에서 한 칸 뒤에 멈췄다(2026-08-19 실측). */}
@@ -554,7 +576,10 @@ export function ComputerPane(props: {
                   <CodePreview workspace={props.codeWorkspace ?? ""} agentUrl={agentPreviewUrl} onFeedback={(prompt) => props.onCodeFeedback?.(prompt)} />
                 </div>
               )}
-              {(!codeMode || codeView === "evidence") && <>
+              {folderView && projectFolder && (!codeMode || codeView === "evidence") && (
+                <FolderTab key={projectFolder} client={client} root={projectFolder} jobId={jobId} refreshKey={rows.length} />
+              )}
+              {(!codeMode || codeView === "evidence") && <div hidden={folderView && Boolean(projectFolder)}>
               {/* ★ 화면은 **언제나 지금**이다 (2026-08-20).
                   관측 보관소에 그림이 없으므로(`observations.shape` 는 글·표·초안만
                   저장한다) 지난 걸음의 화면은 존재하지 않는다. 그런데 3걸음의 글
@@ -621,7 +646,7 @@ export function ComputerPane(props: {
               ) : bodyStep !== null ? (
                 <Empty title={t("내용이 남아 있지 않습니다")} detail={missing} />
               ) : null}
-              </>}
+              </div>}
             </motion.div>
 
             {/* ★ 바닥 레일 — 빈 공간을 **정보로** 채운다 (2026-08-23).

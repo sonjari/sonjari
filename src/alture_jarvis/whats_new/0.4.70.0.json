@@ -1,0 +1,8 @@
+{
+  "ko": {
+    "changes": "이번에 고친 것\n- 내 PC 엔진(Qwen4)이 켜지는 도중 한 번 삐끗하면 다시 띄우지 않고 꺼진 채 남던 것을 고쳤습니다. 이제 잠시 뒤 두 번 더 띄워 보고, 그래도 안 될 때만 예전 모델로 돌아갑니다.\n- 「모델이 토큰을 하나도 내지 않았다」는 빨간 띠가 모델이 다시 살아난 뒤에도 남아 있던 것을 고쳤습니다. 이제 몇 분마다 스스로 다시 확인하고, 괜찮으면 띠를 걷습니다.\n- 설정 › 모델 › 「어디서 일할까」에서 동그라미를 끌어다 놓거나 막대를 눌러도 칸을 고를 수 있습니다(전에는 아래 글자만 눌렸습니다).\n- 설정 화면을 여는 길에서 받은 글 대신 정해 둔 목록의 값만 쓰도록 다듬었습니다."
+  },
+  "en": {
+    "changes": "Fixed in this update\n- If the on-PC engine (Qwen4) stumbled once while starting, it stayed off instead of trying again. It now tries twice more after a short wait, and only then goes back to the previous model.\n- The red bar saying the model produced no tokens stayed up even after the model came back. Sonjari now checks again every few minutes and clears the bar when the model works.\n- In Settings › Model › \"Where to work\", you can now drag the bubble or click anywhere on the bar to pick a position (before, only the labels below worked).\n- Opening a Settings page now uses only values from a fixed list, never the text it was given."
+  }
+}

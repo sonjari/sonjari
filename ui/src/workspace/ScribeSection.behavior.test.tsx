@@ -76,7 +76,7 @@ it("임시 폴더 대화는 접어 두고, 켜기 전 약속 셋과 켠 뒤 장�
   const ledger = container.querySelector(".scribe-ledger")?.textContent ?? "";
   expect(ledger).toContain("쌓인 카드12");
   expect(ledger).toContain("마지막으로 읽음2분 전");
-  expect(ledger).toContain("클로드 코드 훅들어감");
+  expect(ledger).toContain("Claude Code 훅들어감");
   expect(container.querySelector('[data-key="scribe_enabled"]')).not.toBeNull();
 });
 

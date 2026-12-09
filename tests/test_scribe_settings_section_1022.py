@@ -84,7 +84,8 @@ def test_scribe_left_the_labs_and_has_its_own_section() -> None:
         assert BY_KEY[key].group == "scribe" and not BY_KEY[key].lab and BY_KEY[key].live
     assert "scribe" not in {gid for gid, _ in GROUPS}, "왼쪽 목록은 화면의 「사용자 지정 › 서기」가 그린다"
     screen = (UI / "workspace" / "SettingsScreen.tsx").read_text(encoding="utf-8")
-    assert 'id: "scribe"' in screen and "<ScribeSection" in screen
+    routes = (UI / "workspace" / "settingsNavigation.ts").read_text(encoding="utf-8")
+    assert 'detail: "claude_code", anchor: "scribe"' in routes and "<ScribeSection" in screen
 
 
 def test_takeover_phrases_on_screen_actually_open_the_takeover_door() -> None:
@@ -97,4 +98,6 @@ def test_takeover_phrases_on_screen_actually_open_the_takeover_door() -> None:
         assert _WORTH_ASKING.search(phrase), f"안내 문장이 이어받기 문을 못 지난다: {phrase}"
     wizard = (UI / "setup" / "SetupWizard.tsx").read_text(encoding="utf-8")
     assert "<TakeoverHowTo" in wizard, "마법사 「연결」 칸에서 한 번 알려 준다"
-    assert '{section === "takeover" && <TakeoverHowTo' in (UI / "workspace" / "SettingsScreen.tsx").read_text(encoding="utf-8")
+    screen = (UI / "workspace" / "SettingsScreen.tsx").read_text(encoding="utf-8")
+    takeover = re.search(r'<section id="takeover">(.*?)</section>', screen, re.S)
+    assert takeover and "<TakeoverHowTo" in takeover.group(1)

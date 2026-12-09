@@ -27,7 +27,7 @@ from alture_jarvis.agent import BrowserAgent
 from alture_jarvis.config import JarvisConfig
 from alture_jarvis.events import EventBus
 from alture_jarvis.jobs import JobStore
-from alture_jarvis.transcript import transcript_chars
+from alture_jarvis.transcript import READ_LEDGER_OPEN, transcript_chars
 from alture_jarvis.transcript_policy import chat_transcript_budget, window_fitted_budget
 
 _WINDOW = 49_152          # 16GB 조건의 창
@@ -160,7 +160,11 @@ def test_the_next_call_sends_less_after_the_server_reports_a_full_window(tmp_pat
 
     assert second < first - (_SEEN_PROMPT - (_WINDOW - _OUTPUT_ROOM)), "쓸 자리를 먹은 만큼보다 더 덜어 내고 보낸다"
     assert any(item.get("role") == "user" and _TASK in str(item.get("content")) for item in model.sent[-1]), "시킨 말은 남는다"
-    assert json.loads(model.sent[-1][-1]["content"])["result"]["url"] == "https://shop5.example/item", "방금 읽은 것은 원문으로 남는다"
+    latest_tool = next(item for item in reversed(model.sent[-1]) if item["role"] == "tool")
+    assert json.loads(latest_tool["content"])["result"]["url"] == "https://shop5.example/item"
+    assert latest_tool["content"] == messages[-1]["content"], "방금 읽은 도구의 JSON은 한 글자도 바뀌지 않는다"
+    notes = [item for item in model.sent[-1] if READ_LEDGER_OPEN in item.get("content", "")]
+    assert len(notes) == 1 and notes[0]["role"] == "user", "읽기 장부는 별도 안내로 한 번 보낸다"
     fitted = _fitted_records(tmp_path)
     assert len(fitted) == 1, "좁힌 사실은 기록에 남는다(숫자만)"
     assert fitted[0]["prompt_tokens"] == _SEEN_PROMPT and fitted[0]["window"] == _WINDOW

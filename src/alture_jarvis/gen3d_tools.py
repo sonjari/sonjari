@@ -19,6 +19,7 @@ from typing import Any
 from .blender_host import install as _blender_install
 from .config import JarvisConfig
 from .gen3d import eyes
+from .gen3d.char import tools as char_tools
 from .gen3d.print_plan import ORIENTATIONS
 from .gen3d.runner import (
     DEFAULT_SIZE_MM,
@@ -104,6 +105,10 @@ def finish_note(gen_id: str, found: dict[str, Any], *, lang: str = "ko", intent:
     defect_flags = [str(flag) for flag in ((measured.get("defects") or {}).get("flags") or [])]
     printable = receipt.get("printable") or {}
     lines: list[str] = []
+    engine = receipt.get("engine") or {}
+    if engine.get("requested_views") and not engine.get("supports_view"):
+        lines.append("Multiview unavailable in this executable. Used the front image." if en
+                     else "멀티뷰 불가 · 실행기 판. 정면 한 장으로 구웠어요.")
     if en:
         lines.append(f"The 3D model is ready (job {gen_id}" + (f" · {sec:g} s" if isinstance(sec, (int, float)) else "") + ").")
         if glb:
@@ -159,6 +164,9 @@ GEN_3D_TOOL = {
         "parameters": {
             "type": "object",
             "properties": {
+                "tex_res": {"type":"integer","enum":[512,1024]},
+                "mode": {"type":"string","enum":["head"]},
+                "views": {"type":"array","maxItems":3,"items":{"type":"object","properties":{"image_path":{"type":"string"},"angle":{"type":"number"}},"required":["image_path","angle"]}},
                 "shape_clean": {"type": "boolean", "description": "모양용 그림에서 털 줄무늬 같은 밝기 무늬를 옅게(기본 false) — 줄무늬 동물 사진이 3D 에서 이마 빗살 · 몸 골로 나올 때. 눈 · 코 · 윤곽은 지킨다. 색도 옅어져 프린트(한 색)용 · **model=pixal3d 일 때만**(TRELLIS.2 는 무늬를 빼면 자세가 돌아갔다) · 11-24 탁이 씨앗 3개: 원래 그림 흠 2/3 · 무늬 뺌 0/3"},
                 "image_path": {"type": "string", "description": "그림 파일 절대 경로(png · jpg · webp)"},
                 "intent": {"type": "string", "enum": list(INTENTS),
@@ -566,7 +574,8 @@ class Gen3DTools:
     @property
     def ollama_tools(self) -> list[dict[str, Any]]:
         return [GEN_3D_CHECK_TOOL, GEN_3D_BLENDER_TOOL, GEN_3D_PREP_TOOL, GEN_3D_TOOL, GEN_3D_STATUS_TOOL, GEN_3D_PRINT_TOOL,
-                GEN_3D_VIEWS_TOOL, GEN_3D_FINISH_TOOL, GEN_3D_RENDER_TOOL, GEN_3D_EXPORT_TOOL, GEN_3D_SPLIT_PLAN_TOOL, GEN_3D_SPLIT_TOOL, GEN_3D_FIT_TEST_TOOL, GEN_3D_FIT_SET_TOOL, GEN_3D_PART_TOOL]
+                GEN_3D_VIEWS_TOOL, GEN_3D_FINISH_TOOL, GEN_3D_RENDER_TOOL, GEN_3D_EXPORT_TOOL, GEN_3D_SPLIT_PLAN_TOOL, GEN_3D_SPLIT_TOOL, GEN_3D_FIT_TEST_TOOL, GEN_3D_FIT_SET_TOOL, GEN_3D_PART_TOOL,
+                char_tools.FACE_TOOL, char_tools.SHEET_TOOL, *char_tools.STAGE_TOOLS, char_tools.CARVE_TOOL, char_tools.DESIGN_TOOL, char_tools.TEXFIX_TOOL]
 
     def enabled(self) -> bool:
         return self.packs is not None and self.packs.is_enabled(PACK_ID)
@@ -604,6 +613,12 @@ class Gen3DTools:
             (GEN_3D_FIT_SET_TOOL, RiskLevel.L1, self.gen_3d_fit_set),
             # 치수 부품: 새 칸(parts/<시각>/)에 새 파일만 — 모델 · 그래픽카드 안 씀 · 프린터로 보내지 않는다.
             (GEN_3D_PART_TOOL, RiskLevel.L1, self.gen_3d_part),
+            (char_tools.FACE_TOOL, RiskLevel.L1, self.char_face),
+            (char_tools.CARVE_TOOL, RiskLevel.L1, self.char_carve),
+            (char_tools.DESIGN_TOOL, RiskLevel.L1, self.char_design),
+            (char_tools.TEXFIX_TOOL, RiskLevel.L1, self.char_texfix),
+            (char_tools.SHEET_TOOL, RiskLevel.L1, self.char_sheet),
+            *((tool, RiskLevel.L1, getattr(self, tool["function"]["name"])) for tool in char_tools.STAGE_TOOLS),
         ):
             spec = tool["function"]
             gateway.register(ToolSpec(
@@ -712,8 +727,17 @@ class Gen3DTools:
             value = arguments.get(name)
             return None if value in (None, "") else int(value)
 
+        extra = {key:arguments[key] for key in ("mode","tex_res") if arguments.get(key) is not None}
+        if "views" in arguments:
+            views=[]
+            for item in arguments["views"]:
+                path=self._resolve(item["image_path"])
+                if not path.is_file() or path.suffix.lower() not in IMAGE_EXT:
+                    raise ValueError("추가 방향 그림 오류")
+                views.append((path,float(item["angle"])))
+            extra["views"]=views
         return self.runner.submit(
-            image, res=int(arguments.get("res") or 512), model=str(arguments.get("model") or "trellis"),
+            image, **extra, res=int(arguments.get("res") or (1024 if extra.get("mode")=="head" else 512)), model=str(arguments.get("model") or "trellis"),
             seed=_int("seed"), gpu=_int("gpu"), export=[str(item).lower() for item in export],
             size_mm=float(arguments["size_mm"]) if arguments.get("size_mm") not in (None, "") else None,
             printer=str(arguments.get("printer") or "").strip() or None, detail=str(arguments.get("detail") or "auto"),
@@ -985,6 +1009,56 @@ class Gen3DTools:
                                     note=str(arguments.get("note") or "")[:300])
         return {"ok": True, "saved": saved,
                 "instruction": "이제 gen_3d_split 의 핀 구멍이 이 틈을 쓴다(영수증 clearance_from 에 적힌다)."}
+
+    def _char_dir(self, arguments: dict[str, Any]) -> Path:
+        self._require_enabled()
+        parent = (Path(self.config.documents_dir or self.config.output_dir) / "gen3d" / "char").resolve()
+        directory = (parent / arguments["char_dir"]).resolve(strict=True)
+        if directory.parent != parent or not directory.is_dir():
+            raise ValueError("gen3d/char 아래 캐릭터 폴더가 필요하다")
+        return directory
+
+    def char_face(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        return char_tools.make_face(self._char_dir(arguments), arguments)
+
+    def char_assemble(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        return char_tools.make_stage(self._char_dir(arguments), "assemble", arguments)
+
+    def char_hair(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        return char_tools.make_stage(self._char_dir(arguments), "hair", arguments)
+
+    def char_sway(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        return char_tools.make_stage(self._char_dir(arguments), "sway", arguments)
+
+    def char_color(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        return char_tools.make_stage(self._char_dir(arguments), "color", arguments)
+
+    def char_carve(self, arguments):
+        if arguments.get("mode") == "faceparts":
+            return char_tools.char_faceparts(self._char_dir(arguments), arguments)
+        return char_tools.make_stage(self._char_dir(arguments),"carve",arguments)
+
+    def char_texfix(self, arguments):
+        return char_tools.make_stage(self._char_dir(arguments),"texfix",arguments)
+
+    def char_design(self, arguments):
+        from .gen3d.char import design_job, ledger
+        self._require_enabled()
+        parent=(Path(self.config.documents_dir or self.config.output_dir)/"gen3d"/"char").resolve()
+        path=(parent/arguments["char_dir"]).resolve()
+        if path.parent!=parent:
+            raise ValueError("gen3d/char 아래 캐릭터 폴더가 필요하다")
+        if not arguments.get("job"):
+            path.mkdir(parents=True,exist_ok=True)
+            if not (path/"char.json").exists():
+                try:
+                    ledger.from_folder(path,{})
+                except FileExistsError:
+                    pass
+        return design_job.submit(self,self._char_dir(arguments),arguments)
+
+    def char_sheet(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        return char_tools.make_sheet(self._char_dir(arguments), arguments["cells"])
 
     def gen_3d_part(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """치수 부품(레시피 + 숫자) — 설계 docs/설계_3D3차_전체정리_2026-11-24.ko.md §4."""

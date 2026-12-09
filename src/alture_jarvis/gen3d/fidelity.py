@@ -200,6 +200,23 @@ def _write_sheet(want: np.ndarray, want_rgb: np.ndarray, got: np.ndarray, got_rg
     return str(target)
 
 
+def part_overlap(reference, rendered) -> dict[str, Any]:
+    """이미 정렬된 같은 크기의 머리 컷아웃에서 부위별 IoU. 양쪽 다 비면 None."""
+    from .char.parts import masks
+
+    if reference.size != rendered.size:
+        raise ValueError("부위 겹침에는 같은 크기의 정렬된 그림이 필요하다")
+    left, right = masks(reference), masks(rendered)
+    result = {}
+    for name, wanted in left.items():
+        found = right[name]
+        common = int((wanted & found).sum())
+        union = int((wanted | found).sum())
+        result[name] = {"intersection": common, "union": union, "iou": common / union if union else None,
+                        "reference": int(wanted.sum()), "rendered": int(found.sum())}
+    return result
+
+
 def rank(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """[{job_id, fidelity}] → 점수 높은 차례. 점수가 없는 판은 뒤로."""
     return sorted(rows, key=lambda r: -(r.get("fidelity") or {}).get("score", -1))

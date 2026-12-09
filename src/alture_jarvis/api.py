@@ -8,7 +8,7 @@ import hashlib
 import json
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote
@@ -18,7 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .config import JarvisConfig
+from .config import JarvisConfig, setting
 from .extension_manifest import ExtensionProblem, Identifier, Version, relative_path
 from .outbound import outbound_job_view
 from . import host_guard, peer_guard
@@ -169,6 +169,9 @@ class ChatRequest(BaseModel):
     # ★ 바깥 AI 가 켠 「끝까지」(2026-11-15 대표 결정). 참이면 그 판의 걸음 예산을 바깥 상한(`agent_autonomous_max_steps` · 48)까지 준다
     #   (`agent._step_budget`). 무제한이 아니다. 모르는 칸은 조용히 버려지므로 칸을 둬야 잡 기록(payload)에 남는다.
     finish_all: bool = False
+    # ★ 바깥 AI 가 고른 모델 자리(2026-12-07 · `sonjari_task` 의 model): "local"(이 PC 모델) · "free"(사용자가 켜 둔 무료 모델일 때만).
+    #   빈 값이면 설정을 따른다. 그 밖의 값은 접수 때 버린다. 코드 일(repo · check)은 늘 local.
+    model_place: str = Field(default="", max_length=16)
     attachments: list[ChatAttachment] = Field(default_factory=list, max_length=6)
     # ★ 판이 끝나면 만든 파일을 **띄울지** (2026-09-13 사용자 요청).
     #
@@ -288,26 +291,69 @@ class PttRequest(BaseModel):
 
 
 def create_app(config: JarvisConfig | None = None, *, start_services: bool = True) -> FastAPI:
+    engine = None
+    if setting("JARVIS_TEXT_ENGINE", "ollama").lower() == "llamacpp":
+        from .engine_runtime import EngineService, configure, customer_ram_problem
+        config = config or JarvisConfig.from_env()
+        if not customer_ram_problem():
+            configure(config)
+            engine = EngineService(config)
     runtime = JarvisRuntime(config)
+    recovery = None
 
-    door_holder: dict[str, Any] = {}
+    def start_lease_recovery():
+        nonlocal recovery
+        if not (Path(runtime.config.data_dir) / "engine_card_lease.json").is_file():
+            return
+        if recovery and recovery.thread.is_alive():
+            return
+        from .engine_runtime import LeaseRecovery
+
+        def recovered():
+            desktop = getattr(app.state, "desktop_engine", None)
+            if desktop:
+                with desktop.lock:
+                    if desktop.service is None:
+                        runtime.ollama_keeper.enabled = runtime.config.ollama_autostart
+            else:
+                runtime.ollama_keeper.enabled = runtime.config.ollama_autostart
+
+        runtime.ollama_keeper.enabled = False
+        recovery = LeaseRecovery(runtime.config.data_dir, recovered)
+        recovery.thread.start()
+
+    def stop_lease_recovery():
+        if recovery:
+            recovery.stop()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        if start_services:
+        with ExitStack() as cleanup:
+            cleanup.callback(runtime.local_computer.stop_serving)
+            if not start_services:
+                yield
+                return
+            if engine:
+                from .engine_runtime import engine_idle
+                engine.can_probe = lambda: engine_idle(runtime)
+                engine.start()
+                cleanup.callback(engine.stop)
+            else:
+                desktop = getattr(app.state, "desktop_engine", None)
+                # 데스크톱의 엔진 스레드가 자기 일지를 복구한다.
+                cleanup.callback(stop_lease_recovery)
+                if sys.platform == "win32" and not (desktop and desktop.service):
+                    start_lease_recovery()
             runtime.start()
+            cleanup.callback(runtime.stop)
             # 짝짓기 전용 문(8092 · pair_door.py) — 본 8091 은 127.0.0.1 에 그대로 두고 이 문만 바깥에 연다(윈도우 집 PC).
             from . import pair_door
 
             if pair_door.should_open(runtime.config):
                 door = pair_door.PairDoor(app, host=str(runtime.config.pair_door_host or "0.0.0.0"))
                 door.start()
-                door_holder["door"] = door
-        yield
-        if start_services:
-            if door_holder.get("door"):
-                door_holder["door"].stop()
-            runtime.stop()
+                cleanup.callback(door.stop)
+            yield
 
     app = FastAPI(
         title="Sonjari Local Backend",
@@ -401,7 +447,7 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
             # ★ 브라우저 무대(2026-09-24). 빠지면 화면이 스트림 상태·넘겨받기를 **못 읽어** 늘 예전 스크린샷으로 떨어진다 —
             #   포장 앱은 화면(tauri.localhost)과 백엔드(127.0.0.1)가 달라 여기 적힌 헤더만 보인다. 시험이 목록을 대조한다.
             "X-Live-Status", "X-Live-Control", "X-Live-Release-In", "X-Live-Seq",
-            "X-Live-Width", "X-Live-Height", "X-Live-Url",
+            "X-Live-Width", "X-Live-Height", "X-Live-Url", "X-Live-Generation",
             # 유니티 무대(2026-09-27). 빠지니 최소화된 창을 「받는 중…」으로 영원히 기다렸다(같은 함정, 개발 화면에서 실측).
             "X-Stage-Problem", "X-Stage-Seq", "X-Stage-Width", "X-Stage-Height", "X-Stage-Title",
         ],
@@ -409,6 +455,7 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
     # 주소 이름(Host) 거름 — DNS 리바인딩 막기(2026-11-13 · host_guard.py). 맨 마지막에 더해 **가장 바깥**에서 HTTP · 소켓 둘 다 본다.
     app.add_middleware(host_guard.HostGuard)
     app.state.jarvis = runtime
+    app.state.start_lease_recovery = start_lease_recovery
 
     def require_token(x_jarvis_token: str = Header(default="")) -> None:
         if not runtime.config.control_token or x_jarvis_token != runtime.config.control_token:
@@ -425,7 +472,16 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
 
     @app.get("/health")
     def health() -> dict[str, Any]:
-        return runtime.health()
+        view = runtime.health()
+        desktop = getattr(app.state, "desktop_engine", None)
+        service = desktop.service if desktop else engine
+        if service:
+            view["engine_keeper"] = service.keeper_status()
+        if recovery:
+            view["engine_recovery"] = recovery.status()
+        if desktop and desktop.fallback_error:
+            view["engine_fallback"] = desktop.fallback_error
+        return view
 
     # ★ 11-04 보안 점검(대표 「전부 해 주라」): 아래 읽기 길 11개(설정 · 상태 · 표시 정책 · 사건 기록 · 일 목록 · 카메라 상태 ·
     #   브라우저 상태 · 브라우저 화면 그림 · 카메라 그림 · 능력 목록 · 도구 목록)는 열쇠 없이 읽혔다 — 같은 와이파이는 문지기가
@@ -621,6 +677,43 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
             return runtime.job_output_preview(job_id, path)
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    # ── 손자리의 컴퓨터 「폴더」 칸 (12-07 · `file_browser.py`) ─────────────────────────────────────────
+    # 읽기 전용 · 사람 화면 전용이다. 모델 도구 목록에 넣지 않는다(넣으면 모델이 허락 폴더 전체를 훑는다).
+    # 허락 폴더 밖 · 링크 탈출 · 비밀 파일 판정은 `LocalComputerTools._resolve` 의 것을 그대로 쓴다.
+    from .file_browser import FileBrowser, FileBrowserError
+
+    file_browser = FileBrowser(runtime.local_computer, runtime.observations, runtime.config.data_dir)
+
+    def _file_error(exc: FileBrowserError) -> HTTPException:
+        return HTTPException(status_code=exc.status, detail=exc.code)
+
+    @app.get("/v1/files/list", dependencies=[Depends(require_token)])
+    def files_list(root: str, path: str = "", job_id: str = "") -> dict[str, Any]:
+        try:
+            return file_browser.list(root, path, job_id)
+        except FileBrowserError as exc:
+            raise _file_error(exc) from exc
+
+    @app.get("/v1/files/preview", dependencies=[Depends(require_token)])
+    def files_preview(root: str, path: str, job_id: str = "") -> dict[str, Any]:
+        try:
+            return file_browser.preview(root, path, job_id)
+        except FileBrowserError as exc:
+            raise _file_error(exc) from exc
+
+    @app.post("/v1/files/open", dependencies=[Depends(require_token)])
+    def files_open(body: dict[str, Any], request: Request) -> dict[str, Any]:
+        client = request.client.host if request.client else ""
+        if client not in {"127.0.0.1", "::1", "localhost"}:
+            return {"ok": False, "error": "not_this_pc"}
+        try:
+            return file_browser.open_on_pc(str(body.get("root") or ""), str(body.get("path") or ""),
+                                           reveal=bool(body.get("reveal")))
+        except FileBrowserError as exc:
+            raise _file_error(exc) from exc
+        except OSError as exc:
+            return {"ok": False, "error": f"open_failed: {exc}"[:200]}
 
     # ── 배운 것 (2026-08-24, P5) ─────────────────────────────────────────────
     #
@@ -1200,6 +1293,11 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
     @app.post("/v1/chat", dependencies=[Depends(require_token)])
     def chat(request: ChatRequest) -> dict[str, Any]:
         payload = request.model_dump()
+        # 모델 자리는 정확히 「local」 · 「free」만 받는다. 코드 일(저장소 · 확인 명령)은 사적인 코드라 무료 클라우드로 보내지 않는다(12-07).
+        if payload.get("model_place") not in ("local", "free"):
+            payload["model_place"] = ""
+        if request.delegated_repo.strip() or request.delegated_check.strip():
+            payload["model_place"] = "local"
         alias = request.model_alias.strip()
         if alias:
             tag = runtime.model_aliases.resolve(alias)
@@ -1357,17 +1455,21 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
     # ── 브라우저 무대 (2026-09-24) — 화면 밖 크롬을 온텔릭 창 안에서 보고 만진다(`live_view.py`) ──────────────
     # 스크린샷(frame.jpg)과 달리 **토큰이 있어야** 한다. 사람이 넘겨받은 화면(로그인 중)이 흐르는 길이다.
     @app.get("/v1/browser/live", dependencies=[Depends(require_token)])
-    def browser_live(after: int = 0, wait: float = 1.0) -> Response:
+    def browser_live(after: int = 0, wait: float = 1.0, painted: int = 0,
+                     generation: str = "", paint_ms: int = -1) -> Response:
         view = runtime.browser.live_view
+        if painted:
+            view.note_paint(generation, painted, paint_ms)
         frame = view.frame(after=after, wait=wait)
         state = view.status()
         headers = {
             "Cache-Control": "no-store, max-age=0",
             "X-Live-Status": str(state.get("status") or ""),
+            "X-Live-Generation": str(state.get("generation") or ""),
             "X-Live-Control": "1" if state["control"]["active"] else "0",
             "X-Live-Release-In": f"{float(state['control'].get('idle_release_in') or 0):.0f}",
         }
-        if frame is None:
+        if frame is None or frame.get("generation") != state.get("generation"):
             return Response(status_code=204, headers=headers)
         headers.update({
             "X-Live-Seq": str(frame["seq"]),
@@ -1408,13 +1510,16 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
 
     @app.post("/v1/browser/live/dialog", dependencies=[Depends(require_token)])
     def browser_live_dialog(body: dict[str, Any]) -> dict[str, Any]:
-        return runtime.browser.live_view.answer_dialog(bool(body.get("accept")), str(body.get("text") or ""))
+        view = runtime.browser.live_view
+        return view.displayed_action(body.get("generation"), view.answer_dialog,
+                                     bool(body.get("accept")), str(body.get("text") or ""))
 
     @app.post("/v1/browser/live/files", dependencies=[Depends(require_token)])
     def browser_live_files(body: dict[str, Any]) -> dict[str, Any]:
         # 경로는 사람이 **온텔릭 파일 고르기 창**(Tauri `pick_upload_files`)에서 고른 것만 온다 — 화면이 경로를 지어내지 않는다.
         paths = body.get("paths") if isinstance(body.get("paths"), list) else []
-        return runtime.browser.live_view.set_files([str(item) for item in paths])
+        view = runtime.browser.live_view
+        return view.displayed_action(body.get("generation"), view.set_files, [str(item) for item in paths])
 
     @app.post("/v1/browser/live/control", dependencies=[Depends(require_token)])
     def browser_live_control(body: dict[str, Any]) -> dict[str, Any]:
@@ -1812,6 +1917,52 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
     #: 빌려 주는 Ollama 길 — 대화 · 목록 · 상태만. 받기 · 지우기 · 만들기는 집 PC 에서 사람이 한다.
     _LLM_PATHS = frozenset({"api/chat", "api/generate", "api/tags", "api/ps", "api/show", "api/version", "api/embed", "api/embeddings"})
 
+    def _relay_failure_words(exc: BaseException) -> str:
+        """붙지 못한 까닭을 사람 말로(12-03) — 맥 화면 · 과제 결과에 그대로 실린다."""
+        import httpx
+
+        if isinstance(exc, httpx.ConnectError):
+            return "모델 서버(Ollama)가 꺼져 있거나 켜지는 중입니다"
+        if isinstance(exc, httpx.TimeoutException):
+            return "모델 서버(Ollama)가 제때 답하지 않았습니다(모델을 올리는 중이거나 멈춤)"
+        if isinstance(exc, (httpx.ReadError, httpx.RemoteProtocolError)):
+            return "모델 서버(Ollama)가 답하다 연결을 끊었습니다(그 사이 모델이 내려졌거나 다시 켜지는 중)"
+        return "모델 서버(Ollama)에 닿지 못했습니다"
+
+    async def _home_busy_baking(base: str, body: bytes) -> Response | None:
+        """이 PC 가 굽는 중이고 부른 모델이 카드에 없으면 올리지 않고 그렇다고 답한다(503) — 아니면 None(그대로 넘긴다).
+
+        ★ 2026-12-03 저녁: 굽는 중에 맥이 빌리러 오면 그 요청이 27B(13GB)를 굽기 카드에 도로 올리고, 굽기 쪽이 다시 내리며
+          맥의 요청이 끊겼다(`upstream_unreachable: ReadError`). 이미 올라와 있으면 올릴 일이 없으니 그대로 쓴다.
+        """
+        from .pack_ram import heavy_busy, outside_heavy
+
+        if not heavy_busy():
+            return None
+        from .engine_bridge import BRIDGE_URL
+        if base == BRIDGE_URL:
+            # 작업 중 플래그가 올라오면 아직 살아 있는 다리에도 새 추론을 맡기지 않는다.
+            return JSONResponse({"error": "home_busy: 집 PC가 굽는 동안 글 엔진이 카드를 비웁니다.",
+                                 "busy": outside_heavy()}, status_code=503)
+        try:
+            wanted = str((json.loads(body or b"{}") or {}).get("model") or "")
+        except Exception:  # noqa: BLE001
+            wanted = ""
+        same = getattr(type(runtime.ollama), "_same_model", None)
+        try:
+            import httpx
+
+            async with httpx.AsyncClient(verify=_shared_verify(), timeout=3.0) as probe:  # 인증서 설정은 공유(11-16)
+                listed = (await probe.get(f"{base}/api/ps")).json().get("models") or []
+            names = [str(item.get("name") or item.get("model") or "") for item in listed]
+            if wanted and any((same(name, wanted) if callable(same) else name == wanted) for name in names):
+                return None
+        except Exception:  # noqa: BLE001 — 못 보면 「안 올라와 있다」 쪽으로 — 올려서 굽기와 다투지 않는다
+            pass
+        return JSONResponse({"error": "home_busy: 집 PC 가 지금 그래픽카드로 굽는 중(3D · 영상 · 그림 등)이라 모델을 올리지 않습니다 — "
+                                      "굽기가 끝나면 다시 맡겨 주세요",
+                             "busy": outside_heavy()}, status_code=503)
+
     async def _relay(method: str, url: str, headers: dict[str, str], body: bytes,
                      on_done: Any = None, *, connect_timeout: float = 10.0, give_up: bool = True) -> Response | None:
         """give_up=False 면 붙지 못했을 때 None(다음 길을 두드리라는 뜻) — 붙은 뒤의 실패는 그대로 돌려준다.
@@ -1834,7 +1985,10 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
                 return None
             if on_done:
                 on_done(False)
-            return JSONResponse({"error": f"upstream_unreachable: {type(exc).__name__}"}, status_code=502)
+            # ★ 12-03 저녁: 맥이 받은 것은 `upstream_unreachable: ReadError` 뿐이라 사람에겐 고장처럼만 읽혔다. 무슨 일인지 한 줄을 붙인다
+            #   (앞부분 낱말은 그대로 — 기계가 가르는 자리).
+            return JSONResponse({"error": f"upstream_unreachable: {type(exc).__name__} — {_relay_failure_words(exc)}"},
+                                status_code=502)
 
         async def chunks():  # type: ignore[no-untyped-def]
             try:
@@ -1860,12 +2014,43 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
         base = str(runtime.config.ollama_base_url).rstrip("/")
         # 짝지은 기기의 대화 · 생성도 「모델을 쓰는 중」으로 센다 — 서기 · 데우기가 그 사이에 끼어들지 않게(11-08).
         speaks = path in ("api/chat", "api/generate")
+        body = await request.body()
+        from .engine_bridge import BRIDGE_URL
+
+        if base == BRIDGE_URL and path in ("api/embed", "api/embeddings"):
+            from .code_index import CodeIndex
+            from .pack_ram import heavy_busy
+
+            try:
+                selected = json.loads(body).get("model", "")
+            except (ValueError, AttributeError):
+                selected = ""
+            if not CodeIndex.EMBED_MODEL or selected not in (CodeIndex.EMBED_MODEL, CodeIndex.EMBED_MODEL + ":latest"):
+                return JSONResponse({"error": "이 엔진에서는 지정된 임베딩 모델을 골라 주세요."}, status_code=400)
+            embed_base = CodeIndex.EMBED_BASE_URL.rstrip("/")
+            if not embed_base or embed_base == BRIDGE_URL:
+                return JSONResponse({"error": "임베딩 서버가 설정되지 않았습니다."}, status_code=503)
+            if heavy_busy():
+                return JSONResponse({"error": "home_busy: 굽는 동안 임베딩 모델을 올리지 않습니다."}, status_code=503)
+            base = embed_base
+        if speaks:
+            busy = await _home_busy_baking(base, body)
+            if busy is not None:
+                return busy
         note = getattr(runtime.ollama, "note_outside_call", None)
         if speaks and callable(note):
             note()
+        if path == "api/chat" and base == BRIDGE_URL:
+            # 맥 앞부분을 기억해 두면 엔진 판이 바뀐 뒤에도 PC 가 쉬는 틈에 데워 디스크에 남긴다(12-07 · `ollama.note_remote_front`).
+            remember = getattr(runtime.ollama, "note_remote_front", None)
+            if callable(remember):
+                try:
+                    await asyncio.to_thread(remember, json.loads(body or b"{}"))
+                except Exception:  # noqa: BLE001 — 데워 두기는 덤이다
+                    pass
         done = (lambda _ok: note()) if speaks and callable(note) else None
         return await _relay(request.method, f"{base}/{path}",
-                            {"Content-Type": request.headers.get("content-type", "application/json")}, await request.body(),
+                            {"Content-Type": request.headers.get("content-type", "application/json")}, body,
                             on_done=done)
 
     # 이 맥 쪽 — 모델 호출을 집 PC 로 넘기는 길(이 기기 안에서만). 토큰은 여기서만 붙인다.
@@ -2231,6 +2416,10 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
     @app.post("/v1/setup/benchmark", dependencies=[Depends(require_token)])
     def setup_benchmark(body: dict[str, Any] | None = None) -> dict[str, Any]:
         body = body or {}
+        if body.get("skip_wizard") is True:
+            return setup_service.benchmark(body.get("model_key"), body.get("num_ctx"), skip_wizard=True)
+        if body.get("retune") is True:
+            return setup_service.benchmark(body.get("model_key"), body.get("num_ctx"), retune=True)
         return setup_service.benchmark(body.get("model_key"), body.get("num_ctx"))
 
     # ── 컨텍스트 상한 — 이 PC 에서 올려 보고 잰다 (2026-09-23) ─────────────────────
@@ -2296,7 +2485,8 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
     strata_service = _strata.StrataService(
         data_dir=Path(runtime.config.data_dir), runtime=Path(runtime.config.runtime_root),
         selection=lambda: _read_selection(Path(runtime.config.data_dir)))
-    _strata.start_watch(strata_service)
+    if engine is None:
+        _strata.start_watch(strata_service)
 
     @app.get("/v1/strata/status", dependencies=[Depends(require_token)])
     def strata_status() -> dict[str, Any]:
@@ -2314,12 +2504,16 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
     @app.post("/v1/strata/switch", dependencies=[Depends(require_token)])
     def strata_switch(body: dict[str, Any]) -> dict[str, Any]:
         """Strata 로 바꾸기(to=strata) · 27B 로 되돌리기(to=ollama · 3D 작업). 일하는 중이면 거절 — 본체가 1~2분 다시 켜진다."""
+        if engine:
+            return {"ok": False, "error": "llamacpp_selected"}
         busy = str((runtime.health() or {}).get("state") or "idle") != "idle"
         return strata_service.switch(str(body.get("to") or ""), busy=busy)
 
     @app.post("/v1/strata/retry", dependencies=[Depends(require_token)])
     def strata_retry() -> dict[str, Any]:
         """지킴이가 포기(10분 3번)한 뒤 — 사람이 램을 비우고 누른다."""
+        if engine:
+            return {"ok": False, "error": "llamacpp_selected"}
         return strata_service.retry()
 
     @app.get("/v1/setup/context", dependencies=[Depends(require_token)])
@@ -2425,7 +2619,9 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
         # 「램 부스트」 카드를 받으면 다 받은 뒤 부스트로 올린다(2026-11-11 · 아래 `setup_apply` 와 같은 길).
         if body.get("ram_boost") is True and ctx:
             applier = lambda: setup_apply({"model_key": key, "num_ctx": ctx, "ram_boost": True})  # noqa: E731
-        return setup_service.start_pull(key, ctx, eyes=bool(eyes) if isinstance(eyes, bool) else None, applier=applier)
+        options = {"wizard_tune": True} if body.get("wizard_tune") is True else {}
+        return setup_service.start_pull(key, ctx, eyes=bool(eyes) if isinstance(eyes, bool) else None,
+                                        applier=applier, **options)
 
     # ── 첫 실행 판정 (W2) — 앱이 이 파일이 없으면 마법사 창을 연다 ───────────────
     from . import setup_state
@@ -2525,6 +2721,23 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
     @app.get("/v1/setup/models/installed", dependencies=[Depends(require_token)])
     def setup_installed_models() -> dict[str, Any]:
         return setup_service.installed_models()
+
+    # ── 받아 둔 모델 정리(2026-12-07 대표: 「모델을 지울 수 있는 설정이 아예 없더라」) — ollama_storage.py 머리말 ──
+    def _model_storage():
+        from .ollama_storage import OllamaStorage
+
+        return OllamaStorage(runtime.config, setup=setup_service)
+
+    @app.get("/v1/setup/models/storage", dependencies=[Depends(require_token)])
+    def setup_model_storage() -> dict[str, Any]:
+        return _model_storage().view()
+
+    @app.post("/v1/setup/models/storage/remove", dependencies=[Depends(require_token)])
+    def setup_model_storage_remove(body: dict[str, Any]) -> dict[str, Any]:
+        """사람이 확인 창에서 누를 때만. `names` 는 화면이 본 묶음 — 그사이 바뀌었으면 지우지 않는다."""
+        names = body.get("names")
+        return _model_storage().remove(str(body.get("key") or ""),
+                                       [str(name) for name in names] if isinstance(names, list) else [])
 
     @app.post("/v1/setup/models/pull-tag", dependencies=[Depends(require_token)])
     def setup_pull_tag(body: dict[str, Any]) -> dict[str, Any]:
@@ -2934,6 +3147,16 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
                                          lambda: runtime.local_computer.granted_paths(),
                                          sensitive_path=runtime.local_computer._sensitive_path))
 
+    from .extension_run_api import extension_run_router, isolation_view, row_state
+    app.include_router(extension_run_router(
+        runtime.config.data_dir, runtime.config.documents_dir, require_token,
+        lambda: runtime.config.data_dir / "control.token", runtime))
+
+    # 답 속 「▶ 실행」 · 「설정 열기」 (12-07) — 사람 화면 전용. 모델 · MCP 도구가 아니다(run_api.py 머리말 · test_run_api_1207).
+    from .run_api import RunTickets, run_router
+    app.state.run_tickets = RunTickets()
+    app.include_router(run_router(require_token, lambda: runtime.local_computer, app.state.run_tickets, store=runtime.store))
+
     @app.get("/v1/extensions/previews", dependencies=[Depends(require_token)])
     def extension_previews() -> dict[str, Any]:
         from .extension_check import inspect_extension
@@ -2944,9 +3167,13 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
                 for ver_dir in sorted(p for p in ext_dir.iterdir() if p.is_dir() and not p.is_symlink())[:5]:
                     report = dict(inspect_extension(ver_dir))
                     report["folder"] = str(ver_dir)
+                    report.update(row_state(runtime.config.data_dir, report))
                     rows.append(report)
-        return {"root": str(root), "can_allow": False, "isolation_proven": False,
-                "reason": "isolation_unproven_on_this_os", "extensions": rows}
+        # 12-03 ADR-SDK-1: 고정 False 를 걷고 이 PC 에서 잰 값(extension_jail 탐침)으로. 잰 적 없으면 not_measured.
+        iso = isolation_view(runtime.config.data_dir)
+        return {"root": str(root), "can_allow": any(r.get("can_allow") for r in rows),
+                "isolation_proven": iso["isolation_proven"], "reason": iso["reason"],
+                "isolation": iso["isolation"], "extensions": rows}
 
     @app.get("/v1/extensions/preview", dependencies=[Depends(require_token)])
     def extension_preview(request: Request, extension_id: Identifier, version: Version,
@@ -2971,7 +3198,8 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
                 raise HTTPException(status_code=400, detail=str(exc)) from None
             except ValueError:
                 raise HTTPException(status_code=400, detail="manifest_validation_failed") from None
-        return {**inspect_extension(folder), "folder": str(folder), "can_allow": False}
+        report = inspect_extension(folder)
+        return {**report, "folder": str(folder), **row_state(runtime.config.data_dir, report)}
 
     @app.get("/v1/settings/external-search", dependencies=[Depends(require_token)])
     def external_search_status() -> dict[str, Any]:
@@ -2987,6 +3215,64 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
             raise HTTPException(status_code=400, detail="invalid_search_settings_or_consent") from None
         except Exception:
             raise HTTPException(status_code=503, detail="search_settings_unavailable") from None
+
+    from .byok import ApiError as ByokError
+
+    @app.get("/v1/settings/model-api", dependencies=[Depends(require_token)])
+    def model_api_status() -> dict[str, Any]:
+        return runtime.byok.status()
+
+    # 오픈라우터 로그인으로 키 받기(12-07 · openrouter_login.py) — 사람이 설정에서 누를 때만 브라우저를 연다.
+    _openrouter_login: dict[str, Any] = {}
+
+    def _login():
+        if "it" not in _openrouter_login:
+            from .openrouter_login import OpenRouterLogin
+
+            _openrouter_login["it"] = OpenRouterLogin(runtime.byok.save_openrouter_key)
+        return _openrouter_login["it"]
+
+    @app.post("/v1/settings/model-api/openrouter-login", dependencies=[Depends(require_token)])
+    def model_api_openrouter_login() -> dict[str, Any]:
+        return _login().start()
+
+    @app.get("/v1/settings/model-api/openrouter-login", dependencies=[Depends(require_token)])
+    def model_api_openrouter_login_status() -> dict[str, Any]:
+        return _login().status()
+
+    # (12-07) 오픈라우터 키의 한도 · 사용량(GET /api/v1/key — 5분 캐시) · 연결 끊기(이 PC 의 키만 지운다 — 오픈라우터 쪽 키는 그대로).
+    @app.get("/v1/settings/model-api/openrouter-key", dependencies=[Depends(require_token)])
+    def model_api_openrouter_key() -> dict[str, Any]:
+        return runtime.byok.refresh_openrouter_key_info()
+
+    @app.delete("/v1/settings/model-api/openrouter-key", dependencies=[Depends(require_token)])
+    def model_api_openrouter_disconnect() -> dict[str, Any]:
+        try:
+            return runtime.byok.disconnect_openrouter()
+        except Exception:
+            raise HTTPException(503, "unavailable") from None
+
+    _CONSENT_ERRORS = {"consent_required", "free_consent_required", "key_required"}
+
+    @app.put("/v1/settings/model-api", dependencies=[Depends(require_token)])
+    def model_api_set(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return runtime.byok.configure(body)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc) if str(exc) in _CONSENT_ERRORS else "invalid_settings") from None
+        except Exception:
+            raise HTTPException(503, "unavailable") from None
+
+    @app.post("/v1/settings/model-api/test", dependencies=[Depends(require_token)])
+    def model_api_test(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return runtime.byok.probe(body)
+        except ByokError as exc:
+            raise HTTPException(502, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(400, str(exc) if str(exc) in _CONSENT_ERRORS else "invalid_settings") from None
+        except Exception:
+            raise HTTPException(503, "unavailable") from None
 
     @app.patch("/v1/settings", dependencies=[Depends(require_token)])
     def settings_patch(body: dict[str, Any]) -> dict[str, Any]:

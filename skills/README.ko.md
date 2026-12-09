@@ -25,6 +25,10 @@
 | `vendor/anthropic/` | [anthropics/skills](https://github.com/anthropics/skills) | Apache 2.0 | 4 |
 | `vendor/engineering/` | [obra/superpowers](https://github.com/obra/superpowers) | MIT | 14 |
 | `vendor/devstack/` | [Mindrally/skills](https://github.com/Mindrally/skills) | Apache 2.0 | 12 |
+| `vendor/threejs/` | [CloudAI-X/threejs-skills](https://github.com/CloudAI-X/threejs-skills) (12-07 · 커밋 0e181866) | MIT | 13 |
+
+> `vendor/threejs/` 는 골라 읽기용이다. 자동으로 붙는 입구는 우리 `vendor/alture/threejs-motion` 이고, 그 스킬이 importmap 으로
+> 이 묶음 예시의 `from 'three'` 를 로컬 vendor 파일에 잇는다(예시에 나오는 jsdelivr 주소는 쓰지 않는다).
 
 각 폴더의 `LICENSE` / `LICENSE.txt` 를 **지우지 말 것.** MIT·Apache 2.0 둘 다
 저작권 고지 보존이 조건이다.

@@ -43,6 +43,12 @@ _LOG = logging.getLogger(__name__)
 
 # 한글·코드 섞인 우리 전사에서 **약 2자 = 1토큰**(2026-08-10 실측: 20,000자 → 10,024토큰).
 CHARS_PER_TOKEN = 2
+# 12-08 긴 판은 읽은 본문을 접지 않아 98K를 넘겼다. 글자 추정으로 60K부터 기존 묶음 접기를 쓴다.
+BODY_FOLD_CHARS = 60_000 * CHARS_PER_TOKEN
+RECENT_BODY_READS = 3
+#: 접을 때 원문으로 남기는 최근 본문의 합 상한 — 접는 문턱(`BODY_FOLD_CHARS`)에 대한 몫. 과녁(절반)보다 넉넉히 작아야 접은 뒤 몇 번은 뒤에 붙기만 한다.
+KEEP_BODY_SHARE = 0.3
+RESULT_REF_KEY = "_result_ref"
 
 # 길 찾기 도구. 이것들의 결과는 "그 순간 화면이 어떻게 생겼나"이지 답의 근거가 아니다.
 # ★ 새 길 찾기 도구를 만들면 여기 넣어라. 안 넣으면 그 결과가 근거인 척 창을 먹는다.
@@ -83,6 +89,10 @@ def _text(value: Any) -> str:
 FOLDED_READ_HEAD_CHARS = 1_200
 #: 본문을 읽는 도구 — `transcript_policy._PAGE_READ_TOOLS` 와 같은 목록이다(시험이 지킨다).
 PAGE_READ_TOOLS = frozenset({"browser_extract", "browser_read"})
+
+
+def body_read_tool(name: str) -> bool:
+    return name in PAGE_READ_TOOLS or name.startswith("local_read_")
 # ★ 주소도 남긴다 (같은 날 · 같은 조건의 판 46f45f17 · b24a0b1e). 접힌 줄에 제목만 있으니 표의 「읽은 페이지 주소」 칸에
 #   모델이 **기억으로 지은 주소**(`prod.danawa.com/info/111145485` — 404)를 적었다. 같은 과제 두 판에서 두 번 다였다.
 #   주소가 길면(G마켓은 검색 추적 값이 붙어 900자) 뒤에 붙은 값을 떼고 앞쪽만 남긴다 — 상품을 가리키는 것은 앞쪽이다.
@@ -203,7 +213,8 @@ def fold(message: dict[str, Any]) -> dict[str, Any]:
     where = head = address = main_values = ""
     links: list[str] = []
     listed = 0
-    keeps_head = name in PAGE_READ_TOOLS
+    ref = _text(message.get(RESULT_REF_KEY))
+    keeps_head = name in PAGE_READ_TOOLS or bool(ref)
     try:
         parsed = json.loads(raw)
     except (ValueError, TypeError):
@@ -215,7 +226,7 @@ def fold(message: dict[str, Any]) -> dict[str, Any]:
         result = parsed.get("result") if isinstance(parsed.get("result"), dict) else parsed
         where = _text(result.get("title")) or _text(result.get("url")) or _text(result.get("path"))
         if keeps_head:
-            head = _text(result.get("text"))[:FOLDED_READ_HEAD_CHARS]
+            head = (_text(result.get("text")) or _text(result.get("content")))[:FOLDED_READ_HEAD_CHARS]
             address = _text(result.get("url"))
             main_values = _text(parsed.get("page_main_values")) or _text(result.get("page_main_values"))
         elif _keeps_result_links():
@@ -235,6 +246,12 @@ def fold(message: dict[str, Any]) -> dict[str, Any]:
     if address and address != where:
         tail += f" · {address}"
     folded = {key: value for key, value in message.items() if key != "content"}
+    if ref:
+        excerpt = " ".join((main_values or head).split())[:280]
+        folded["content"] = f'[접음] {name}{tail}\n원문: local_read_text_file(path="{ref}").'
+        if excerpt:
+            folded["content"] += f" 발췌: {excerpt}"
+        return folded
     if head.strip():
         # 도구가 그 페이지 첫머리에서 뽑아 둔 주 항목 값(판매가 · 적립 — `page_values`)이 있으면 본문보다 앞에 둔다.
         values = f"\n[이 페이지의 주 항목 값] {main_values.strip()[:FOLDED_READ_MAIN_VALUES_CHARS]}" if main_values.strip() else ""
@@ -296,6 +313,8 @@ READ_LEDGER_PINNED_LEAD = (
 READ_LEDGER_MAX_CHARS = 3_000
 READ_LEDGER_HEAD_CHARS = 160
 READ_LEDGER_VALUES_CHARS = 300
+_SAVED_READ_NOTES = "_saved_read_notes"
+READ_NOTES_KEY = "_read_notes"
 _FOLDED_VALUES_MARK = "[이 페이지의 주 항목 값] "
 
 
@@ -342,7 +361,10 @@ def read_line(message: dict[str, Any]) -> tuple[str, str]:
     return "- " + " · ".join(parts), address or title
 
 
-def read_ledger(rest: list[dict[str, Any]], tool_positions: list[int], chosen: set[int], *, pin_all: bool = False) -> str:
+def read_ledger(
+    rest: list[dict[str, Any]], tool_positions: list[int], chosen: set[int], *,
+    pin_all: bool = False, previous: str = "",
+) -> str:
     """담기지 못한 읽은 화면들의 한 줄 묶음(오래된 것부터). 버려진 것이 없으면 빈 글. `pin_all` 이면 담긴 화면도 적는다."""
     lines: list[str] = []
     seen: set[str] = set()
@@ -359,6 +381,14 @@ def read_ledger(rest: list[dict[str, Any]], tool_positions: list[int], chosen: s
         if size + len(line) + 1 > READ_LEDGER_MAX_CHARS:
             break
         seen.add(key)
+        lines.append(line)
+        size += len(line) + 1
+    # 체크포인트나 영구 접기에서 본문이 밀려도, 그 전에 만든 장부를 한도 안에서 가져간다.
+    for line in reversed(previous.splitlines()[2:-1]):
+        if line in lines:
+            continue
+        if size + len(line) + 1 > READ_LEDGER_MAX_CHARS:
+            break
         lines.append(line)
         size += len(line) + 1
     if not lines:
@@ -462,18 +492,19 @@ def _attach_read_ledger(messages: list[dict[str, Any]], block: str) -> bool:
     return False
 
 
-def _attach_tail_block(messages: list[dict[str, Any]], block: str) -> bool:
-    """묶음을 대화 **맨 끝** 메시지(글 내용인 것) 뒤에 붙인다 — 앞부분을 건드리지 않는다(11-17 · `pin_reads` 묶음).
-
-    맨 끝 메시지는 사본으로 바꾼다 — 부르는 쪽의 원래 대화(검사가 다시 읽는 것)를 고치지 않는다.
-    """
-    for index in range(len(messages) - 1, -1, -1):
-        item = messages[index]
-        content = item.get("content")
-        if item.get("role") in {"tool", "user"} and isinstance(content, str):
-            messages[index] = {**item, "content": f"{content.rstrip()}\n\n{block}"}
-            return True
-    return False
+def _attach_current_turn(
+    messages: list[dict[str, Any]], block: str, fold_state: dict[str, Any] | None,
+) -> None:
+    """요청과 도구 JSON은 그대로 두고, 같은 장부는 직전 호출과 같은 위치에 보낸다."""
+    note = {"role": "user", "content": f"{SYSTEM_NOTE_PREFIX}\n{block}", READ_NOTES_KEY: True}
+    if fold_state is not None and (anchor := fold_state.get("read_notes_anchor")):
+        index, signature, prior = anchor
+        if block == prior and index < len(messages) and message_sig(messages[index]) == signature:
+            messages.insert(index + 1, note)
+            return
+    if fold_state is not None and messages:
+        fold_state["read_notes_anchor"] = (len(messages) - 1, message_sig(messages[-1]), block)
+    messages.append(note)
 
 
 def compact_code_result(message: dict[str, Any]) -> dict[str, Any]:
@@ -673,6 +704,20 @@ def _job_context_chars(item: dict[str, Any]) -> int:
 APPEND_ONLY_FOLD_TARGET = 0.5
 
 
+def body_fold_enabled() -> bool:
+    """읽은 본문 접기(12-08 · `BODY_FOLD_CHARS`)를 쓰나. 켬/끔 맞대기용 스위치 — 기본 켬, `JARVIS_BODY_FOLD=0` 이면 끔.
+
+    접기가 정보를 잃게 하는지 아직 판정 전이라(02be98ee 판 n=1) 끌 수 있어야 한다. 시작할 때 읽는다(바꾸면 본체 재시작).
+    """
+    try:
+        from .config import setting
+
+        # 12-08 맞대기(같은 과제): 켬 2판 다시 열기 8 · 12번 · 처음부터 다시 읽기 4 · 8번, 끔은 0 · 0 → 기본 끔. 켜려면 JARVIS_BODY_FOLD=1.
+        return str(setting("JARVIS_BODY_FOLD", "0")).strip().lower() not in {"0", "false", "off", "no"}
+    except Exception:  # noqa: BLE001 — 스위치를 못 읽으면 켠 것으로
+        return True
+
+
 def append_only_enabled() -> bool:
     try:
         from .config import setting
@@ -750,9 +795,12 @@ def bounded(
     nav_fold_step: int = 8,
     # 읽은 화면의 한 줄 묶음을 밀려난 것만이 아니라 **전부** 적는다 — 작은 창의 판(`READ_LEDGER_PINNED_LEAD` 의 설명).
     pin_reads: bool = False,
+    tail_notes: bool = False,
+    save_read_notes: bool = False,
     # 뒤에 붙기만 하는 전사(`APPEND_ONLY_FOLD_TARGET` 의 설명 · 2026-10-24). 부르는 쪽이 판마다 하나씩 들고 있는 빈 사전을 넘긴다 —
     # 이번에 접은 메시지를 거기 적어 두고 다음 부르기에도 똑같이 접는다. None 이면 예전 규칙(시험 · 체크포인트).
     fold_state: dict[str, Any] | None = None,
+    compact_reads: bool = False,
 ) -> list[dict[str, Any]]:
     """모델에게 보낼 전사. 예산 안에서 **버리는 대신 접는다.**
 
@@ -789,8 +837,12 @@ def bounded(
     )
     task = dict(body[task_index]) if task_index is not None else None
     rest = [item for i, item in enumerate(body) if i != task_index]
+    previous_notes = task.pop(_SAVED_READ_NOTES, {}) if task else {}
 
-    budget = max_chars
+    read_positions = [i for i, item in enumerate(rest)
+                      if item.get("role") == "tool" and body_read_tool(_text(item.get("tool_name")))]
+    compact_reads = bool(compact_reads and fold_state is not None and read_positions)
+    budget = min(max_chars, BODY_FOLD_CHARS) if compact_reads else max_chars
     if system:
         budget -= len(_text(system.get("content")))
     if task:
@@ -812,6 +864,19 @@ def bounded(
     # 최근 도구 결과 몇 개는 원문으로 둔다 — 방금 본 것이 제일 쓸모 있다.
     tool_positions = [i for i, item in enumerate(rest) if item.get("role") == "tool"]
     keep_full = set(tool_positions[-keep_recent_tools:]) if keep_recent_tools else set()
+    if compact_reads:
+        # 최근 본문은 「3개」가 아니라 **크기 한도 안에서** 원문으로 둔다(가장 새 것 하나는 늘) — 12-08 0e65ca43:
+        # 본문 하나가 3~4만 자면 셋만으로 접는 과녁(문턱의 절반)을 넘어, 읽을 때마다 다시 접고(10번) 그때마다 처음부터 다시 읽었다.
+        read_set = set(read_positions)
+        kept_bodies: set[int] = set()
+        room = int(min(max_chars, BODY_FOLD_CHARS) * KEEP_BODY_SHARE)
+        for index in reversed(read_positions[-RECENT_BODY_READS:]):
+            size = len(_text(rest[index].get("content")))
+            if kept_bodies and size > room:
+                break
+            kept_bodies.add(index)
+            room -= size
+        keep_full = {index for index in tool_positions[-RECENT_BODY_READS:] if index not in read_set} | kept_bodies
     # 길 찾기를 접는 경계 — 앞에서부터 ``step`` 개씩만 움직인다(위 nav_fold_step 주석).
     overflow = max(0, len(tool_positions) - keep_recent_tools)
     step = max(1, nav_fold_step)
@@ -866,7 +931,7 @@ def bounded(
                 if index in nav_fold and name in NAVIGATION_TOOLS:
                     saved = fold(saved)
                 elif index in prefold:
-                    saved = compact_code_result(saved) if name in CODE_TOOLS else fold(saved)
+                    saved = compact_code_result(saved) if name in CODE_TOOLS and not saved.get(RESULT_REF_KEY) else fold(saved)
                 elif index not in keep_full and compact_code and name in CODE_TOOLS:
                     saved = compact_code_result(saved)
             size = len(json.dumps(saved, ensure_ascii=False))
@@ -880,7 +945,7 @@ def bounded(
                 if saved.get("role") == "tool":
                     saved = (
                         compact_code_result(saved)
-                        if _text(saved.get("tool_name")) in CODE_TOOLS
+                        if _text(saved.get("tool_name")) in CODE_TOOLS and not saved.get(RESULT_REF_KEY)
                         else fold(saved)
                     )
                     size = len(json.dumps(saved, ensure_ascii=False))
@@ -927,12 +992,15 @@ def bounded(
         # 넘쳤다 — 예산의 `APPEND_ONLY_FOLD_TARGET` 까지 내려가게 한 번에 접는다. 오래된 길 찾기는 다 접고,
         # 근거(읽은 본문 등)는 **오래된 것부터** 들어갈 때까지만. 최근 원문(keep_full)은 안 접는다.
         candidates = [index for index in tool_positions if index not in keep_full and index not in held and index >= cut]
-        base = set(held) | {index for index in candidates if _text(rest[index].get("tool_name")) in NAVIGATION_TOOLS}
+        base = set(held) | {index for index in candidates if _text(rest[index].get("tool_name")) in NAVIGATION_TOOLS
+                            or (compact_reads and body_read_tool(_text(rest[index].get("tool_name"))))}
         others = [index for index in candidates if index not in base]
         every = frozenset(base | set(others))
         # 덜어 낼 수 있는 자리 — 도구 결과가 짝(부른 걸음)을 잃지 않게 도구 결과가 아닌 메시지에서만 자르고, 최근 원문 앞까지만.
         oldest_kept = min(keep_full) if keep_full else len(rest)
-        cuts = [index for index in range(cut + 1, oldest_kept + 1) if index == oldest_kept or rest[index].get("role") != "tool"]
+        cuts = [index for index in range(cut + 1, oldest_kept + 1)
+                if (index == len(rest) or (not compact_reads and index == oldest_kept)
+                    or rest[index].get("role") != "tool")]
         full = budget
         budget = int(full * APPEND_ONLY_FOLD_TARGET)
         try:
@@ -1007,8 +1075,10 @@ def bounded(
     whole_budget = budget
     for _ in range(3):
         # 바로 앞 판의 답이 담기지 못했으면 그것도 같이 남긴다(`prior_turn_block` 위의 설명) — 앞 대화가 먼저, 읽은 화면이 뒤.
-        prior_part = prior_turn_block(rest, job_index, chosen)
-        reads_part = read_ledger(rest, tool_positions, chosen, pin_all=pin_reads)
+        prior_part = prior_turn_block(rest, job_index, chosen) or previous_notes.get("prior", "")
+        reads_part = read_ledger(
+            rest, tool_positions, chosen, pin_all=pin_reads, previous=previous_notes.get("reads", ""),
+        )
         block = "\n\n".join(part for part in (prior_part, reads_part) if part)
         if block == ledger:
             break
@@ -1022,7 +1092,12 @@ def bounded(
     if system:
         result.insert(0, system)
     if ledger:
-        if pin_reads and reads_part:
+        if save_read_notes and task:
+            # 판 저장용 사본에만 둔다. 보낼 때 메시지 본문 밖에서 읽어 뒷차례에 붙인다.
+            task[_SAVED_READ_NOTES] = {"prior": prior_part, "reads": reads_part}
+        elif tail_notes:
+            _attach_current_turn(result, ledger, fold_state)
+        elif pin_reads and reads_part:
             # ★ 2026-11-17 맥 새 계정 시험(4B · 48K): 작은 창은 읽은 화면을 **전부** 적는데(`pin_reads`), 그 묶음을 맨 앞(첫 요청
             #   메시지 안)에 실어 화면을 하나 읽을 때마다 맨 앞이 바뀌었다 — 뒤 3만 토큰을 매 턴 처음부터 다시 읽었다(워드 판 부르기 2:
             #   새로 붙은 건 2.3K 인데 27K 를 13.4초). 「뒤에 붙기만 하는 접기」도 맨 앞이 흔들리면 소용없다.
@@ -1030,7 +1105,7 @@ def bounded(
             #   앞 판의 답(`prior_part`)은 접힐 때만 바뀌므로 앞에 그대로 둔다.
             if prior_part:
                 _attach_read_ledger(result, prior_part)
-            _attach_tail_block(result, reads_part)
+            _attach_current_turn(result, reads_part, fold_state)
         else:
             _attach_read_ledger(result, ledger)
     return result
@@ -1084,6 +1159,7 @@ STEP_FOLD_TARGET = 0.5
 #   정리를 쓰는 데 걸린 시간(접을 때마다 모델 한 번).
 FOLD_SHEET_OPEN = "<접기-전-정리>"
 FOLD_SHEET_CLOSE = "</접기-전-정리>"
+FOLD_SHEET_KEY = "_fold_sheet_note"
 #: 정리 한 장의 상한(글자). 넘으면 뒤를 자른다 — 정리가 접은 만큼을 도로 채우면 접은 뜻이 없다.
 FOLD_SHEET_MAX_CHARS = 6_000
 FOLD_SHEET_REQUEST = (
@@ -1100,7 +1176,7 @@ FOLD_SHEET_REQUEST = (
 )
 
 
-def set_fold_sheet(messages: list[dict[str, Any]], sheet: str) -> bool:
+def set_fold_sheet(messages: list[dict[str, Any]], sheet: str, *, at_tail: bool = False) -> bool:
     """접기 전 정리를 이번 판 맥락(요청 메시지 앞)에 싣는다. 옛 정리가 있으면 갈아 끼운다. 실을 자리가 없으면 False.
 
     요청 메시지는 대화의 **첫** 사용자 메시지다. 맥락 칸이 아직 없으면 만든다(`with_job_context`).
@@ -1111,6 +1187,10 @@ def set_fold_sheet(messages: list[dict[str, Any]], sheet: str) -> bool:
     if len(text) > FOLD_SHEET_MAX_CHARS:
         text = text[:FOLD_SHEET_MAX_CHARS].rstrip() + "\n(…정리가 길어 여기서 잘랐다)"
     block = f"{FOLD_SHEET_OPEN}\n{text}\n{FOLD_SHEET_CLOSE}"
+    if at_tail:
+        messages[:] = [item for item in messages if not item.get(FOLD_SHEET_KEY)]
+        messages.append({"role": "user", "content": f"{SYSTEM_NOTE_PREFIX}\n{block}", FOLD_SHEET_KEY: True})
+        return True
     for item in messages:
         content = item.get("content")
         if item.get("role") != "user" or not isinstance(content, str):
@@ -1176,7 +1256,8 @@ def attach_system_notes(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     ## 규칙
 
-    - `[시스템]` 으로 시작하는 사용자 메시지가 **도구 결과 바로 뒤**면 그 도구 결과에 붙인다(여럿이면 차례로).
+    - `[시스템]` 으로 시작하는 일반 안내가 **도구 결과 바로 뒤**면 그 도구 결과에 붙인다(여럿이면 차례로).
+    - 접기 정리와 읽기 장부는 별도 안내로 보낸다. 도구 JSON은 두 안내를 붙이는 데 쓰지 않는다.
     - **늘 같은 규칙**이다 — 어떤 걸음에선 붙이고 어떤 걸음에선 안 붙이면 그게 또 중간을 바꾼다.
     - 어시스턴트 답 바로 뒤의 안내(되받기)·첫 사용자 메시지(시킨 일)·사람이 덧붙인 말은 그대로 둔다.
     - 모델에 보내는 **사본만** 바꾼다. 원래 전사는 여러 곳이 `[시스템]` 표시를 찾아 세므로 건드리지 않는다.
@@ -1188,6 +1269,7 @@ def attach_system_notes(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             item.get("role") == "user"
             and isinstance(content, str)
             and content.startswith(SYSTEM_NOTE_PREFIX)
+            and not (item.get(FOLD_SHEET_KEY) or item.get(READ_NOTES_KEY))
             and not item.get("images")
             and out
             and out[-1].get("role") == "tool"

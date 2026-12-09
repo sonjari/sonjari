@@ -1,0 +1,104 @@
+{
+  "ko": {
+    "changes": "이번에 고친 것\n- 무료 모델이 프로젝트 폴더가 걸린 대화에서 한 번도 일하지 않던 것을 고쳤습니다. 동의하고 켠 무료 모델이 이제 그대로 일합니다.\n- 저장소 코드 일도 새 브랜치에서 할 때는 무료 모델을 쓸 수 있습니다(원래 폴더를 바로 고치는 일은 늘 내 PC).\n- 맥 앱 안 업데이트가 첫 단계만 끝났을 때 「업데이트하지 못했습니다」로 잘못 보이던 것을 고쳤습니다.\n- 스토어판에서 3D 만들기가 실패하던 것을 고쳤습니다(앱 폴더 경로 · 한글이 든 모델 폴더 경로).\n- 처음 보는 주소를 만나면 요청 문장을 통째로 검색하던 것을 막았습니다. 핵심 낱말로 줄여 찾습니다.\n- 그래픽카드를 다른 프로그램이 같이 써서 느려지면, 모델이 커서가 아니라 그 까닭이라고 바로 알려 줍니다.\n- llama.cpp 엔진이 돌고 있는데 「Ollama 가 꺼져 있다」고 뜨던 안내를 고쳤습니다.\n- 오픈라우터 로그인 뒤 「허용」 화면이 안 나오면 「브라우저 다시 열기」로 한 번 더 열 수 있습니다.\n- 새 모델이 더 새 Ollama 를 요구하면, 받기 전에 먼저 알려 줍니다(헛받기 방지).",
+    "tour": "새로 생긴 것\n- 무료로 시작 — 키 · 그래픽카드 없이 쓰는 무료 모델(Kilo), 오픈라우터는 구글 로그인 한 번으로 연결. 한도가 차면 다음 무료 모델로 이어 갑니다.\n- 어디서 일할까 저울 — 내 PC만 · 자동 · 무료 우선. 「자동」은 내 PC 모델이 데워지는 동안 들어온 판만 무료로 합니다. 원래 폴더의 코드를 바로 고치는 일만 늘 내 PC.\n- 클로드가 모델 자리를 고름 — 클로드가 일을 맡길 때 무료 / 내 PC 를 고르고, 결과에 어디서 했는지가 돌아옵니다.\n- 손자리의 컴퓨터 「폴더」 칸 — 프로젝트 폴더의 파일 목록과 미리보기, 이번에 고친 파일 · 새 파일 표시, 고치기 전/후 비교.\n- 답 속 명령 「▶ 지금 실행」 · 「설정 열기」 — 사람이 눌러야만 돌고, 지우기 · 관리자 명령은 한 번 더 확인합니다.\n- Qwen4 엔진(llama.cpp) — 윈도우 · NVIDIA RTX 30/40/50 · 그래픽카드 12GB · RAM 32GB 이상. 받는 크기 약 28GB.\n- Qwen4 Ollama 시험판 — AMD · 인텔 그래픽카드와 맥에서도 Qwen4(약 37GB · 아직 안 잰 시험판).\n- 받아 둔 모델 정리 · 설정 화면 개편(메뉴 8칸 · Ctrl+F 찾기).",
+    "slides": [
+      {
+        "title": "그래픽카드 없어도, 깔자마자 무료로",
+        "body": "키도 그래픽카드도 없이 첫 일을 시킬 수 있습니다. 위 화면은 12-07 에 실제로 돌린 기록을 다시 보여 줍니다. 무료 모델은 공급자가 기록 · 학습할 수 있으니 공개 웹 일에 쓰세요.",
+        "try": "설정 › 모델 › 「내 API 키로 빠르게」에서 「무료로 바로 시작」을 누르세요",
+        "visual": {
+          "kind": "show",
+          "scene": "free-start"
+        }
+      },
+      {
+        "title": "어디서 일할지, 저울 하나로",
+        "body": "내 PC만 · 자동 · 무료 우선 가운데 하나를 고릅니다. 「자동」은 평소엔 내 PC 모델로 하고, 내 PC 모델이 아직 데워지는 중에 들어온 판만 무료 모델로 합니다. 원래 폴더의 코드를 바로 고치는 일은 저울과 상관없이 늘 내 PC 에서 합니다. 처음엔 「내 PC만」입니다.",
+        "try": "설정 › 모델 › 「어디서 일할까」 저울"
+      },
+      {
+        "title": "클로드가 고른다 — 무료로, 아니면 내 PC 로",
+        "body": "클로드 코드 · 클로드 데스크톱이 손자리에게 일을 맡길 때, 무료 모델로 할지 내 PC 모델로 할지 model 로 고릅니다. 끝나면 어디서 했는지도 돌아옵니다. 저장소 코드 일은 새 브랜치에서 고치므로 무료도 고를 수 있습니다. 무료 자리는 설정에서 무료 모델을 켜 둔 때만 쓰이고, 꺼져 있으면 내 PC 모델로 합니다.",
+        "visual": {
+          "kind": "show",
+          "scene": "claude-picks-place"
+        }
+      },
+      {
+        "title": "손자리가 고친 파일을 바로 보기 · 명령은 눌러서 실행",
+        "body": "손자리의 컴퓨터에 「폴더」 칸이 생겼습니다. 프로젝트 폴더의 파일을 미리 보고, 이번에 고친 파일은 고치기 전과 나란히 비교합니다. 답에 나온 셸 명령에는 「▶ 지금 실행」이 붙고, 사람이 눌러야만 돕니다. 지우기 · 관리자 명령은 한 번 더 확인합니다.",
+        "try": "프로젝트 폴더를 정한 뒤, 손자리의 컴퓨터 › 「폴더」"
+      },
+      {
+        "title": "Qwen4 엔진 — 읽은 앞부분을 기억해 다시 읽지 않습니다",
+        "body": "llama.cpp 로 도는 Qwen4 35B-A3B 엔진이 들어왔습니다. 읽은 앞부분을 보관해 두었다가 같은 앞부분이 오면 다시 읽지 않고 바로 이어 갑니다. 윈도우 PC 에 NVIDIA RTX 30 · 40 · 50번대 그래픽카드(12GB 이상)와 RAM 32GB 이상이 있으면 쓸 수 있고, 받는 크기는 약 28GB 입니다.",
+        "try": "설정 › 모델에서 「Qwen4 35B-A3B」 줄의 「받기」 → 「llama.cpp 켜고 쓰기」",
+        "visual": {
+          "kind": "stat",
+          "label": "맥 첫 답 전 앞부분 읽기",
+          "before": 130,
+          "after": 6.2,
+          "unit": "초",
+          "basis": "12-07 실측 · 맥 위성 → PC Qwen4 엔진 · 같은 앞부분 두 번째 부르기"
+        }
+      },
+      {
+        "title": "AMD · 인텔 · 맥에서도 Qwen4 (시험판)",
+        "body": "llama.cpp 엔진의 Qwen4 는 NVIDIA 전용이었습니다. 이제 Ollama 로 받는 Qwen4 35B-A3B 시험판을 고를 수 있습니다. 받는 크기가 약 37GB 라 그래픽카드에 다 안 들어가면 일부를 램으로 돌려 느릴 수 있고, 손자리에서 아직 재지 않았습니다. Ollama 0.40.21 이상이 필요합니다.",
+        "try": "설정 › 모델 목록에서 「Qwen4 35B-A3B · Ollama 시험판」"
+      }
+    ]
+  },
+  "en": {
+    "changes": "Fixed in this update\n- The free model never worked in conversations with a project folder. A free model you turned on now runs as chosen.\n- Code work on a repository can use the free model too when it runs on a new branch (editing the original folder always stays on this PC).\n- On Mac, finishing only the first step of an in-app update no longer shows \"Couldn't update\".\n- Fixed 3D generation failing in the Store version (app folder paths and model folders with Korean names).\n- When Sonjari meets an address it has not seen, it no longer searches your whole request sentence. It narrows it down to key words.\n- If another program shares your graphics card and slows things down, Sonjari now says so instead of blaming the model size.\n- Fixed the \"Ollama is off\" notice that appeared while the llama.cpp engine was running.\n- If the Authorize page doesn't appear after signing in to OpenRouter, \"Open browser again\" opens it once more.\n- If a new model needs a newer Ollama, Sonjari tells you before downloading.",
+    "tour": "New\n- Start for free — a free model with no key and no graphics card (Kilo); OpenRouter connects with one Google sign-in. When a limit is reached, work continues on the next free model.\n- Where to work — My PC only · Auto · Free first. Auto sends only the tasks that arrive while this PC's model is warming up to the free model. Code edited directly in its original folder always stays on this PC.\n- Claude picks where the model runs — when Claude hands over a task it chooses free or this PC, and the result tells you where it ran.\n- Folder tab in Sonjari's computer — files and previews of your project folder, edited / new file marks, and before/after comparison.\n- \"Run now\" and \"Open settings\" in answers — commands run only when you press them, and deleting or admin commands ask once more.\n- Qwen4 engine (llama.cpp) — Windows · NVIDIA RTX 30/40/50 · 12 GB graphics card · 32 GB RAM or more. About a 28 GB download.\n- Qwen4 Ollama preview — Qwen4 on AMD and Intel graphics cards and on Mac too (about 37 GB, not yet measured).\n- Manage downloaded models · redesigned settings (8 sections, Ctrl+F search).",
+    "slides": [
+      {
+        "title": "Free from the first minute, no graphics card needed",
+        "body": "You can give Sonjari its first task with no key and no graphics card. The screen above replays a real run from Dec 7. Free models may be logged and used for training by the provider, so use them for public web tasks.",
+        "try": "Press Start free right away in Settings › Model › Faster with your own API key",
+        "visual": {
+          "kind": "show",
+          "scene": "free-start"
+        }
+      },
+      {
+        "title": "Where it works, in one slider",
+        "body": "Choose My PC only, Auto or Free first. Auto normally uses this PC's model and sends only the tasks that arrive while it is still warming up to the free model. Work that edits code directly in its original folder always stays on this PC, whatever the setting. It starts at My PC only.",
+        "try": "Settings › Model › Where to work"
+      },
+      {
+        "title": "Claude picks — free, or this PC",
+        "body": "When Claude Code or Claude Desktop hands Sonjari a task, it picks with model whether a free model or this PC's model does the work, and the result tells you where it ran. Code work on a repository runs on a new branch, so the free model can be chosen too. The free option is used only when a free model is turned on in settings; otherwise this PC's model does it.",
+        "visual": {
+          "kind": "show",
+          "scene": "claude-picks-place"
+        }
+      },
+      {
+        "title": "See the files Sonjari edited · run commands with one press",
+        "body": "Sonjari's computer has a new Folder tab. Preview the files in your project folder, and compare edited files with how they were before. Shell commands in answers get a Run now button and run only when you press it. Deleting or admin commands ask once more.",
+        "try": "Set a project folder, then open Sonjari's computer › Folder"
+      },
+      {
+        "title": "Qwen4 engine: it remembers what it read, so it does not read it again",
+        "body": "A Qwen4 35B-A3B engine running on llama.cpp is here. It keeps the opening it has already read, and when the same opening comes back it carries on instead of reading it again. You can use it on a Windows PC with an NVIDIA RTX 30, 40 or 50 series card (12 GB or more) and 32 GB of RAM or more. The download is about 28 GB.",
+        "try": "In Settings › Model, press Download on the Qwen4 35B-A3B row, then Enable llama.cpp to use",
+        "visual": {
+          "kind": "stat",
+          "label": "Reading the opening before the first answer on a Mac",
+          "before": 130,
+          "after": 6.2,
+          "unit": "s",
+          "basis": "Measured Dec 7 · Mac satellite to the PC's Qwen4 engine · second call with the same opening"
+        }
+      },
+      {
+        "title": "Qwen4 on AMD, Intel and Mac too (preview)",
+        "body": "Qwen4 in the llama.cpp engine was NVIDIA-only. Now you can pick a Qwen4 35B-A3B preview downloaded through Ollama. The download is about 37 GB, so if it doesn't fit on the graphics card part of it runs in RAM and may be slow, and it has not been measured in Sonjari yet. Needs Ollama 0.40.21 or later.",
+        "try": "Settings › Model list › Qwen4 35B-A3B · Ollama preview"
+      }
+    ]
+  }
+}

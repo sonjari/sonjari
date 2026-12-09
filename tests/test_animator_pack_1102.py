@@ -59,10 +59,9 @@ def test_the_animator_pack_loads_with_its_two_tools(tmp_path: Path) -> None:
     assert (pack.root / pack.guide).is_file()
 
 
-def test_sonjari_own_model_never_sees_the_max_tools(tmp_path: Path) -> None:
+def test_sonjari_model_can_prepare_max_scripts_when_enabled(tmp_path: Path) -> None:
     tools = AnimatorTools(_Config(tmp_path), packs=_Packs(True))
-    assert tools.active_ollama_tools == []            # 맥스를 부를 손은 클로드 쪽에만 있다
-    assert {"anim_offset_read", "anim_offset_plan"} <= {t["function"]["name"] for t in tools.ollama_tools}
+    assert {"anim_offset_read", "anim_offset_plan"} <= {t["function"]["name"] for t in tools.active_ollama_tools}
 
 
 def test_a_disabled_pack_refuses(tmp_path: Path) -> None:

@@ -775,9 +775,17 @@ class ConnectService:
         candidates = [Path(p) for p in glob.glob(str(self.appdata / "Claude" / "claude-code" / "*" / "claude.exe"))]
         candidates += [Path(p) for p in glob.glob(str(
             self.localappdata / "Packages" / "Claude_*" / "LocalCache" / "Roaming" / "Claude" / "claude-code" / "*" / "claude.exe"))]
+        # ★ 2026-12-09 베타 사용자 회사 PC(클로드 앱만 깖): 「명령을 찾지 못함」으로 잇기가 안 됐다. 지금 클로드 앱(스토어판)은 CLI 를
+        #   `%LOCALAPPDATA%\Claude-Data\claude_<패키지>\claude-code\<버전>\<해시>\claude.exe` 에 둔다(이 PC 2.1.335 확인) — 위 두 자리에 없다.
+        candidates += [Path(p) for p in glob.glob(str(
+            self.localappdata / "Claude-Data" / "claude_*" / "claude-code" / "*" / "*" / "claude.exe"))]
+        candidates += [Path(p) for p in glob.glob(str(
+            self.localappdata / "Claude-Data" / "claude_*" / "claude-code" / "*" / "claude.exe"))]
 
         def version(path: Path) -> tuple[int, ...]:
-            return tuple(int(part) for part in re.findall(r"\d+", path.parent.name)) or (0,)
+            # 버전 폴더 — `…\claude-code\<버전>\claude.exe` 또는 `…\claude-code\<버전>\<해시>\claude.exe`.
+            folder = path.parent if path.parent.parent.name == "claude-code" else path.parent.parent
+            return tuple(int(part) for part in re.findall(r"\d+", folder.name)) or (0,)
 
         candidates = [path for path in candidates if path.is_file()]
         return str(max(candidates, key=version)) if candidates else None
@@ -1241,6 +1249,8 @@ class ConnectService:
         if client_id == "claude_code":
             cli = self._claude_cli()
             if not cli:
+                if add:
+                    self._warm_in_background(entry)
                 return {"ok": False, "error": "cli_missing", "manual": self.manual(client_id)}
             for name in (SERVER_NAME, *LEGACY_SERVER_NAMES):
                 _run_cli(self.run, cli, ["mcp", "remove", name, "--scope", "user"])
@@ -1252,6 +1262,8 @@ class ConnectService:
             if done.returncode != 0:
                 return {"ok": False, "error": "cli_failed", "returncode": done.returncode, "detail": (done.stderr or done.stdout)[-300:]}
             check = _run_cli(self.run, cli, ["mcp", "get", SERVER_NAME])
+            if check.returncode == 0:
+                self._warm_in_background(entry)
             return {"ok": check.returncode == 0, "error": "" if check.returncode == 0 else "not_visible_after_add"}
         return {"ok": False, "error": "unknown_client"}
 
@@ -1317,6 +1329,16 @@ class ConnectService:
             if not row["registered"]:
                 return {"ok": False, "error": row["reason"] or "not_registered"}
         return self._verify_entry(entry, timeout)
+
+    def _warm_in_background(self, entry: dict) -> None:
+        """잇자마자 연결 프로그램을 한 번 띄워 둔다(12-09 베타 사용자 회사 PC).
+
+        새로 깐 PC 는 이 프로그램을 **처음** 띄울 때 오래 걸린다(파일 첫 준비 · 백신 검사 — 짐작 · 그 PC 기록은 못 봄). 클로드는 정해진 시간만
+        기다려 「안 된다」고 했고, 사람이 「실제로 띄워 확인」(최대 45초)을 누른 뒤에야 이어졌다. 그 첫 띄우기를 사람 대신 여기서 한다.
+        시험은 가짜 `run` 을 넣는다 — 그때는 띄우지 않는다(진짜 프로세스를 띄우는 시험을 만들지 않는다)."""
+        if self.run is not subprocess.run or not getattr(self, "warm_on_connect", True):
+            return
+        threading.Thread(target=self._verify_entry, args=(entry, 90.0), daemon=True, name="sonjari-mcp-warm").start()
 
     @staticmethod
     def _verify_entry(entry: dict, timeout: float) -> dict[str, Any]:

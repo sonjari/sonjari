@@ -97,7 +97,7 @@ export function claudeHandsBeats(start = Date.now() / 1000): Beat[] {
 }
 
 /**
- * 코드 모드 장면(`&claudeScene=code`) — 대표 PC 10-26 13:52 · 13:59 판(클로드 코드 기록 `cc8852ce…` · `31deb38a…`)의 걸음 모양 그대로.
+ * 코드 모드 장면(`&claudeScene=code`) — 개발 PC 10-26 13:52 · 13:59 판(클로드 코드 기록 `cc8852ce…` · `31deb38a…`)의 걸음 모양 그대로.
  * 명령 걸음의 본문은 Rust `command_payload` 가 만드는 꼴(`$ 명령` + 출력)이다. 생각 글은 `--thinking-display summarized` 로 오는 모양.
  */
 const CODE_FILE = "D:\\bench_tmp\\claude_code_test\\price.py";

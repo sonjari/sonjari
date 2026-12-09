@@ -1,0 +1,46 @@
+/* 머리의 모델 칩 — 클라우드 모델 표시와 바뀔 때의 연출 (2026-12-07 대표). 새 색은 없다: 토큰만. */
+.workspace-status .pilot-model-trigger > .chip-face {
+  position: relative; display: inline-flex; align-items: center; overflow: hidden; white-space: nowrap;
+  color: rgb(var(--text-2)); font-weight: var(--fw-mid);
+  transition: width 300ms var(--ease);
+}
+.chip-face-now, .chip-face-old { display: inline-flex; align-items: center; gap: 7px; }
+.chip-face-old { position: absolute; inset: 0; pointer-events: none; animation: chip-face-out 200ms var(--ease) both; }
+.chip-face-now.enter { animation: chip-face-in 300ms var(--ease) 60ms both; }
+.chip-face-text { overflow: hidden; text-overflow: clip; } /* 너비가 맞춰지는 사이 「...」가 번쩍이지 않게 */
+.chip-face-tag {
+  font-style: normal; font-weight: 400; font-size: var(--fs-1); color: rgb(var(--text-4));
+  padding-left: 7px; border-left: 1px solid rgb(var(--line));
+}
+/* 표시 그림이 칩 화살표 규칙(`.pilot-model-trigger svg` 의 여백 · 열림 회전)을 물려받지 않게 한다. */
+.pilot-model-trigger .chip-face svg, .pilot-model-trigger.open .chip-face svg { margin-left: 0; transform: none; }
+.chip-cloud-mark { flex: none; color: rgb(var(--brand-bright)); }
+.pilot-model-trigger .chip-face .chip-cloud-mark { color: rgb(var(--brand-bright)); }
+
+/* 클라우드로 도는 칩 — 내 PC 칩과 같은 몸에 테두리만 한 톤 밝게. */
+.workspace-status .pilot-model-trigger.is-cloud { border-color: rgb(var(--brand-bright) / .3); }
+.workspace-status .pilot-model-trigger.is-cloud:hover, .workspace-status .pilot-model-trigger.is-cloud.open { border-color: rgb(var(--brand-bright) / .5); }
+
+/* 팝업 맨 위 — 지금은 클라우드로 일한다는 한 줄과 설정으로 가는 길 */
+.chip-cloud-note {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin: 0 0 8px; padding: 9px 11px; border: 1px solid rgb(var(--brand-bright) / .26);
+  border-radius: var(--r-1); background: rgb(var(--brand) / .08);
+}
+.chip-cloud-note > div { display: grid; gap: 2px; min-width: 0; }
+.chip-cloud-note strong { font-size: var(--fs-1); color: rgb(var(--text-2)); font-weight: var(--fw-mid); }
+.chip-cloud-note small { font-size: var(--fs-1); color: rgb(var(--text-4)); line-height: 1.45; }
+.chip-cloud-note button {
+  flex: none; height: 26px; padding: 0 10px; border: 1px solid rgb(var(--line)); border-radius: var(--r-1);
+  background: rgb(var(--surface-3)); color: rgb(var(--text-2)); font-size: var(--fs-1); cursor: pointer;
+  transition: border-color var(--t-move) var(--ease), background var(--t-move) var(--ease);
+}
+.chip-cloud-note button:hover { border-color: rgb(var(--brand-bright) / .5); background: rgb(var(--brand) / .12); }
+.chip-cloud-note button:focus-visible { outline: 2px solid rgb(var(--brand-bright)); outline-offset: 2px; }
+
+@keyframes chip-face-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+@keyframes chip-face-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-5px); } }
+@media (prefers-reduced-motion: reduce) {
+  .chip-face-now.enter, .chip-face-old { animation: none; }
+  .workspace-status .pilot-model-trigger > .chip-face { transition: none; }
+}

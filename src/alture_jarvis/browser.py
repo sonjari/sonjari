@@ -761,6 +761,9 @@ LOCAL_DIALOG_NOTE = (
 )
 
 
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
 def _is_local_page(page: Any) -> bool:
     """이 페이지가 **이 PC 안**인가 — `file://` · `localhost` · `127.0.0.1` · `[::1]` · `*.localhost`.
 
@@ -773,7 +776,7 @@ def _is_local_page(page: Any) -> bool:
     except Exception:  # noqa: BLE001
         return False
     host = (parsed.hostname or "").lower()
-    return parsed.scheme == "file" or host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".localhost")
+    return parsed.scheme == "file" or host in _LOOPBACK_HOSTS or host.endswith(".localhost")
 
 
 def _read_only_submit(name: str) -> bool:
@@ -2923,6 +2926,7 @@ class BrowserWorker:
         self._our_pages: list[int] = []
         self._tab_job: object | None = None
         self._job_addresses: set[str] = set()
+        self._job_redirect_queries: set[tuple[str, str]] = set()
         self._fill_maps: dict[Any, Any] = {}
         self._parked_browser_jobs: dict[str, tuple] = {}
         self._resume_work_page = None
@@ -3002,6 +3006,7 @@ class BrowserWorker:
         self._reconnect_reason = ""
         self._last_reconnect: dict[str, Any] = {}
         self._reattach_url = ""
+        self._reattach_target = ""
         # 마지막으로 찍어 둔 화면 한 장 (R2). 브라우저가 앞 동작에 물려 있으면
         # 새로 못 찍는데, 그때 화면을 비우는 것보다 **몇 초 전 것을 그대로 두고
         # 낡았다고 말하는 편**이 낫다. `fresh` 가 그 사실을 나른다.
@@ -3681,6 +3686,9 @@ class BrowserWorker:
         """지금 화면 한 장 + 어디인지. 못 찍었으면 `reason` 에 **왜**가 들어 있다."""
         now = time.time()
         cached = dict(self._last_frame)
+        page_key = id(self._page)
+        if cached.get("page_key", page_key) != page_key:
+            cached = {}
         # 여러 창이 같이 보고 있어도 캡처는 이 간격 안에서 한 번만 일어난다.
         if cached and now - float(cached.get("at") or 0) < self._FRAME_MIN_INTERVAL_SEC:
             return {**cached, "fresh": False}
@@ -3716,9 +3724,11 @@ class BrowserWorker:
                     break
                 time.sleep(self._FRAME_RETRY_SLEEP)
                 continue
+            if shot.get("page_key", page_key) != id(self._page):
+                return {"jpeg": b"", "reason": "browser_target_changed", "at": now, "fresh": False}
             self._last_frame = shot
             return {**shot, "fresh": True}
-        if cached:
+        if cached and id(self._page) == page_key:
             return {**cached, "fresh": False, "reason": reason}
         return {"jpeg": b"", "reason": reason, "at": now, "fresh": False}
 
@@ -3727,7 +3737,7 @@ class BrowserWorker:
         if not self._context_alive():
             raise RuntimeError("browser_not_started")
         pages = [item for item in self._context.pages if not item.is_closed()]
-        page = self._page if self._page in pages else (pages[-1] if pages else None)
+        page = self._page if self._page in pages else None
         if page is None:
             raise RuntimeError("browser_has_no_page")
         url = str(getattr(page, "url", "") or "")
@@ -3746,7 +3756,7 @@ class BrowserWorker:
             raise RuntimeError(self._capture_skip_reason)
         if raw is None:
             raw = page.screenshot(type="jpeg", quality=55, scale="css", timeout=4000)
-        return {"jpeg": bytes(raw), "url": url, "title": title, "at": time.time()}
+        return {"jpeg": bytes(raw), "url": url, "title": title, "at": time.time(), "page_key": id(page)}
 
     # ── 읽은 순간의 사진 (대표사진의 재료 · 2026-10-18 대표 결정) ─────────────────
     #
@@ -3973,9 +3983,14 @@ class BrowserWorker:
                     self.config.browser_task_timeout_sec,
                     operation="browser_site_search:recipe_results",
                 )
+        timeout = self.config.browser_task_timeout_sec
+        if action == "browser_scroll":
+            # A wheel event can wait on a page's input handler. Use the interaction
+            # budget and keep the existing late-completion guard against sending it twice.
+            timeout = min(timeout, self.config.browser_action_timeout_sec)
         return self._submit(
             lambda: self._execute(action, arguments),
-            self.config.browser_task_timeout_sec,
+            timeout,
             operation=action,
             mutating=action in self._MUTATING_ACTIONS,
         )
@@ -4245,20 +4260,22 @@ class BrowserWorker:
             self._last_results = []
             self._external_links = set()
             self._job_addresses = set()
+            self._job_redirect_queries = set()
             self._last_observed_doc = None
             self._fill_maps = {}
             parked = self._parked_browser_jobs.pop(job_id, None)
             if parked:
                 (self._resume_work_page, self._browser_task, self._job_addresses,
-                 self._fill_maps, self._last_results) = parked
+                 self._fill_maps, self._last_results, self._job_redirect_queries) = parked
             self._browser_job_id = job_id
 
     def park_browser_job(self, job_id: str) -> None:
         if job_id and self._browser_job_id == job_id:
             self._parked_browser_jobs[job_id] = (self._page, self._browser_task, self._job_addresses,
-                                                  self._fill_maps, self._last_results)
+                                                  self._fill_maps, self._last_results, self._job_redirect_queries)
             self._browser_job_id = self._browser_task = ""
             self._job_addresses = set()
+            self._job_redirect_queries = set()
             self._fill_maps = {}
 
     def finish_browser_job(self, job_id: str) -> None:
@@ -4285,6 +4302,7 @@ class BrowserWorker:
             self._fill_maps.clear()
             self._browser_job_id = self._browser_task = ""
             self._job_addresses.clear()
+            self._job_redirect_queries.clear()
             self._last_observed_doc = self._resume_work_page = None
 
     def forget_results(self) -> None:
@@ -4954,7 +4972,10 @@ class BrowserWorker:
                 if self._reattach_url
                 and str(getattr(page, "url", "") or "") == self._reattach_url
             ]
-            if reattached and self._connect_mode == "attached":
+            if self._reattach_target:
+                reattached = [page for page in pages if getattr(page, "_jarvis_owned_target", None) == self._reattach_target]
+            resumed = len(reattached) == 1 and self._connect_mode == "attached"
+            if resumed:
                 # 핸들 회수를 위한 재attach는 사람이 보던 탭을 새로 만들거나 빼앗지
                 # 않고, 직전까지 자비스가 쓰던 정확한 URL로 돌아간다.
                 self._page = reattached[-1]
@@ -4966,7 +4987,11 @@ class BrowserWorker:
                 self._page = blank[-1] if blank else self._new_page(home=False)
             else:
                 self._page = pages[-1] if pages else self._new_page(home=False)
+            if not resumed and self._browser_is_ours() and not getattr(self._page, "_jarvis_owned_target", None):
+                # 처음부터 있던 탭은 사용자의 탭일 수 있다. 작업 화면은 직접 만든 탭에서 시작한다.
+                self._page = self._new_page(home=False)
             self._reattach_url = ""
+            self._reattach_target = ""
             for page in self._context.pages:
                 self._watch_page(page)
             self._tab_limit(len(self._context.pages))
@@ -7340,6 +7365,7 @@ class BrowserWorker:
         reason = str(getattr(self, "_reconnect_reason", "") or "navigation_handle_budget")
         began = time.monotonic()
         page = self._page
+        self._reattach_target = getattr(page, "_jarvis_owned_target", "") or ""
         try:
             self._reattach_url = (
                 str(getattr(page, "url", "") or "") if page is not None and not page.is_closed() else ""
@@ -8886,26 +8912,67 @@ class BrowserWorker:
         except Exception:
             pass
 
-    def _task_search(self, page: Any) -> dict[str, Any]:
-        from .external_search import private_query, requested_engine
+    def _unseen_url_query(self, url: str) -> str:
+        from .external_search import public_page
+        from .search_provider import public_link
+
+        if not public_link(url) or not public_page(url):
+            return ""
+        parts = urlparse(url)
+        words = []
+        for segment in unquote(parts.path).split("/"):
+            if (any(char.isalnum() for char in segment) and not segment.isdecimal()
+                    and segment.casefold().split(".")[0] not in {"www", "index", "search"}):
+                words.append(segment)
+        for name, values in parse_qs(parts.query).items():
+            if name.casefold() in (*self._QUERY_KEYS, "s", "p") or _SEARCH_WORD_PARAM.fullmatch(name):
+                for value in values:
+                    if name.casefold() == "p" and value.strip().isdecimal():
+                        continue
+                    # 저장소 범위가 검색 인자에 있든 경로에 있든 같은 검색어로 보낸다.
+                    value = re.sub(r"(?<!\S)repo:([\w.-]+)/([\w.-]+)(?=\s|$)", r"\1 \2", value)
+                    words.extend(value.split())
+        return " ".join([f"site:{parts.hostname}", *words]) if words else ""
+
+    def _task_search(self, page: Any, url: str) -> dict[str, Any]:
+        from .external_search import private_query, public_page, requested_engine
+        from .search_provider import public_link
+
         task = self._browser_task.strip()[:500]
         task = re.sub(r"https?://\S+|\S+@\S+|\S*[/\\]\S*", " ", task)
-        if private_query(task, getattr(getattr(self, "external_search", None), "known", None)):
+        service = getattr(self, "external_search", None)
+        known = getattr(service, "known", None)
+        if private_query(task, known):
             raise ValueError("search_query_has_secret")
-        terms = re.findall(r"[가-힣a-zA-Z][가-힣a-zA-Z0-9-]*", task)
-        query = " ".join(w for w in terms[:12] if w not in {"찾아줘", "검색해", "정리해줘", "알려줘"})[:140]
+        query = self._unseen_url_query(url)
         if not query:
-            from .external_search import public_page
-            from .search_provider import public_link
             for match in _WRITTEN_ADDRESS.finditer(self._browser_task):
                 if public_link(match[0]) and public_page(match[0]):
                     query = urlparse(match[0]).hostname or ""
                     break
         if not query:
-            raise ValueError("search_terms_required")
-        if getattr(self, "external_search", None) is not None:
-            self.external_search.check_secrets(query)
-        return self._search(page, {"query": query, "engine": requested_engine(task, None) or "google"})
+            # ★ 12-07 맥 판: 주소에서 낱말을 못 뽑으면 사람 요청문 앞 12낱말을 그대로 구글에 넣었다
+            # (「손자리 너가봤을떄 손자리의 가장 큰 소비자의 혜자는…」). 대화체 요청은 검색어가 아니다 —
+            # 무엇을 찾을지 아는 모델에게 짧은 검색어를 직접 쓰게 돌려준다.
+            return self._evidence("search_words_needed", host=urlparse(url).hostname or "", instruction=(
+                "이 주소는 이 판에서 본 적이 없어 바로 열지 않았다. 찾으려는 것을 핵심 낱말 2~6개로 줄여 "
+                "browser_search 로 검색하라. 사람의 요청 문장을 그대로 검색어로 쓰지 말고, 같은 주소를 다시 열지 말라."
+            ))
+        search_query = _clean(query, 1000)
+        for candidate in {query, search_query}:
+            if private_query(candidate, known):
+                raise ValueError("search_query_has_secret")
+            if service is not None:
+                service.check_secrets(candidate)
+        key = (urlparse(url).hostname or "", search_query.casefold())
+        if key in self._job_redirect_queries:
+            return self._evidence("search_already_shown", instruction=(
+                "이 주소에 해당하는 검색은 이미 했다. 앞선 검색 결과에서 링크를 골라 browser_open_result 로 열거나 "
+                "사이트의 검색창에서 browser_site_search 로 검색하라."
+            ))
+        result = self._search(page, {"query": search_query, "engine": requested_engine(task, None) or "google"})
+        self._job_redirect_queries.add(key)
+        return result
 
     def _open(self, page: Any, arguments: dict[str, Any], *, trusted: bool = False) -> dict[str, Any]:
         """`trusted` 는 **인자가 아니라 매개변수**다 — `_click(approved=...)` 과 같은 이유.
@@ -8936,7 +9003,8 @@ class BrowserWorker:
         url = self._validate_url(raw)
         observed = False
         parts = urlparse(url)
-        needs_observed_url = bool(self._browser_job_id and not trusted and not scoped and
+        loopback = parts.hostname in _LOOPBACK_HOSTS
+        needs_observed_url = bool(self._browser_job_id and not trusted and not scoped and not loopback and
                                   (parts.path not in {"", "/"} or parts.query or parts.fragment or parts.params))
         if needs_observed_url:
             written = set()
@@ -8948,13 +9016,13 @@ class BrowserWorker:
                         or any(row.get("url") == url for row in self._last_results))
         asked_url = url
         repaired = ""
-        if not trusted and not scoped and not observed:
+        if not trusted and not scoped and not loopback and not observed:
             self._doing = "open:listed_address"
             repaired = self._listed_address_for(page, url)
             if repaired:
                 url = repaired
             elif needs_observed_url:
-                return self._task_search(page)
+                return self._task_search(page, url)
             else:
                 url = single_item_view(url)
                 self._doing = "open:search_like_a_person"
@@ -8964,7 +9032,7 @@ class BrowserWorker:
         rewrite: DateRewrite | None = None
         try:
             self._doing = "open:goto"
-            if scoped:
+            if scoped or loopback:
                 self._goto_checked(page, url)
             else:
                 rewrite = self._goto_with_dates(page, url)
@@ -15864,8 +15932,14 @@ class BrowserWorker:
 
     def _scroll(self, page: Any, arguments: dict[str, Any]) -> dict[str, Any]:
         amount = max(-3000, min(int(arguments.get("amount") or 700), 3000))
-        page.mouse.wheel(0, amount)
-        return self._evidence("scrolled", amount=amount)
+        self._doing = "scroll:wheel"
+        with stage_timing.browser.phase("scroll_wheel"):
+            page.mouse.wheel(0, amount)
+        self._doing = "scroll:evidence"
+        with stage_timing.browser.phase("scroll_evidence"):
+            result = self._evidence("scrolled", amount=amount)
+        self._doing = "handler"
+        return result
 
     def _load_more_tool(self, page: Any, arguments: dict[str, Any]) -> dict[str, Any]:
         """지금 목록을 더 불러온다(무한스크롤·더보기). 그리고 순위를 다시 매긴다."""
@@ -16701,6 +16775,16 @@ class BrowserWorker:
 
     @stage_timing.browser.phase("guarded_click")
     def _guarded_click(
+        self, locator: Any, *, what: str, timeout_ms: int | None = None,
+        page: Any = None, prefix: str = "browser",
+    ) -> None:
+        with ExitStack() as stack:
+            view = getattr(self, "live_view", None)
+            if view is not None and page is not None:
+                stack.enter_context(view.painting_for_click(page))
+            self._click_with_guards(locator, what=what, timeout_ms=timeout_ms, page=page, prefix=prefix)
+
+    def _click_with_guards(
         self,
         locator: Any,
         *,

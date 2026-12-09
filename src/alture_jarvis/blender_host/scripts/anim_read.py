@@ -16,7 +16,10 @@ if S is None or E is None:
         S, E = sc.frame_start, sc.frame_end
 constrained = [bmap[k] for k in names if len(rig.pose.bones[bmap[k]].constraints)]
 # 기준 자세(쉬는 자세)에서 뼈 · 메시
-rig.data.pose_position = "REST"; bpy.context.view_layer.update()
+skin = skin_rig(rig)                                       # 12-09: 몸이 붙은 뼈대(바이페드 FBX 면 rig 를 따라가는 쪽)
+for r in {rig, skin}:
+    r.data.pose_position = "REST"
+bpy.context.view_layer.update()
 fig = [1] + [rows(rig, rig.pose.bones[bmap[k]]) for k in names]
 dg = bpy.context.evaluated_depsgraph_get()
 verts = []
@@ -25,6 +28,10 @@ inv = {}
 for k, b in bmap.items():
     inv[b] = k
     inv[b.split("-", 1)[1] if b.startswith(("DEF-", "ORG-")) else b] = k
+if skin != rig:                                            # 스킨 가중치는 따라가는 뼈 이름(Ref_Bip001 …)에 붙어 있다
+    for sb, (_t, sub) in follow_pairs(skin).items():
+        if sub in inv:
+            inv[sb] = inv[sub]
 def vlabel(o, vx):
     best, w = None, 0.0
     for g in vx.groups:
@@ -36,7 +43,7 @@ def vlabel(o, vx):
     return inv.get(best) or inv.get(plain) or ("x:" + best)
 # 우리 뼈가 아닌 뼈(뱃살 출렁 · 머리카락 · 리본 …) → 가장 가까운 우리 조상 뼈. 몸인지 장식인지는 fitcheck 가 거리로 가른다
 xparent = {}
-for b in rig.data.bones:
+for b in skin.data.bones:
     if b.name in inv:
         continue
     p = b.parent
@@ -47,7 +54,7 @@ vbones, vmesh, meshes = [], [], []
 for o in bpy.data.objects:
     if o.type != "MESH" or o.hide_get() or o.hide_render:
         continue
-    if not any(md.type == "ARMATURE" and md.object == rig for md in o.modifiers):
+    if not any(md.type == "ARMATURE" and md.object == skin for md in o.modifiers):
         continue
     # 외곽선(Solidify) · 세분화 같은 수정자는 잠깐 끄고 뼈대 변형만 본다(11-10: 시험 캐릭터 외곽선이 점을 두 배로 만들어 껍데기까지 몸으로 쟀다).
     # 저장하지 않으니 파일은 그대로다.
@@ -71,7 +78,9 @@ for o in bpy.data.objects:
         md.show_viewport = True
     if off:
         bpy.context.view_layer.update(); dg = bpy.context.evaluated_depsgraph_get()
-rig.data.pose_position = "POSE"; bpy.context.view_layer.update()
+for r in {rig, skin}:
+    r.data.pose_position = "POSE"
+bpy.context.view_layer.update()
 frames = []
 for f in range(int(S), int(E) + 1):
     sc.frame_set(f)

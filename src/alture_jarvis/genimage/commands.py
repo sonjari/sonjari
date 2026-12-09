@@ -64,7 +64,7 @@ def build(exe: Path, files: dict[str, Path], *, prompt: str, out: Path, size: in
         raise ValueError(f"모델 파일이 없다 — {', '.join(lack)}")
     if dims is not None:
         square = dims[0] == dims[1] and dims[0] in SIZES
-        if tuple(dims) not in WIDE_SIZES and not square:
+        if tuple(dims) not in (*WIDE_SIZES,(2048,1024)) and not square:
             raise ValueError(f"dims 는 {list(WIDE_SIZES)} 또는 정사각형 {list(SIZES)} 가운데")
         width, height = dims
     elif size not in SIZES:
@@ -75,7 +75,7 @@ def build(exe: Path, files: dict[str, Path], *, prompt: str, out: Path, size: in
     if len(refs) > MAX_REFS:
         raise ValueError(f"참조 그림은 {MAX_REFS}장까지")
     cmd = [str(exe), "--diffusion-model", str(files["klein"]), "--vae", str(files["klein_vae"]),
-           "--llm", str(files["klein_text"]), "--cfg-scale", "1.0", "--steps", str(STEPS),
+           "--llm", str(files["klein_text"]), "--cfg-scale", "1.0", "--steps", str(16 if files["klein"].name.lower().startswith("flux3-") else STEPS),
            "-W", str(width), "-H", str(height), "--seed", str(int(seed)), "--offload-to-cpu"]
     if preview is not None:
         cmd += ["--preview", PREVIEW_METHOD, "--preview-path", str(preview), "--preview-interval", "1"]
@@ -86,7 +86,8 @@ def build(exe: Path, files: dict[str, Path], *, prompt: str, out: Path, size: in
 
 
 def model_block(files: dict[str, Path]) -> dict[str, Any]:
+    third = files.get("klein",Path("?")).name.lower().startswith("flux3-")
     return {"name": files.get("klein", Path("?")).name, "text_encoder": files.get("klein_text", Path("?")).name,
-            "license": "FLUX.2 klein 4B — Apache-2.0(11-24 실험기록 §2) · 글 읽기 Qwen3-4B — Apache-2.0",
+            "license": "설치된 FLUX 3 Klein 모델 카드 참조" if third else "FLUX.2 klein 4B — Apache-2.0(11-24 실험기록 §2) · 글 읽기 Qwen3-4B — Apache-2.0",
             "vae": files.get("klein_vae", Path("?")).name, "vae_license": "확인 전(출처 · 라이선스 원문 대조 필요 — 제품에 넣기 전)",
-            "runner": "stable-diffusion.cpp sd-cli", "steps": STEPS}
+            "runner": "stable-diffusion.cpp sd-cli", "steps": 16 if third else STEPS}

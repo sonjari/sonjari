@@ -1,4 +1,4 @@
-"""손자리 본체가 Strata(대표 PC 개인용 로컬 모델)를 켜고 지킨다 — 1단계 (2026-11-13).
+"""손자리 본체가 Strata(개발 PC 개인용 로컬 모델)를 켜고 지킨다 — 1단계 (2026-11-13).
 
 설계 docs/설계_Strata_앱이켜고지키기_2026-11-13.ko.md (engineering:system-design).
 
@@ -183,6 +183,8 @@ class StrataService:
 
     # ── 지킴이 ──
     def ensure(self) -> str:
+        if setting("JARVIS_TEXT_ENGINE", "ollama") == "llamacpp":
+            return "none"
         if not self.available():
             return "none"
         state = StrataState.load(self.state_path)
@@ -215,6 +217,8 @@ class StrataService:
     # ── 다시 켜기 — 지킴이가 포기(10분 3번)한 뒤 사람이 램을 비우고 누른다 ──
     #   3D 작업용 「잠시 끄기」는 대표 결정(11-13 「3D 할 땐 묶자」)대로 2단계의 27B 바꾸기로 간다 — 여기엔 없다.
     def retry(self) -> dict[str, Any]:
+        if setting("JARVIS_TEXT_ENGINE", "ollama") == "llamacpp":
+            return {"ok": False, "error": "llamacpp_selected"}
         state = StrataState.load(self.state_path)
         state.gave_up, state.starts, state.last_error = False, [], ""
         state.save(self.state_path)
@@ -225,6 +229,8 @@ class StrataService:
     #   검증된 scripts/use_strata.ps1 -On/-Off 를 **떼어 낸 프로세스**로 부른다. 그 스크립트는 본체를 내렸다 올린다 —
     #   본체 안에서 하면 자기를 끄다 끊긴다 · 같은 순서를 두 곳에 두면 어긋난다 · 맥 앞부분 데우기 같은 뒷정리도 거기 있다.
     def switch(self, to: str, *, busy: bool) -> dict[str, Any]:
+        if setting("JARVIS_TEXT_ENGINE", "ollama") == "llamacpp":
+            return {"ok": False, "error": "llamacpp_selected"}
         if to not in {"strata", "ollama"}:
             return {"ok": False, "error": "bad_target", "message": "to 는 strata 또는 ollama"}
         if not self.available():

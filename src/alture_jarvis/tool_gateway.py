@@ -344,7 +344,10 @@ class ToolGateway:
         self.approval_describers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
             "delegated_workspace_consent": lambda scope: {
                 "path": scope["workspace"],
-                "label": f"이 폴더에서 파일 생성·수정·삭제, 확인 명령 {scope['command']}, 회귀 시험 {scope['baseline']}",
+                "label": (
+                    f"이 폴더에서 파일 생성·수정·삭제, 확인 명령 {scope['command']}, 회귀 시험 {scope['baseline']}"
+                    + (f", 폴더 안 {scope['script_interpreter']} 스크립트 실행" if scope.get("script_interpreter") else "")
+                ),
             },
         }
         #: 도구가 「이건 승인이 있어야 한다」는 오류로 멈추면 **같은 인자로 승인 도구를 대신 부른다**

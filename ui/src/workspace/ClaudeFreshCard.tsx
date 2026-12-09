@@ -13,7 +13,7 @@ import { ClaudeRestartDialog } from "../setup/ConnectPanel";
 import type { SetupApi } from "../setup/setupApi";
 import "./strata.css";
 
-export function ClaudeFreshCard({ client, setupApi }: { client: Pick<JarvisClient, "claudeMcpFreshness">; setupApi: SetupApi | null }) {
+export function ClaudeFreshCard({ client, setupApi, visible = true, onStale }: { client: Pick<JarvisClient, "claudeMcpFreshness">; setupApi: SetupApi | null; visible?: boolean; onStale?: (stale: boolean) => void }) {
   const [stale, setStale] = useState(false);
   const [open, setOpen] = useState(false);
 
@@ -31,7 +31,9 @@ export function ClaudeFreshCard({ client, setupApi }: { client: Pick<JarvisClien
     return () => window.clearInterval(timer);
   }, [load]);
 
-  if (!stale) return null;
+  useEffect(() => { onStale?.(stale); }, [stale, onStale]);
+
+  if (!visible || !stale) return null;
   return (
     <div className="claude-fresh" role="status">
       <p className="gh-now-title">{t("클로드가 손자리의 옛 연결을 쓰고 있습니다")}</p>

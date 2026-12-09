@@ -78,7 +78,7 @@ def test_import_from_claude_desktop_skips_sonjari_and_existing(tmp_path: Path) -
 
 
 def test_import_reads_claude_code_user_config_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """11-04 운영 첫 시험: 대표 PC 의 서버는 데스크톱 설정이 아니라 `~/.claude.json` 맨 위 `mcpServers` 에 있었다."""
+    """11-04 운영 첫 시험: 개발 PC 의 서버는 데스크톱 설정이 아니라 `~/.claude.json` 맨 위 `mcpServers` 에 있었다."""
     home = tmp_path / "home"
     home.mkdir()
     (home / ".claude.json").write_text(json.dumps({

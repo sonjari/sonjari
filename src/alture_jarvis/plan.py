@@ -38,7 +38,7 @@ from . import english as _en
 from .quantities import ROLE_CONSTRAINT, ROLE_INPUT, ROLE_OUTPUT, counted_object, lives_inside_a_page, quantity_role
 from dataclasses import dataclass, replace as dataclass_replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 from urllib.parse import parse_qsl, urlparse
 
 from .site_atlas import SEED as _SEED
@@ -1656,6 +1656,47 @@ _QUOTED_SPAN = re.compile(
 )
 
 
+_PAST_BACKGROUND = re.compile(r"([가-힣])(?:는데|지만)(?=[\s,，])")
+_CLAUSE_RESTART = re.compile(
+    r"[\n!?。！？;]|\.(?=\s)|에서(?:는)?\s*[,，]|(?:주고|줘|주세요|보고|읽고|찾고|확인하고|조사하고|정리하고)(?=\s)"
+)
+_REFERS_BACK = re.compile(
+    r"(?:(?:이|그|저)\s*(?:것|걸|거[기들]?|곳|글|영상|파일|자료|항목|목록|중)|거기|각각|하나씩|"
+    r"이들|그들|다시|대신|마저|나머지|이어서|모두|전부|각\s*항목|(?:요약|정리|표로|엑셀로)\s)"
+)
+
+
+def request_source_text(text: str) -> str:
+    """수량·출처를 찾을 때, 독립된 부탁에 앞선 과거 배경절만 제외한다."""
+    if "는데" not in text and "지만" not in text:
+        return text
+    # 인용 안의 서술어는 바깥 지시의 절을 끝내지 않는다.
+    unquoted = _QUOTED_SPAN.sub(lambda m: " " * len(m[0]), text)
+    start = 0
+    kept = []
+    for match in _PAST_BACKGROUND.finditer(unquoted):
+        # 한글 종성 ㅆ은 과거 표지다(했는데, 올렸는데, 늘었지만). 현재형 '있는데'는 따로 둔다.
+        syllable = match[1]
+        if syllable in {"있", "겠"} or (ord(syllable) - ord("가")) % 28 != 20:
+            continue
+        following = text[match.end():].lstrip(" ,，\t")
+        if _REFERS_BACK.match(following) or len(following.split()) < 2:
+            continue
+        if not (_REQUEST_ENDING.search(following) or _ends_with_a_task(following)
+                or _ASKS_AS_A_QUESTION.search(following) or _COUNT.search(following)):
+            continue
+        before = unquoted[start:match.start()]
+        boundary = max((m.end() for m in _CLAUSE_RESTART.finditer(before)), default=0)
+        clause = before[boundary:]
+        if not (_COUNT.search(clause) or any(name in clause for name in SITE_ALIASES)):
+            continue
+        kept.append(text[start:start + boundary])
+        start = match.end()
+    if not kept:
+        return text
+    return " ".join([*kept, text[start:]]).strip()
+
+
 def _without_quoted_sentences(compact: str) -> str:
     """따옴표 안의 **문장·구**(빈칸이 든 것)를 같은 길이의 빈칸으로 바꾼 글. 따옴표 문자와 글 길이는 그대로 둔다.
 
@@ -1851,6 +1892,26 @@ def own_words_of_plan(plan_text: str, own_from: str | None = None) -> str | None
     return "\n\n".join(part for part in (before, words, after) if part)
 
 
+def _requirement_candidates(prompt: str, **options: Any) -> list[Requirement]:
+    source_text = request_source_text(prompt)
+    candidates = _extract_all(prompt, source_text=source_text, **options)
+    if source_text == prompt:
+        return candidates
+
+    # 요청절이 고른 개수와 장소를 유지한다. 전체 문장에서만 잡힌 후보는
+    # 기록용 mention으로 남기고, 라우터에는 배경 속 장소를 출처로 보내지 않는다.
+    from .answer_gate import named_sources
+
+    full_options = {**options, "has_named_source": bool(
+        options.get("has_named_source") or named_sources(prompt, include_background=True)
+    )}
+    selected = {(r.kind, r.target, r.source_scope) for r in candidates if r.kind in {"count", "site"}}
+    for req in _extract_all(prompt, source_text=prompt, **full_options):
+        if req.kind in {"count", "site"} and (req.kind, req.target, req.source_scope) not in selected:
+            candidates.append(dataclass_replace(req, origin="mention"))
+    return candidates
+
+
 def extract(prompt: str, *, own_from: str | None = None, **options: Any) -> list[Requirement]:
     """이 요청에서 **대조 가능한** 요구만 뽑는다 — 붙여넣은 글에서만 나온 요구는 뺀다(`own_words`).
 
@@ -1861,11 +1922,11 @@ def extract(prompt: str, *, own_from: str | None = None, **options: Any) -> list
     (`planning_prompt`)은 줄바꿈을 지운 글이라 `own_words` 가 덩어리를 못 나눠, 10-20 의 붙여넣은 글 빼기가 **판에서는 한 번도
     일하지 않았다**(판 6c8de096 의 작업 계약 해시로 확인 — 시험은 원문으로 불러 통과했다). 부르는 쪽이 원문을 같이 넘긴다.
     """
-    found = _extract_all(prompt, **options)
+    found = _requirement_candidates(prompt, **options)
     words = own_words_of_plan(prompt, own_from) if found else None
     if words is None:
         return grade_requirements(found, prompt, code_workspace=bool(options.get("code_workspace")))
-    mine = {(item.kind, str(item.target)) for item in _extract_all(words, **options)}
+    mine = {(item.kind, str(item.target)) for item in _requirement_candidates(words, **options)}
     return grade_requirements(
         [item for item in found if (item.kind, str(item.target)) in mine], words,
         code_workspace=bool(options.get("code_workspace")),
@@ -1988,6 +2049,8 @@ def _grade_one(
         return [compact[start:end] for start, end in spans]
 
     kind = str(req.kind or "")
+    if req.origin == "mention" and kind in {"site", "count"}:
+        return GRADE_SOFT, "mention"
     if kind == "observe":
         return GRADE_FIRM, "router"
     if how == "english":
@@ -2125,6 +2188,7 @@ def reach_target(text: str, *, english: bool) -> str:
 def _extract_all(
     prompt: str,
     *,
+    source_text: str,
     has_named_source: bool = False,
     # 라우터의 결정론 갈래가 「가서 봐야 아는 것」이라고 판정했는가.
     #
@@ -2179,7 +2243,7 @@ def _extract_all(
     #   끝에는 ❌ 둘이 붙을 판이었다. 바깥 AI 나 사람이 쓰는 긴 지시문에는 예시·제목·검색어가 따옴표로 늘 들어간다.
     #   개수와 사이트 이름은 따옴표 **밖**에서만 찾는다. 낱말 하나를 따옴표로 감싼 것('사람인'에서 · 'RAG' 로)은 이름을
     #   짚은 것이라 그대로 본다 — 빈칸이 든 것(문장·구)만 옮겨 적은 말로 친다.
-    outside_quotes = _without_quoted_sentences(compact)
+    outside_quotes = _without_quoted_sentences(" ".join(source_text.split()))
 
     target = _count_target(outside_quotes)
     # ⚠ 2026-08-23. 이 조건에서 `has_named_source` 를 빼려다 되돌렸다.
@@ -2244,6 +2308,12 @@ def _extract_all(
     #   되어 판 전체가 웹 조사 갈래로 묶였다 — 작업 관리자를 여는 손이 「이 갈래가 아니다」로 막혔고, 끝에는 「5개를 열어 보라고
     #   하셨는데 하나도 안 열었다」 헛경고가 붙고 모델은 엉뚱하게 웹 결과 열기를 시도했다. 사이트나 주소를 댄 요청은 그대로 센다.
     if read_count_context and not has_named_source and _DESKTOP_SOURCE.search(compact) and not _EMBEDDED_ADDRESS.search(compact):
+        read_count_context = False
+    # ★ **페이지 하나를 이름으로 대고 그 안의 값 N개를 시키면 N 은 열 페이지 수가 아니다** (2026-12-09 판독 n=20 중 2판).
+    #   「영어 위키백과에서 「Linux kernel」 문서를 열어 정보 상자의 값 3개를 … 표로」 · 「「대한민국의 국립공원」 문서를 열어 읽고, 국립공원
+    #   5곳의 이름과 지정 연도를 표로」가 「(로컬) 자료 3·5개 이상 직접 열어 읽기」가 됐다 — 한 장을 읽고 답을 다 맞혔는데 판은 「일부」.
+    #   숫자 바로 뒤에 여는 · 읽는 동사가 오면(「링크된 글 3개를 열어」) 그대로 열 개수다.
+    if read_count_context and target and _ONE_NAMED_PAGE.search(compact) and not _COUNT_THEN_OPEN.search(compact):
         read_count_context = False
     if target and _is_action_count(outside_quotes, target):
         # 행위에 붙은 개수. **한 횟수로만** 센다 — 적어 놓는 것으로는 못 채운다.
@@ -2355,7 +2425,7 @@ def _extract_all(
         ))
 
     # ★ **적어 준 주소마다 열어 읽기** (2026-11-15 · `listed_urls_to_read`). 개수 낱말이 없어도 늘어놓은 주소 수가 읽을 몫이다.
-    #   이미 개수 요구가 있으면 그쪽이 읽을 수를 쥔다 — 두 줄로 세우지 않는다. Code 탭 판은 건드리지 않는다(사양서 속 참고 주소).
+    #   이미 개수 요구가 있으면 그쪽이 읽을 수를 쥔다 — 두 줄로 세우지 않는다. Code 탭의 주소는 사양서 속 참고 자료다.
     # ★ 「적어 준 주소 + N개 **더**」는 두 몫의 합이다 (2026-11-16 맥 판 e44e4720 — 「네 주소를 다시 열어 … 그다음 두세 개 더 찾아」).
     #   개수 요구(2)만 세우면 주소 4곳 읽을 몫이 사라져 오히려 줄고, 주소 몫(4)만 세우면 넷을 읽자 「읽기 끝」 → 파일 차례가 다섯째
     #   후보 열기를 막는다. 개수 요구가 그 「더」 하나뿐일 때만 합친다 — 다른 개수 요구가 있으면 예전처럼 그쪽이 쥔다.
@@ -2365,11 +2435,21 @@ def _extract_all(
         extra and counted
         and all(item.kind == "count" and item.target == extra and not item.per_item_hosts for item in counted)
     )
+    # 2026-12-08 판 0e65ca43. 적어 준 주소 수가 일반 개수 요구와 같으면 그 요구에 주소를 붙여 사이트 이름으로 좁히지 않는다.
+    count = counted[0] if len(counted) == 1 else None
+    binds_listed_count = (
+        not english and not merges_extra and count is not None and count.kind == "count"
+        and not count.source_scope and not count.listed_urls and not count.per_item_hosts
+    )
     listed_urls = (
-        () if code_workspace or (counted and not merges_extra)
+        () if code_workspace or (counted and not merges_extra and not binds_listed_count)
         else listed_urls_to_read(outside_quotes, english=english)
     )
-    if listed_urls:
+    if listed_urls and binds_listed_count and count is not None and len(listed_urls) == count.target:
+        found[found.index(count)] = dataclass_replace(
+            count, listed_urls=listed_urls[:_PER_ITEM_READ_CAP], source_scope="web",
+        )
+    elif listed_urls and (not counted or merges_extra):
         if merges_extra:
             found = [item for item in found if item not in counted]
         more = extra if merges_extra else 0
@@ -3054,6 +3134,51 @@ def _open_artifacts(
             continue
         opened.append(path)
     return list(dict.fromkeys(opened))
+
+
+# 완성 답과 런타임의 결과 목록에서 같은 출력 필드를 읽는다. GUI 입력 인자는 증거가 아니다.
+PREVIEW_OUTPUT_FIELDS = {
+    "browser_annotate": ("path", "screenshot_path"),
+    "naver_blog_capture_screen": ("screenshot_path",),
+    "windows_click": ("screenshot_path",),
+    "windows_type": ("screenshot_path",),
+    "hwp_preview_edit": ("output_path",),
+    "hwp_preview_format": ("output_path",),
+    "hwp_preview_fill": ("output_path",),
+}
+
+
+def produced_paths(steps: Iterable[dict[str, Any]]) -> set[Path]:
+    """Paths attested by a producer in this turn. A lookup of an older render is not a new output."""
+    from .pack_attach import PACK_HANDOFF_TOOLS
+
+    status_for = {**PACK_HANDOFF_TOOLS, "mv_frames": "mv_frames_status", "mv_cast": "mv_frames_status"}
+    started = set()
+    made = set()
+    for step in steps:
+        if not _successful_step(step):
+            continue
+        tool = step.get("tool")
+        evidence = step.get("evidence") or {}
+        if evidence.get("ok") is False:
+            continue
+        if tool in status_for and evidence.get("job_id"):
+            started.add((status_for[tool], evidence["job_id"]))
+        if tool in status_for.values():
+            job_id = evidence.get("job_id") or (step.get("arguments") or {}).get("job_id")
+            if (tool, job_id) not in started:
+                continue
+        for field in PREVIEW_OUTPUT_FIELDS.get(tool, ()):
+            if isinstance(evidence.get(field), str) and evidence[field]:
+                made.add(Path(evidence[field]))
+        if tool in PACK_MADE_TOOLS:
+            # 팩은 made_files가 생산 영수증에서 골라 장부에 남긴 파일만 인정한다.
+            made.update(Path(path) for path in evidence.get("output_paths") or () if isinstance(path, str) and path)
+        else:
+            made.update(_step_output_paths(step))
+        if tool in _GUI_ACTION_TOOLS and evidence.get("saved_file"):
+            made.add(Path(evidence["saved_file"]))
+    return made
 
 
 def _made_but_unverified(steps: list[dict[str, Any]], extensions: tuple[str, ...]) -> list[Path]:
@@ -3765,7 +3890,9 @@ def check(
                 #     시험 하나가 그렇게 깨져서 잡았다.
                 #
                 #     못 세는 것과 모자란 것은 다르다. 세어지는데 모자랄 때만 막는다.
-                if answer.strip() and 0 < listed < target:
+                # 주소 묶음의 단위는 주소다. 답의 줄 수는 산출물·필수 항목 쪽이 본다.
+                # 항목 개수를 요구한 2026-09-12 yes24 판에는 기존 판정이 그대로 적용된다.
+                if answer.strip() and 0 < listed < target and not getattr(req, "listed_urls", ()):
                     ok = False
             # 상세 확인형은 최종 답의 이름이 읽은 원문과 다르면 숫자가 맞아도
             # 통과하지 않는다. None은 아직 답을 쓰기 전의 중간 대조다.
@@ -4645,6 +4772,8 @@ def _artifact_extensions(prompt: str) -> tuple[str, ...]:
     """요청이 형식을 못 박았을 때만 확장자를 제한한다."""
     # 「엑셀은 안 만들어도 되고 … 워드 파일에」 — 거둔 형식은 시킨 형식이 아니다(`_FILE_DECLINED`, 2026-10-19).
     compact = " ".join(_without_declined_files(" ".join(prompt.split())).split())
+    # 2026-12-08 판 0e65ca43. _names_a_work_file 5632와 같은 규율로 주소 속 이름·낱말은 형식으로 읽지 않는다.
+    compact = _URL_IN_TEXT.sub(lambda found: " " * len(found.group(0)), compact)
     # ★ 둘 중 하나를 달라고 했으면 둘 다 받는다 (2026-10-13). 예전에는 규칙 순서가 앞선 쪽 하나만 요구가 돼서, 「한글이나 워드
     #   파일로」에 한글 파일을 만들면 「열 수 있는 산출물 없음」이 됐다.
     either = _EITHER_FORMAT.search(compact)
@@ -4773,8 +4902,15 @@ _TIDY_VERB = re.compile(r"정리해\s*(?:줘|주세요|주라|줄래)")
 #   「문서」를 `_REAL_FILE_TARGET` 에 넣지 않는 이유는 그대로 둔다 — 「이 **문서를**
 #   정리해줘」는 파일 요청이 아니라 읽고 요약해 달라는 말이다. 그래서 **조사 「로」를
 #   필수로 잡는다.** 「문서를」은 안 걸리고 「문서로」만 걸린다.
+#: 이름을 댄 **한 페이지**를 여는 꼴 — 「「Linux kernel」 문서를 열어」 · 「'대한민국의 국립공원' 페이지를 읽고」(`_requirements` 의 12-09 주석).
+_ONE_NAMED_PAGE = re.compile(r"[「『\"'“‘][^」』\"'”’]{1,60}[」』\"'”’]\s*(?:문서|페이지|항목|글|기사)\s*(?:을|를|에서)?\s*(?:열|읽|들어가|보)")
+#: 개수 바로 뒤에 여는 · 읽는 동사 — 「글 3개를 열어」 · 「5곳을 각각 들어가」. 이 꼴이면 그 수는 열 페이지 수다.
+_COUNT_THEN_OPEN = re.compile(r"\d+\s*(?:개|곳|건|편|권|장)\s*(?:을|를|씩|모두|전부|다|각각)?\s*(?:직접\s*)?(?:열|읽|들어가|방문|클릭)")
+#: 형식 이름과 「로」 사이에 끼는 **한 벌** 말 — 「마크다운 문서 **하나로** 정리해 줘」(2026-12-09 판 56cf6437: 이게 안 걸려 산출물 요구가
+#: 없었고, 판은 문서를 쓰기 전에 접혔다). 개수가 하나일 때만 — 「문서 세 개로」는 여러 파일이라 다른 길이 본다.
+_ONE_COPY = r"(?:\s*(?:하나|한\s*(?:개|부|장|편)|1\s*(?:개|부|장)))?"
 _DOC_FORMAT_REQUEST = re.compile(
-    r"(문서|보고서|리포트|장표|기획서|제안서)\s*(?:형식|형태|양식)?\s*으?로"
+    r"(문서|보고서|리포트|장표|기획서|제안서)\s*(?:형식|형태|양식)?" + _ONE_COPY + r"\s*으?로"
 )
 #: 문서 파일 이름 + 「에·에다·로」 — 결과를 받는 곳. 「에서」(읽을 곳)·「을/를」(읽을 것)은 아니다.
 _NAMED_DOC_DESTINATION = re.compile(
@@ -4803,7 +4939,7 @@ _FORMAT_AS_DESTINATION = re.compile(
     r"(?:(?<![가-힣A-Za-z])(?:워드|엑셀|피피티|파워\s*포인트|마크다운|docx?|xlsx?|hwpx?|pptx?|csv|md)\s*(?:파일|문서)?"
     r"|(?<![가-힣])한글\s*(?:파일|문서)"
     r"|(?<![가-힣A-Za-z])파일)"
-    r"\s*(?:형식|형태)?\s*(?:으로|로)(?![가-힣])"
+    r"\s*(?:형식|형태)?" + _ONE_COPY + r"\s*(?:으로|로)(?![가-힣])"
     r"(?!\s*(?:된|되어|돼|저장된|만든|만들어진|적힌|쓰인|쓰여|열|읽|뭘|무엇|무슨|어떻게|할\s*수|하는|가능))"
     r"(?![^.?!]{0,14}(?:필요\s*(?:는|가)?\s*없|말고|하지\s*말|안\s*해도))",
     re.I,
@@ -5834,8 +5970,20 @@ def wants_a_computation(prompt: str) -> bool:
             compact, target.start(), target.end(), english=english
         )
 
+    def _same_sentence(target: "re.Match[str]", verb: "re.Match[str]") -> bool:
+        """★ 「같은 절」을 글자 수로만 재면 마침표를 넘는다 (2026-12-09 판 56cf6437). 「… 마크다운 문서 하나로 정리해 줘. 항목 네 가지:
+        1) … AI 개요가 뜨는 비율(조사 기관 수치 …)」에서 35자 떨어진 「정리해 줘」와 「비율」이 짝지어 「직접 계산해 보기」가 섰고,
+        판은 그 가짜 요구에 진전이 없다며 문서를 쓰기 전에 접혔다.
+        문장을 넘는 짝은 **대상이 앞 · 시키는 말이 뒤**일 때만이다 — 셈 문제는 조건을 먼저 늘어놓고 다음 문장에서 묻는다
+        (「… 15% 할인 행사를 했고 …. 최종 수강료는 얼마인가? 숫자만 답해라.」 · 운영 요청 3,758개 대조에서 문장 끝만 막으면 이 둘이 빠졌다)."""
+        if target.start() < verb.start():
+            return True
+        between = compact[verb.end():target.start()]
+        return not re.search(r"[.!?。\n]\s", between + " ")
+
     if any(
         max(target.start(), verb.start()) - min(target.end(), verb.end()) <= reach
+        and _same_sentence(target, verb)
         and not _arranging_a_value(target, verb)
         for target in targets
         for verb in verbs

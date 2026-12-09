@@ -613,6 +613,8 @@ def micro_bench(
         "model": model_tag,
         "num_ctx": int(num_ctx),
         "tokens_per_sec": round(eval_count / (eval_ns / 1e9), 1),
+        **({"prefill_tps": round(reply["prompt_eval_count"] / (reply["prompt_eval_duration"] / 1e9), 1)}
+           if reply.get("prompt_eval_count", 0) > 0 and reply.get("prompt_eval_duration", 0) > 0 else {}),
         "load_sec": round(int(reply.get("load_duration") or 0) / 1e9, 1),
         "wall_sec": round(time.monotonic() - started, 1),
     }
@@ -1110,7 +1112,7 @@ def pictures_too_tight(model: CatalogModel, ctx: int, profile: dict[str, Any]) -
     return budget - need < TIGHT_FIT_SPARE_GB and budget >= lean
 
 
-def catalog_view(profile: dict[str, Any]) -> list[dict[str, Any]]:
+def catalog_view(profile: dict[str, Any], *, ollama_only: bool = False) -> list[dict[str, Any]]:
     """갤러리용 — 모델마다 **이 PC 에 들어가는지**를 붙여 준다. 헤비 유저는 이걸 보고 고른다.
 
     그림을 켜도 넉넉한 창이 없고 글만 읽기로는 들어가면 그 칸은 「글만 읽기」다(`text_only` · `pictures_too_tight`) —
@@ -1125,6 +1127,10 @@ def catalog_view(profile: dict[str, Any]) -> list[dict[str, Any]]:
     cards = _discrete(profile)
     biggest = max(cards, key=lambda g: float(g.get("vram_total_gb") or 0)) if cards else None
     for model in CATALOG:
+        if model.engine != "ollama":
+            if not ollama_only:
+                view.append({**model.public(), "fits": None, "installed": None, "largest_fitting_ctx": None})
+            continue
         fitting = [ctx for ctx, need in sorted(model.vram_gb.items(), reverse=True) if budget >= need]
         if not fitting and not _text_only_fitting(model, budget) and biggest is not None and model.key in _BOOST_KEYS:
             boost = _ram_boost_pick(profile, biggest, [], installed, only=model.key)

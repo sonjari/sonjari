@@ -235,6 +235,7 @@ const TOOL_LABELS: Record<string, string> = {
   sonjari_task_cancel: t("맡은 일 멈추기"),
   sonjari_guide: t("Sonjari 사용법 읽기"),
   sonjari_story: t("Sonjari 서기 카드 읽기"),
+  extension_call: t("허용한 확장 부르기(가둔 상자 안)"),  // ADR-SDK-1(12-03) — 증명 ∧ 사람 허용 ∧ 같은 지문일 때만
   sonjari_tool: t("새 도구를 이름으로 부르기"),  // 고정 문(2026-11-15) — 클로드 데스크톱이 목록을 안 바꿔도 새 도구를 부른다
   // 이름 2단계(2026-09-29) 전 기록 — 지난 작업을 다시 열어도 이름표가 나오게.
   ontelic_task: t("맡은 일 받기"),

@@ -13,13 +13,17 @@
  */
 import { t } from "../i18n";
 import { Check, Circle, Loader2, X } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState, type ReactNode } from "react";
 import { ctxLabel, pullFailureText, pushedOutReason, type ApplyResult, type CatalogModel, type GpuCard, type ModelsView, type SetupApi, type WayOutInfo } from "../setup/setupApi";
 import { WayOut, hasWayOut } from "../setup/WayOut";
 import { HfPicker, type HfPick } from "../setup/HfPicker";
 import { ModelPlaceBar } from "../setup/ModelPlace";
 import { PairedDevices } from "../setup/Pairing";
 import { GpuModeSection } from "./GpuModeSection";
+import { EngineSection } from "./EngineSection";
+import { ByokSection } from "./ByokSection";
+import { ModelStorage } from "./ModelStorage";
+import { isMac } from "../platform";
 
 type Row = CatalogModel & { current: boolean };
 
@@ -35,6 +39,19 @@ function orderOf(row: Row): number {
 }
 
 export function ModelSection({ api, onChanged }: { api: SetupApi | null; onChanged?: () => void }) {
+  const models = (enabled: boolean, modelRow?: ReactNode) =>
+    <OllamaModels api={api} onChanged={onChanged} engineEnabled={enabled} engineRow={modelRow}/>;
+  return <>
+    {api?.byokStatus && <ByokSection api={api} />}
+    {!isMac && api?.engineStatus
+      ? <EngineSection api={api} onChanged={onChanged}>{models}</EngineSection> : models(false)}
+    {api?.modelStorage && <ModelStorage api={api} />}
+  </>;
+}
+
+function OllamaModels({ api, onChanged, engineEnabled, engineRow }: {
+  api: SetupApi | null; onChanged?: () => void; engineEnabled: boolean; engineRow?: ReactNode;
+}) {
   const [view, setView] = useState<ModelsView | null>(null);
   const [usable, setUsable] = useState<number | null>(null);
   const [error, setError] = useState("");
@@ -69,7 +86,7 @@ export function ModelSection({ api, onChanged }: { api: SetupApi | null; onChang
         setCard(card ?? null);
       })
       .catch(() => setUsable(null));
-  }, [api, load]);
+  }, [api, load, engineEnabled]);
 
   // 받는 중이면 1초마다 — 끝나면(백엔드가 적용까지 마치면) 목록과 대화 화면의 모델 표시를 새로 읽는다.
   const pulling = Object.values(view?.pulls ?? {}).some((pull) => pull.status === "pulling");
@@ -172,15 +189,18 @@ export function ModelSection({ api, onChanged }: { api: SetupApi | null; onChang
     (result.error === "model_not_fully_on_gpu" || result.error === "model_out_of_memory") && hasWayOut(result);
 
   if (!api) return <p className="settings-note">{t("모델 목록을 읽을 수 없습니다 — 앱을 다시 켜 주세요.")}</p>;
-  if (!view) return <p className="settings-note"><Loader2 size={14} className="spin" /> {t("이 PC 에 맞는 모델을 확인하는 중입니다")}</p>;
+  if (!view) return <>{engineRow && <ul className="model-rows">{engineRow}</ul>}
+    {error ? <p className="settings-error" role="alert">{error}</p> :
+      <p className="settings-note"><Loader2 size={14} className="spin" /> {t("이 PC 에 맞는 모델을 확인하는 중입니다")}</p>}</>;
   // 모델 자리가 집 PC 면 이 기기 목록 대신 자리 막대(집 PC 에 깔린 모델 고르기)를 보인다(2026-11-03 · 예전엔 「본체에서 바꾸세요」 한 줄).
   if (view.satellite) return <ModelPlaceBar api={api} showForget onChanged={() => void load()} />;
 
   const selected = view.selection?.catalog_key ?? "";
   const rows: Row[] = view.models
-    .map((model) => ({ ...model, current: model.key === selected }))
+    .filter(model => !model.engine || model.engine === "ollama")
+    .map((model) => ({ ...model, current: !engineEnabled && model.key === selected }))
     .sort((a, b) => orderOf(a) - orderOf(b));
-  const anyBusy = busyKey !== "" || pulling;
+  const anyBusy = busyKey !== "" || pulling || engineEnabled;
 
   const hfPull = hfTag ? view.pulls[hfTag] : undefined;
   const hfResult = hfTag ? results[hfTag] ?? (hfPull?.status === "done" ? hfPull.applied : undefined) : undefined;
@@ -193,8 +213,8 @@ export function ModelSection({ api, onChanged }: { api: SetupApi | null; onChang
     <div className="settings-block model-list">
       <ModelPlaceBar api={api} showForget onChanged={() => void load()} />
       <PairedDevices api={api} />
-      <GpuModeSection api={api} />
-      {loose && (
+      {!engineEnabled && <GpuModeSection api={api} />}
+      {!engineEnabled && loose && (
         <div className="model-loose-eyes">
           <p className="model-row-eyes">
             <span>
@@ -223,11 +243,11 @@ export function ModelSection({ api, onChanged }: { api: SetupApi | null; onChang
           {t("Sonjari 추천")}<small>{t("잰 모델")}</small>
         </button>
         <button type="button" role="tab" aria-selected={tab === "hf"}
-          className={`model-source-tab is-hf${tab === "hf" ? " is-on" : ""}`} onClick={() => setTab("hf")}>
+          disabled={engineEnabled} className={`model-source-tab is-hf${tab === "hf" ? " is-on" : ""}`} onClick={() => setTab("hf")}>
           {t("허깅페이스에서 고르기")}<small>{t("모델·양자화 직접")}</small>
         </button>
       </div>
-      {tab === "hf" && (
+      {tab === "hf" && !engineEnabled && (
         <div className="settings-hf">
           <HfPicker api={api} card={card} busy={anyBusy} picked={hfPick} onPick={setHfPick} onGet={(pick) => void getFromHf(pick)} ctx={hfCtx} />
           {hfPull?.status === "pulling" && (
@@ -242,7 +262,7 @@ export function ModelSection({ api, onChanged }: { api: SetupApi | null; onChang
           {error && <p className="settings-error" role="alert">{error}</p>}
         </div>
       )}
-      {tab === "catalog" && <>
+      {(tab === "catalog" || engineEnabled) && <>
       <p className="settings-note">
         {usable === null
           ? t("이 PC 의 그래픽카드 메모리로 들어가는 모델만 「가능」입니다.")
@@ -253,6 +273,7 @@ export function ModelSection({ api, onChanged }: { api: SetupApi | null; onChang
       </p>
       {error && <p className="settings-error" role="alert">{error}</p>}
       <ul className="model-rows">
+        {!rows.some(row => row.current) && engineRow}
         {rows.map((row) => {
           const ctx = bestCtx(row);
           // 「글만 읽기」 칸은 그 메모리를 보인다 — 그림을 켠 어림값(4.9GB)을 보이고 글만 읽기로 올리면 말과 일이 어긋난다(2026-10-15).
@@ -262,13 +283,13 @@ export function ModelSection({ api, onChanged }: { api: SetupApi | null; onChang
           const result = results[row.key] ?? (pull?.status === "done" ? pull.applied : undefined);
           const state = row.current ? "current" : row.fits ? "ok" : "no";
           return (
-            <li key={row.key} className={`model-row is-${state}`}>
+            <Fragment key={row.key}><li className={`model-row is-${state}`}>
               <span className={`model-fit is-${state}`}>
                 {state === "current" ? <Check size={13} /> : state === "ok" ? <Circle size={10} /> : <X size={13} />}
                 {state === "current" ? t("사용 중") : state === "ok" ? t("가능") : t("불가")}
               </span>
               <span className="model-row-name">
-                <b>{row.name}</b>
+                <b>{row.name}</b> <span className="engine-pill">Ollama</span>
                 <small>
                   {row.vendor}
                   {row.status === "external" && t(" · Sonjari 미검증")}
@@ -343,7 +364,7 @@ export function ModelSection({ api, onChanged }: { api: SetupApi | null; onChang
               {pull?.status === "failed" && (
                 <span className="model-row-error" role="alert">{pullFailureText(pull)}</span>
               )}
-            </li>
+            </li>{row.current && engineRow}</Fragment>
           );
         })}
       </ul>

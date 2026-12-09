@@ -13,7 +13,14 @@ from .evidence import (
     TYPE_BODY_READ as EVIDENCE_TYPE_BODY_READ,
     TYPE_MUTATION as EVIDENCE_TYPE_MUTATION,
 )
-from .plan import all_met as plan_all_met, asked_for_work as plan_asked_for_work
+from .plan import (
+    PREVIEW_OUTPUT_FIELDS,
+    all_met as plan_all_met,
+    artifact_extensions,
+    asked_for_work as plan_asked_for_work,
+    produced_paths,
+    wants_an_artifact,
+)
 
 _ANSWERABLE_EVIDENCE = frozenset(
     {EVIDENCE_TYPE_BODY_READ, EVIDENCE_TYPE_ARTIFACT, EVIDENCE_TYPE_MUTATION}
@@ -282,6 +289,38 @@ def _did_no_work_and_only_promised(steps: list[dict[str, Any]] | None, answer: s
     return _only_a_promise(answer)
 
 
+_FILE_PROMISE_OBJECT = re.compile(
+    r"파일|문서|마크다운|엑셀|워드|스프레드시트|보고서|(?:\.md|\.pdf|\.xlsx|\.docx|\.csv)\b"
+    r"|\b(?:file|document|report|spreadsheet|workbook|markdown|pdf|excel|word|csv)\b", re.I,
+)
+_FILE_PROMISE_ACTION = re.compile(
+    r"작성|생성|저장|만들|내보내|기록|정리|내려받"
+    r"|\b(?:write|save|create|generate|produce|make|prepare|compile|export|download)\b", re.I,
+)
+
+
+def _promised_missing_artifact(steps, plan_results, answer: str, prompt: str) -> bool:
+    from .promise_gate import _SENTENCE_BREAK, _only_a_promise
+
+    text = str(answer or "").strip()
+    tail = _SENTENCE_BREAK.split(text)[-1]
+    if (steps is None or not any(step.get("ok") for step in steps)
+            or not _FILE_PROMISE_ACTION.search(tail) or not _only_a_promise(tail)
+            or not (_FILE_PROMISE_OBJECT.search(tail) or _only_a_promise(text))
+            or not wants_an_artifact(prompt)):
+        return False
+    required = {suffix.casefold() for suffix in artifact_extensions(prompt)}
+    offered = {suffix.casefold() for suffix in artifact_extensions(tail)}
+    if required and offered and required.isdisjoint(offered):
+        return False
+    if any(req.kind == "artifact" and ok for req, ok, _ in plan_results):
+        return False
+    if required:
+        return not any(path.suffix.casefold() in required for path in produced_paths(steps))
+    # 형식을 못 박지 않았을 때 탐색·편집용 미리보기만으로는 파일 요구를 채울 수 없다.
+    return not produced_paths(step for step in steps if step.get("tool") not in PREVIEW_OUTPUT_FIELDS)
+
+
 def _completion_state(
     stop_reason: str, plan_results: list[tuple[Any, bool, str]], prompt: str = "",
     *, steps: list[dict[str, Any]] | None = None, answer: str = "",
@@ -293,10 +332,10 @@ def _completion_state(
         return "unmeasured"
     if _did_no_work_and_only_promised(steps, answer, prompt):
         return "partial"
-    if plan_results:
-        return "complete" if plan_all_met(plan_results) else "partial"
-    if stop_reason in {"wrapped_up:goal_met", "claude_code_completed"}:
-        return "complete"
+    if plan_results or stop_reason in {"wrapped_up:goal_met", "claude_code_completed", "model_done"}:
+        if plan_results and not plan_all_met(plan_results):
+            return "partial"
+        return "partial" if _promised_missing_artifact(steps, plan_results, answer, prompt) else "complete"
     if stop_reason == "model_answered":
         # 대조 가능한 개수·사이트·행위 요구를 못 뽑았다는 뜻이지, 덜 했다는
         # 증거는 아니다. completed도 partial도 지어내지 않는다.
@@ -310,8 +349,6 @@ def _completion_state(
         # 세고 있어서, 못 잰 판이 L4 분자에 들어가 있었다(위임 54판 중 17판 = 31.5%).
         # 이제 둘을 가른다 — 뒤쪽은 성공도 실패도 아닌 **모름**이다.
         return "unmeasured" if plan_asked_for_work(prompt) else "answered"
-    if stop_reason == "model_done":
-        return "complete"
     return "partial"
 
 

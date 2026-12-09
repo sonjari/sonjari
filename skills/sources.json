@@ -3,6 +3,7 @@
   "approved_at": "2026-09-15",
   "sources": [
     {"repo": "addyosmani/agent-skills", "commit": "be4e44a9fbc5e8df0beaefadbb28bd22ee61cc39", "collection": "addyosmani", "max_dropped": 0},
-    {"repo": "tech-leads-club/agent-skills", "commit": "0ab82f644cd9caf94c65347a50ad934800b0cbc4", "collection": "tech-leads-club", "max_dropped": 0}
+    {"repo": "tech-leads-club/agent-skills", "commit": "0ab82f644cd9caf94c65347a50ad934800b0cbc4", "collection": "tech-leads-club", "max_dropped": 0},
+    {"repo": "CloudAI-X/threejs-skills", "commit": "0e181866f095b5f06d005133876e926515390d95", "collection": "threejs", "max_dropped": 0, "approved_at": "2026-12-07", "note": "대표 「스킬은 개인이 한 것도 괜찮다」(12-07). MIT · .md 13개뿐 · 자동 붙임은 우리 threejs-motion 이 맡고 이 묶음은 골라 읽기용"}
   ]
 }

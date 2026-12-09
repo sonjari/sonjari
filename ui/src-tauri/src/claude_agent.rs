@@ -28,7 +28,7 @@ pub(crate) const SONJARI_TOOLS: [&str; 3] = [
 ];
 
 /// 생각 글을 받는다 (2026-10-26). 새 모델(Opus 4.7 이후)은 API 기본이 「생각 글 빼기(omitted)」라, `-p` 판은 생각 칸이 **빈 글 + 서명**으로만 왔다
-/// (대표 PC 13:52 판 기록: thinking 0자 · 서명 1,356자). 대화형 클로드 코드의 `showThinkingSummaries` 설정은 `-p` 에 안 먹는다 —
+/// (개발 PC 13:52 판 기록: thinking 0자 · 서명 1,356자). 대화형 클로드 코드의 `showThinkingSummaries` 설정은 `-p` 에 안 먹는다 —
 /// CLI 2.1.241 의 판정이 「직접 준 값 → 대화형이면 그 설정 → 아니면 비움」이다. 그래서 값을 직접 준다. 옛 CLI 가 이 칸을 모르면 빼고 다시 띄운다.
 pub(crate) const THINKING_FLAG: [&str; 2] = ["--thinking-display", "summarized"];
 
@@ -931,7 +931,7 @@ mod tests {
         events
     }
 
-    /// 대표 PC 10-26 13:59 판(클로드 코드 기록 `31deb38a…`)의 모양 그대로 — pytest 를 돌린 걸음을 열면 명령과 출력이 보여야 한다.
+    /// 개발 PC 10-26 13:59 판(클로드 코드 기록 `31deb38a…`)의 모양 그대로 — pytest 를 돌린 걸음을 열면 명령과 출력이 보여야 한다.
     #[test]
     fn command_steps_carry_command_and_output() {
         let events = replay_code();
@@ -972,7 +972,7 @@ mod tests {
         assert!(command_payload("Read", &serde_json::json!({"command": "x"}), "x").is_none());
     }
 
-    /// 생각 글 — 칸 없이 띄우면 새 모델은 빈 생각(서명만)이 온다(대표 PC 13:52 판 기록). 칸을 주고, 빈 생각은 화면에 안 싣는다.
+    /// 생각 글 — 칸 없이 띄우면 새 모델은 빈 생각(서명만)이 온다(개발 PC 13:52 판 기록). 칸을 주고, 빈 생각은 화면에 안 싣는다.
     #[test]
     fn thinking_is_requested_and_redacted_blocks_are_skipped() {
         let root = std::env::temp_dir().join("sonjari-agent-test");

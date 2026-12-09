@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "id": "wasm-text-count",
+  "version": "1.0.0",
+  "name": "wasm text count",
+  "summary": "Count Unicode code points inside a WebAssembly module with no imports.",
+  "license": "MIT",
+  "runtime": "python",
+  "entry": "server.py",
+  "skill": "SKILL.md",
+  "server": {
+    "executable": "python",
+    "argv": [
+      "server.py"
+    ],
+    "cwd": "."
+  },
+  "permissions": {
+    "read": [],
+    "write": [],
+    "network": [],
+    "exec": []
+  },
+  "limits": {
+    "seconds": 10
+  },
+  "files": {
+    "LICENSE": {
+      "license": "MIT",
+      "sha256": "463ccf2a8f8021b6c7447ba7eee75a25e4babb8831dd844b1493a92b5aa1c194"
+    },
+    "SKILL.md": {
+      "license": "MIT",
+      "sha256": "bb58c0da57c6b99f5773676e8bdcc943a891a2d7c3d56bb995612b59cf9854db"
+    },
+    "count.wasm": {
+      "license": "MIT",
+      "sha256": "4f4ce0b361a3990a2675abb3de958a7cd920dad0c45368891b5e692261f90a85"
+    },
+    "count.wat": {
+      "license": "MIT",
+      "sha256": "ee2de98391dd653ed236d79c119ba48b155ef0c8516762643ddd179b714fbe9c"
+    },
+    "server.py": {
+      "license": "MIT",
+      "sha256": "ff6f407bd789557a319e43239516d780d9b440260ce8bc8ab653319c6c89e358"
+    },
+    "wasm_mini.py": {
+      "license": "MIT",
+      "sha256": "56f13738d91343a596f8b938a8675f538174ea134c0f007988419f7cb0b79f27"
+    }
+  },
+  "dependencies": [],
+  "checks": [
+    {
+      "arguments": {
+        "text": "가😀"
+      },
+      "expected": "2"
+    },
+    {
+      "arguments": {},
+      "expected": "expected one text string"
+    }
+  ]
+}

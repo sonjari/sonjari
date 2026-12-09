@@ -44,7 +44,7 @@ def test_launch_matches_use_strata_ps1() -> None:
 
     path = Path(__file__).resolve().parents[1] / "scripts" / "use_strata.ps1"
     if not path.is_file():
-        pytest.skip("use_strata.ps1 은 대표 PC 개인용이라 공개 저장소에 없다")
+        pytest.skip("use_strata.ps1 은 개발 PC 개인용이라 공개 저장소에 없다")
     script = path.read_text(encoding="utf-8-sig")
     argv = sr.launch_command()
     for pair in (("--parallel", "1"), ("--port", "8097"), ("--gpu", "0"), ("--vision", "gpu"), ("--tune", "skip")):

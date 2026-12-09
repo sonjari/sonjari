@@ -2,6 +2,7 @@ import { lang, t, type Lang } from "./i18n";
 import type { Provider, Turn } from "./workspace/moverApi";
 import { invoke } from "@tauri-apps/api/core";
 import type { Observation, StepRow } from "./workspace/observation";
+import type { FilePreview, FolderListing } from "./workspace/folder";
 import type { HealthOllama } from "./workspace/readiness";
 import type { ModelLoading } from "./workspace/ModelLoadLine";
 import type { BackendBootstrap, BrowserFrame, BrowserStatus, LiveFrame, LiveInputEvent, LiveSelect, LiveState, Capabilities, ChatAttachment, ChatOrigin, CoworkTakeoverPrepared, JobOutput, UndoOffer, ConversationHistory, ConversationSummary, DiscoverPersonResult, ExternalActionPreview, GoogleStatus, GithubStatus, GithubLoginPoll, StrataStatus, StrataSwitchResult, McpFreshness, JarvisEvent, JarvisPublicConfig, JobDetail, JobSummary, PeopleStatus, PermissionModes, ScheduleList, ScheduleRow, SelfCheckStatus, SelfHealResult, UpdateStatus, UsageShowStatus, WhatsNewStatus, ExternalSearchStatus, LearnedFacts, WorkspaceMode, HandoffDirection, SettingsView, SettingsPatchResult, SettingValue, SkillDomainsView, ScribeStatus, BackupSummary, PackInfo, PackModelsStatus, PacksView, McpServerRow, UnitySetupView, UnityDraft, UnityEditorView, UnityRecipeCard, UnityRoom, UnitySchedule, UnityStageFrame, DiscordStatus, DiscordStepResult, DiscordRequestsView, ModelAliasesView, DiscordAliasItem, SavingsReceipt, WeeklyReceipt, ReceiptImageSaved } from "./types";
@@ -214,6 +215,19 @@ export async function focusWorkspaceWindow(): Promise<void> {
 }
 
 export class JarvisClient {
+  prepareMode(mode: WorkspaceMode, client_id: string, sequence: number, scope: string) {
+    return this.request<{state: string}>("/v1/engine/prepare-mode", {
+      method: "POST", body: JSON.stringify({mode, client_id, sequence, scope}),
+    });
+  }
+
+  firstVisible(mode: WorkspaceMode, client_id: string, sequence: number, job_id: string,
+               kind: "tool" | "answer", elapsed_ms: number) {
+    return this.request<{recorded: boolean}>("/v1/engine/first-visible", {
+      method: "POST", body: JSON.stringify({mode, client_id, sequence, job_id, kind, elapsed_ms}),
+    });
+  }
+
   private socket: WebSocket | null = null;
   private reconnectTimer = 0;
   private reconnectAttempt = 0;
@@ -998,6 +1012,23 @@ eceipts` 에 저장한다 — 경로는 백엔드가 정한다. */
     }
   }
 
+  // ── 「폴더」 칸 (12-07 · 읽기 전용 · `file_browser.py`) ──────────────────────────────
+  /** 프로젝트 폴더의 한 층. `jobId` 를 주면 그 판에 손자리가 고친 · 새로 만든 파일에 표시가 붙는다. */
+  listFiles(root: string, path = "", jobId = ""): Promise<FolderListing> {
+    const query = `root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}&job_id=${encodeURIComponent(jobId)}`;
+    return this.request(`/v1/files/list?${query}`, { method: "GET" });
+  }
+
+  previewFile(root: string, path: string, jobId = ""): Promise<FilePreview> {
+    const query = `root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}&job_id=${encodeURIComponent(jobId)}`;
+    return this.request(`/v1/files/preview?${query}`, { method: "GET" });
+  }
+
+  /** 이 PC 의 기본 앱으로 열기 · 탐색기에서 짚기. */
+  openFileOnPc(root: string, path: string, reveal = false): Promise<{ ok: boolean; error?: string }> {
+    return this.request("/v1/files/open", { method: "POST", body: JSON.stringify({ root, path, reveal }) });
+  }
+
   // ── 「문제 보내기」 (2026-09-29) — 미리보기 번호의 내용만 보낸다(problem_report.py). ──
   reportPreview(jobId = ""): Promise<{ id: string; text: string; to: string }> {
     return this.request(`/v1/report/preview?job_id=${encodeURIComponent(jobId)}`, { method: "GET" });
@@ -1080,6 +1111,26 @@ eceipts` 에 저장한다 — 경로는 백엔드가 정한다. */
   /** 확장 미리보기(12-01 · 정적 검사뿐 · 확장 실행 0회). */
   getExtensionPreviews(): Promise<import("./workspace/ExtensionsSection").ExtensionPreviews> {
     return this.request("/v1/extensions/previews", { method: "GET" }, true);
+  }
+
+  /** 이 PC 에서 확장 가두개를 잰다(12-03 · 대조군과 짝지은 탐침 · 몇 초). */
+  measureExtensionIsolation(): Promise<{ isolation_proven: boolean; reason: string }> {
+    return this.request("/v1/extensions/isolation", { method: "POST" }, true);
+  }
+
+  /** 가둔 상자 안에서 확장을 시험한다(initialize · 도구 목록 · 견본 검사). 증명 전엔 409. */
+  trialExtension(extensionId: string, version: string): Promise<import("./workspace/ExtensionsSection").ExtensionTrial> {
+    return this.request("/v1/extensions/trial", { method: "POST", body: JSON.stringify({ extension_id: extensionId, version }) }, true);
+  }
+
+  /** 그 PC 모델로 N번(기본 5) 확장을 실제로 써 보게 한다 — 뒤에서 돌고 결과는 미리보기 목록의 model_check 로 온다. */
+  modelCheckExtension(extensionId: string, version: string): Promise<{ ok: boolean; running: boolean }> {
+    return this.request("/v1/extensions/model-check", { method: "POST", body: JSON.stringify({ extension_id: extensionId, version }) }, true);
+  }
+
+  /** 허용 취소는 권한을 줄이는 일이라 토큰으로 된다(허용은 앱 창 클릭으로만 — `extension_allow` 명령). */
+  revokeExtension(extensionId: string, version: string): Promise<{ ok: boolean; removed: boolean }> {
+    return this.request("/v1/extensions/revoke", { method: "POST", body: JSON.stringify({ extension_id: extensionId, version }) }, true);
   }
 
   /** 바깥 검색(검색만 업체에 맡김 · 결과 페이지는 이 PC 크롬) 상태 — 백엔드 `external_search.status` (12-01). */
@@ -1193,11 +1244,17 @@ eceipts` 에 저장한다 — 경로는 백엔드가 정한다. */
    * 브라우저 무대 — `after` 보다 새 장을 **기다렸다가** 받는다(롱 폴). 새 장이 없으면 `blob: null`.
    * 던지지 않는다: 무대는 못 받은 이유(`status`)를 보고 예전 스크린샷 길로 돌아간다.
    */
-  async getLiveFrame(after: number, waitSec = 1): Promise<LiveFrame> {
+  async getLiveFrame(after: number, waitSec = 1, paint?: { generation: string; seq: number; ms: number }): Promise<LiveFrame> {
     const empty: LiveFrame = { blob: null, seq: after, width: 0, height: 0, url: "", status: "", control: false, releaseIn: 0 };
     if (!this.bootstrap.controlToken) return { ...empty, status: "no_token" };
     try {
-      const response = await fetch(`${this.bootstrap.baseUrl}/v1/browser/live?after=${after}&wait=${waitSec}`, {
+      const query = new URLSearchParams({ after: String(after), wait: String(waitSec) });
+      if (paint) {
+        query.set("generation", paint.generation);
+        query.set("painted", String(paint.seq));
+        query.set("paint_ms", String(paint.ms));
+      }
+      const response = await fetch(`${this.bootstrap.baseUrl}/v1/browser/live?${query}`, {
         headers: { "X-JARVIS-TOKEN": this.bootstrap.controlToken },
         cache: "no-store",
       });
@@ -1205,6 +1262,7 @@ eceipts` 에 저장한다 — 경로는 백엔드가 정한다. */
       const base = {
         ...empty,
         status: header("X-Live-Status"),
+        generation: response.headers.has("X-Live-Generation") ? header("X-Live-Generation") : undefined,
         control: header("X-Live-Control") === "1",
         releaseIn: Number(header("X-Live-Release-In") || 0),
       };
@@ -1238,12 +1296,12 @@ eceipts` 에 저장한다 — 경로는 백엔드가 정한다. */
     return this.request("/v1/browser/live/tab", { method: "POST", body: JSON.stringify({ action, id, url }) });
   }
 
-  liveDialog(accept: boolean, text = ""): Promise<{ ok: boolean }> {
-    return this.request("/v1/browser/live/dialog", { method: "POST", body: JSON.stringify({ accept, text }) });
+  liveDialog(accept: boolean, text = "", generation?: string): Promise<{ ok: boolean }> {
+    return this.request("/v1/browser/live/dialog", { method: "POST", body: JSON.stringify({ accept, text, generation }) });
   }
 
-  liveFiles(paths: string[]): Promise<{ ok: boolean; cancelled?: boolean }> {
-    return this.request("/v1/browser/live/files", { method: "POST", body: JSON.stringify({ paths }) });
+  liveFiles(paths: string[], generation?: string): Promise<{ ok: boolean; cancelled?: boolean }> {
+    return this.request("/v1/browser/live/files", { method: "POST", body: JSON.stringify({ paths, generation }) });
   }
 
   liveControl(action: "take" | "release", reason = "button"): Promise<{ ok: boolean; active: boolean }> {

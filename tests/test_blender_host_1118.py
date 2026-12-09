@@ -107,10 +107,12 @@ def test_gpl_scripts_never_import_our_code() -> None:
         assert "alture_jarvis" not in re.sub(r"(?m)#.*$", "", text), script.name
 
 
+# 12-09 일부러 바꿈(test_animator_rigs_1209): 따라가는 뼈대 고르기 · 뼈가 가리키는 축 재기 · 블로킹은 새 동작에 · 위팔 벌림(공통에 math) · 손님 판 주석에서 캐릭터 · 사람 이름 뺌.
+# 옛 값 READ 50fa91e282d5 · FIX d7693c294c31 · BLOCK 61dd1d364dda — 엄마 파일 4개에서 옛 · 새 키 자리 자세 차 0.00001 이하.
 @pytest.mark.parametrize("text, want", [
-    ("READ_PY", "50fa91e282d5"),
-    ("WRITE_FIX_PY", "d7693c294c31"),
-    ("BLOCK_PY", "61dd1d364dda"),
+    ("READ_PY", "74c2904d1a49"),
+    ("WRITE_FIX_PY", "7792671bd3d2"),
+    ("BLOCK_PY", "490f848852f6"),
 ])
 def test_moved_animator_scripts_are_byte_identical(text: str, want: str) -> None:
     assert hashlib.sha256(getattr(bb, text).encode("utf-8")).hexdigest()[:12] == want

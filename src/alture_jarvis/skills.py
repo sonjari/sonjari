@@ -780,6 +780,12 @@ SKILL_TRIGGERS_KO: dict[str, tuple[str, ...]] = {
         "페이지 만들", "페이지를 만들", "화면 만들", "화면 하나 만들", "화면을 만들",
         "대시보드 화면", "ui 만들", "퍼블리싱",
     ),
+    # ★ 2026-12-07 대표 「three.js 스킬도 디폴트로 · 디자인 스킬이랑 결합」. 「3D 애니메이션」은 블렌더 · 3D 팩 일에도 걸려 넣지 않는다 —
+    #   웹 페이지에만 쓰는 말로만 붙인다. 디자인(무엇을 보여 줄지)은 frontend-design 이, 움직이게 하는 법은 이 스킬이 맡는다.
+    "threejs-motion": (
+        "three.js", "threejs", "three js", "쓰리js", "쓰리 js", "webgl", "웹gl", "웹지엘",
+        "3d 배경", "페이지에 3d", "웹 3d", "웹페이지 3d", "3d 랜딩",
+    ),
     # ── 마케팅 ────────────────────────────────────────────────────────────
     # ★ 「헤드라인」 하나로는 「헤드라인 **기사** 제목 3개」(뉴스 조사)까지 카피라이팅이 됐다(2026-09-23 밤).
     "copywriting": ("카피", "문구", "소개글", "랜딩", "상세페이지", "헤드라인 문구", "헤드라인 카피", "헤드라인을",
@@ -995,6 +1001,7 @@ SKILL_TRIGGERS_EN: dict[str, tuple[str, ...]] = {
         "frontend design", "ui design", "web design", "screen design", "landing page", "single page", "demo page",
         "about page", "build a page", "make a page", "build a screen", "dashboard screen", "build the ui",
     ),
+    "threejs-motion": ("three.js", "threejs", "three js", "webgl", "3d background", "3d hero", "3d landing"),
     "copywriting": (
         "copywriting", "the copy", "copy for", "marketing copy", "ad copy", "wording", "tagline", "slogan",
         "headline", "headlines", "detail page", "promo text", "intro text",
