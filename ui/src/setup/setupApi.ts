@@ -794,6 +794,8 @@ export interface EngineRequirements {
   free_commit_gib: number | null;
   disk_free: number;
   blockers: string[];
+  /** 커밋 부족일 때만: 가상 메모리 꺼짐 · 크기 고정 · 시스템 관리 (12-10) */
+  pagefile?: "off" | "fixed" | "auto" | null;
 }
 
 export interface EngineTuning {
@@ -915,6 +917,7 @@ export interface SetupApi {
   engineProgress?(): Promise<EngineProgress>;
   engineAssets?(action: "start" | "cancel"): Promise<EngineAssets>;
   engineDeleteAssets?(): Promise<EngineStatus>;
+  enginePagefileSettings?(): Promise<{opened: boolean}>;
   engineSkipWizard?(modelKey: string): Promise<EngineTuning & {ok: boolean}>;
   connectionTargets(): Promise<{ targets: ConnectionTarget[] }>;
   connectionReceipts(): Promise<{ receipts: ConnectionReceipt[] }>;
@@ -1041,6 +1044,7 @@ export function createSetupApi(bootstrap: BackendBootstrap): SetupApi {
     engineStatus: () => call("/v1/engine"),
     engineAssets: action => call("/v1/engine/assets", {method: "POST", body: JSON.stringify({action})}),
     engineDeleteAssets: () => call("/v1/engine/assets", {method: "DELETE"}),
+    enginePagefileSettings: () => call("/v1/engine/pagefile-settings", {method: "POST"}),
     engineSkipWizard: model_key => call("/v1/setup/benchmark", {method: "POST", body: JSON.stringify({model_key, skip_wizard:true})}),
     setEngine: (enabled, wizard_tune) => call("/v1/engine", {method: "POST", body: JSON.stringify({enabled, wizard_tune})}),
     engineProgress: () => call("/v1/engine/progress"),

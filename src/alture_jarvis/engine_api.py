@@ -88,6 +88,13 @@ def _recent_visible(path):
     return recent
 
 
+def _safe_pagefile_state():
+    try:
+        return er.pagefile_state()
+    except Exception:  # noqa: BLE001 — 안내용이라 못 읽으면 없음
+        return None
+
+
 def device_memory():
     cmd = ["nvidia-smi", "-i", setting("JARVIS_LLAMA_GPU", "0"),
            "--query-gpu=name,memory.total,memory.used", "--format=csv,noheader,nounits"]
@@ -201,7 +208,9 @@ class EngineSettings:
                 "free_commit_gib": round(commit, 1) if commit is not None else None,
                 "min_ram_gib": min((p.min_ram_gib for p in tiers), default=10),
                 "min_commit_gib": min((p.min_commit_gib or p.min_ram_gib for p in tiers), default=9),
-                "disk_free": assets["disk_free"], "blockers": blockers}
+                "disk_free": assets["disk_free"], "blockers": blockers,
+                # 12-10: 커밋 부족일 때 화면이 「가상 메모리 꺼짐 · 고정 · 자동」에 맞춰 다음 한 걸음을 말하고 설정 창을 연다.
+                "pagefile": _safe_pagefile_state() if "commit" in blockers else None}
 
     def download(self, action):
         if sys.platform != "win32" or self.runtime.setup_service.is_satellite:
@@ -496,6 +505,14 @@ def create_app(config=None, *, start_services=True):
     @app.delete("/v1/engine/assets", dependencies=[Depends(require_token)])
     def delete_engine_assets():
         return control.delete_assets()
+
+    @app.post("/v1/engine/pagefile-settings", dependencies=[Depends(require_token)])
+    def open_pagefile_settings():
+        # 12-10: 「커밋 여유 부족」에서 윈도우 가상 메모리 설정 창만 연다(바꾸는 건 사람).
+        try:
+            return {"opened": bool(er.open_pagefile_settings())}
+        except OSError:
+            return {"opened": False}
 
     @app.get("/v1/engine/progress", dependencies=[Depends(require_token)])
     def engine_progress():

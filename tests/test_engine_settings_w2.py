@@ -14,7 +14,8 @@ def test_catalog_wire_and_engine_card():
     from alture_jarvis.model_catalog import CATALOG, by_key, by_tag
     # 12-07: Ollama Qwen4 시험판(새 줄)은 빼고 잰다 — 기존 줄의 화면 데이터가 그대로인지는 같은 지문으로 계속 잠근다.
     old = [m.public() for m in CATALOG if m.key not in (KEY, "qwen4-35b-a3b-ollama")]
-    assert hashlib.sha256(json.dumps(old, ensure_ascii=False).encode()).hexdigest() == "fdef1f481ab9594871efd7b848e4c30c7f05f25b028dba5a3e2fc13b85837cba"
+    # 12-10: 화면 응답에서 「출처」를 비웠다(개발 PC 경로가 손님 화면에 보임 · 지인 PC) — 바뀐 칸은 sources 하나뿐(git diff 확인).
+    assert hashlib.sha256(json.dumps(old, ensure_ascii=False).encode()).hexdigest() == "9352b1d201da29e5eb491d24c4ecaca3a8001d98874fca2c9d51afbb06f95f94"
     q = by_key(KEY)
     assert q.engine == q.public()["engine"] == "llamacpp"
     assert q.status == "verified" and q.public()["primary"] is True

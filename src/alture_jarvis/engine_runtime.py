@@ -10,6 +10,7 @@ import logging
 import os
 import platform
 import re
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -261,6 +262,97 @@ def profile_problem(profile, total, used, ram_gib, commit_gib):
     return None
 
 
+#: 가상 메모리가 늘어날 몫을 셀 때 그 드라이브에 남겨 둘 빈자리(모델 받기 · 앞부분 저장본 몫) — 12-10.
+PAGEFILE_DISK_RESERVE_GIB = 10.0
+_MEMORY_MANAGEMENT_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management"
+
+
+def paging_files():
+    """레지스트리 `PagingFiles` 를 읽는다 → [(드라이브, 최대 MiB 또는 None=시스템 관리)] · 페이지 파일 없음 [] · 못 읽음 None.
+
+    값 꼴(윈도우): `?:\\pagefile.sys`(모든 드라이브 자동 관리) · `C:\\pagefile.sys 0 0`(그 드라이브 시스템 관리) ·
+    `C:\\pagefile.sys 4096 8192`(처음 · 최대 MiB 고정).
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _MEMORY_MANAGEMENT_KEY) as key:
+            value, _kind = winreg.QueryValueEx(key, "PagingFiles")
+    except OSError:
+        return None
+    return parse_paging_files(value)
+
+
+def parse_paging_files(value):
+    """`PagingFiles` 값 → [(드라이브, 최대 MiB 또는 None=시스템 관리)]."""
+    entries = []
+    for line in value if isinstance(value, (list, tuple)) else [value]:
+        parts = str(line or "").split()
+        if not parts:
+            continue
+        path = parts[0]
+        if path.startswith("?:"):
+            entries.append((os.environ.get("SystemDrive", "C:"), None))
+            continue
+        sizes = [int(p) for p in parts[1:3] if p.isdigit()]
+        entries.append((path[:2], None if len(sizes) < 2 or sizes[1] == 0 else sizes[1]))
+    return entries
+
+
+def pagefile_state(entries=None):
+    """화면 안내용 가상 메모리 상태 — "off"(없음) · "fixed"(크기 고정) · "auto"(시스템 관리) · None(못 읽음 · 윈도우 아님)."""
+    entries = paging_files() if entries is None else entries
+    if entries is None:
+        return None
+    if not entries:
+        return "off"
+    return "auto" if any(max_mib is None for _drive, max_mib in entries) else "fixed"
+
+
+def open_pagefile_settings():
+    """윈도우 「성능 옵션」 창을 연다(12-10 대표 「설정을 띄워 주자」). 여는 것만 한다 — 바꾸는 건 사람이 그 창에서
+    (바꿀 때만 윈도우가 관리자 권한을 묻는다). 손자리가 시스템 설정을 몰래 바꾸지 않는다."""
+    if sys.platform != "win32":
+        return False
+    windir = os.environ.get("SystemRoot", r"C:\Windows")
+    exe = Path(windir) / "System32" / "SystemPropertiesPerformance.exe"
+    if not exe.is_file():
+        return False
+    # 콘솔 창만 숨긴다 — 성능 옵션은 GUI 창이라 그대로 뜬다.
+    subprocess.Popen([str(exe)], close_fds=True,  # noqa: S603 — 고정 경로의 윈도우 기본 프로그램
+                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return True
+
+
+def pagefile_growth_gib(physical_gib, current_pagefile_gib, entries=None, disk_usage=None):
+    """윈도우가 커밋이 모자랄 때 페이지 파일을 알아서 늘려 줄 수 있는 몫(GiB) — 12-10 지인 PC(램 64GB · 5080) 「커밋 여유 부족」.
+
+    예전엔 「지금 한도 − 지금 예약」만 봐서, 가상 메모리가 자동 관리라 실제로는 켜질 PC 도 막았다. 시스템 관리 최대치는
+    마이크로소프트 규칙대로 max(램 × 3, 4GB) 를 드라이브 크기의 1/8 로 묶은 값, 고정이면 적힌 최대치. 어느 쪽이든 그 드라이브의
+    빈자리(− `PAGEFILE_DISK_RESERVE_GIB`)를 넘지 않는다. 페이지 파일이 없거나 못 읽으면 0 — 그땐 예전처럼 지금 여유만 본다.
+    """
+    entries = paging_files() if entries is None else entries
+    if not entries:
+        return 0.0
+    usage_of = disk_usage or shutil.disk_usage
+    ceiling = free = 0.0
+    seen = set()
+    for drive, max_mib in entries:
+        if drive.upper() in seen:
+            continue
+        seen.add(drive.upper())
+        try:
+            usage = usage_of(drive + "\\")
+        except OSError:
+            continue
+        volume_gib = usage.total / 1024**3
+        ceiling += (min(max(3 * physical_gib, 4.0), volume_gib / 8) if max_mib is None else max_mib / 1024)
+        free += max(0.0, usage.free / 1024**3 - PAGEFILE_DISK_RESERVE_GIB)
+    return max(0.0, min(ceiling - current_pagefile_gib, free))
+
+
 def memory_room():
     ram = psutil.virtual_memory().available / 1024**3
     if sys.platform != "win32":
@@ -277,7 +369,15 @@ def memory_room():
     info.cb = ctypes.sizeof(info)
     if not winapi.psapi.GetPerformanceInfo(ctypes.byref(info), info.cb):
         raise OSError("Windows 커밋 여유를 확인하지 못했습니다")
-    return ram, (info.commit_limit - info.commit_total) * info.page_size / 1024**3
+    page = info.page_size / 1024**3
+    commit_now = (info.commit_limit - info.commit_total) * page
+    # 12-10: 지금 한도에 윈도우가 페이지 파일을 늘려 줄 몫을 더한다(`pagefile_growth_gib`) — 「지금 한도」만 보면 너무 깐깐하다.
+    current_pagefile = max(0.0, (info.commit_limit - info.physical_total) * page)
+    try:
+        growth = pagefile_growth_gib(info.physical_total * page, current_pagefile)
+    except Exception:  # noqa: BLE001 — 셈이 틀어지면 예전처럼 지금 여유만 본다
+        growth = 0.0
+    return ram, commit_now + growth
 
 
 def cuda_details():

@@ -55,6 +55,13 @@ const requirementLabels: Record<string, string> = {
   files_missing: "엔진을 쓰려면 먼저 파일을 받아 주세요.",
 };
 
+// 12-10: 「커밋 여유 부족」일 때 가상 메모리 상태에 맞춘 다음 한 걸음(지인 PC · 램 64GB · RTX 5080).
+const pagefileHints: Record<"off" | "fixed" | "auto", string> = {
+  off: "이 PC는 가상 메모리(페이지 파일)가 꺼져 있습니다. 자동 관리로 켜면 엔진을 쓸 수 있습니다.",
+  fixed: "이 PC는 가상 메모리 크기가 작게 고정되어 있습니다. 자동 관리로 바꾸면 엔진을 쓸 수 있습니다.",
+  auto: "가상 메모리는 자동 관리입니다. 디스크 여유가 모자라거나 다른 앱이 메모리를 많이 잡고 있습니다. 큰 앱을 닫고 다시 눌러 보세요.",
+};
+
 function tuningReason(tuning: EngineTuning) {
   switch (tuning.reason) {
     case "interrupted": return t("측정을 멈췄습니다. 기본 설정을 씁니다.");
@@ -361,9 +368,15 @@ export function EngineSection({ api, children, onChanged, onStatus, wizard = fal
         <small>{t("여유 RAM {0}GiB · 커밋 여유 {1}GiB 필요", requirements.min_ram_gib, requirements.min_commit_gib)}</small>
         {needsFiles && <small>{t("현재 디스크 여유 {0}GB", gb(requirements.disk_free))}</small>}
         {requirements.blockers.map(reason => <small key={reason} className="engine-warn">{t(requirementLabels[reason] ?? reason)}</small>)}
+        {requirements.blockers.includes("commit") && <>
+          {requirements.pagefile && <small>{t(pagefileHints[requirements.pagefile])}</small>}
+          {api.enginePagefileSettings && <button type="button" className="model-row-btn" onClick={() => {
+            void api.enginePagefileSettings?.().catch(() => undefined);
+          }}>{t("가상 메모리 설정 열기")}</button>}
+          <small>{t("성능 옵션 → 고급 → 가상 메모리 「변경」에서 「모든 드라이브에 대한 페이징 파일 크기 자동 관리」를 켜고 다시 시작하세요.")}</small>
+        </>}
       </>}
-      {model.sources?.length ? <details><summary>{t("측정 출처")}</summary>
-        {model.sources.map(source => <small key={source}>{source}</small>)}</details> : null}
+      {/* 12-10: 「측정 출처」(개발 PC 경로 · 내부 문서 이름)는 손님 화면에 그리지 않는다 — 지인 PC 사진에서 드러남. */}
       {needsFiles && api.engineAssets && <details><summary>{t("다운로드 라이선스")}</summary>
         <small>
           <a href="https://github.com/ggml-org/llama.cpp/blob/59b716523/LICENSE" target="_blank" rel="noreferrer">llama.cpp MIT</a>

@@ -122,7 +122,8 @@ class CatalogModel:
             "roles": list(self.roles),
             "vision": self.vision,
             "blurb": self.blurb,
-            "sources": list(self.sources),
+            # 12-10: 출처(개발 PC 경로 · 내부 문서 이름 · 「부산 노트북」 같은 기기 이름)는 손님 화면으로 보내지 않는다 — 추적은 코드 안에서.
+            "sources": [],
             "status": self.status,
             "license": self.license,
             "evidence": list(self.evidence),
@@ -168,6 +169,8 @@ QWEN4 = CatalogModel(
                   ("13/13", "모의 창고 작업표 · 선택 순서와 최종 보관번호 확인 · 1회"),
                   ("10/10", "동시성 버그 수정 한 과제 · 기존 시험 3개와 독립 시험 7개")),
     caution="한국어 답에 한자가 섞인 사례가 있습니다. 그림 속 짧은 문자는 두 장 중 한 장을 정확히 읽었습니다.",
+    # 12-10: 측정 원기록(개발 PC 경로)은 추적용으로 여기 남기되, 손님 화면 응답(`public`)에는 싣지 않는다 — 지인 PC 사진에서
+    #   「측정 출처」에 D:\models\qwen4\... 와 내부 문서 이름이 그대로 보였다.
     sources=(r"D:\models\qwen4\g3.txt J1/J2", r"D:\models\qwen4\h.txt H1/H2",
              r"D:\models\qwen4\moec.txt M2", r"D:\models\qwen4\lc.txt L1", r"D:\models\qwen4\warm1\w2.txt",
              "docs/인수인계_2026-12-05_코덱스_엔진.ko.md"),
