@@ -58,12 +58,27 @@ def test_unknown_best_never_judges(tmp_path):
 
 def test_receipt_feeds_only_cold_big_reads(tmp_path):
     b = bridge(tmp_path)
-    b.receipt({"_upstream_mono": 1.0, "status": "ok", "prompt_n": 30000, "cache_n": 29000, "prefill_s": 0.5})
+    # llama.cpp 의 prompt_n 은 「새로 읽은 몫」 · cache_n 은 기억에서 꺼낸 몫(12-09 운영 실측 34 = 21 + 13).
+    b.receipt({"_upstream_mono": 1.0, "status": "ok", "prompt_n": 1000, "cache_n": 29000, "prefill_s": 0.5})
     b.receipt({"_upstream_mono": 2.0, "status": "skipped", "prompt_n": 30000, "cache_n": 0, "prefill_s": 1.0})
     assert b.best_read_rate == 0.0 and len(b.spans) == 2
     b.receipt({"_upstream_mono": 3.0, "status": "ok", "prompt_n": 24000, "cache_n": 0, "prefill_s": 8.0})
     assert b.best_read_rate == 3000.0
     assert "_upstream_mono" not in (tmp_path / "engine_calls.jsonl").read_text(encoding="utf8")
+
+
+def test_big_read_on_a_deep_conversation_still_counts(tmp_path, monkeypatch):
+    """12-10: 새로 읽은 몫은 prompt_n 그대로다. 예전 셈(prompt_n − cache_n)은 기억 몫이 크면 음수가 되어
+    운영 영수증 2,798건 중 2,337건에서 음수 · 큰 읽기 203건을 판정에서 놓쳤다(12-04 23:50 · 9,169토큰 23.5초 · 기억 75,214)."""
+    from alture_jarvis import engine_bridge
+    ends = iter([9.0, 44.0, 85.0])   # 영수증마다 끝 시각 — 세 읽기가 서로 겹치지 않게
+    monkeypatch.setattr(engine_bridge.time, "monotonic", lambda: next(ends))
+    b = bridge(tmp_path)
+    b.receipt({"_upstream_mono": 1.0, "status": "ok", "prompt_n": 24000, "cache_n": 0, "prefill_s": 8.0})
+    b.receipt({"_upstream_mono": 20.0, "status": "ok", "prompt_n": 9169, "cache_n": 75214, "prefill_s": 23.5})
+    b.receipt({"_upstream_mono": 60.0, "status": "ok", "prompt_n": 9500, "cache_n": 80000, "prefill_s": 24.0})
+    assert [s[2][0] for s in b.spans if s[2]] == [24000, 9169, 9500]
+    assert b.stale_reads() is True
 
 
 def test_monitor_relaunches_a_stale_engine_only_when_idle_and_not_as_a_failure(tmp_path, monkeypatch):

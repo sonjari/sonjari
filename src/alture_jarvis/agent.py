@@ -8570,6 +8570,10 @@ class BrowserAgent:
         public_read = name.startswith("browser_") and public_page(page_url)
         if (name != "browser_search" or evidence.get("search_route") != "external") and not public_read:
             extend_private_material(content, followup)
+        if observation.get("ok") is False:
+            # 12-10: 엔진 짧은 설명 판이면 실패한 도구의 긴 설명을 결과 끝에 한 번 붙인다(목록은 판 내내 그대로 · `cold_cowork`).
+            from .cold_cowork import failure_help
+            content += failure_help(job_id, reply_tool or name)
         messages.append(
             {
                 "role": "tool",
@@ -10684,7 +10688,7 @@ class BrowserAgent:
                 from .cold_cowork import cowork_surface
                 model_tools = cowork_surface(
                     self.config, model_tools, role=model_role, planned=planned_action_tools,
-                    requested=requested_tools, route_denied=route_hands, steps=steps,
+                    requested=requested_tools, route_denied=route_hands, steps=steps, job_id=job_id,
                 )
                 if mac_kind:
                     if self._mac_full_surface is None:

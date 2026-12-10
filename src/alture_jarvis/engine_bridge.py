@@ -649,7 +649,9 @@ class EngineBridge:
         # 엔진에 실제로 보낸 구간만 적는다 — 같은 부르기 앞의 되살리기는 `action` 이 따로 적는다(제 되살리기와 겹쳤다고 빼지 않게).
         upstream_at = row.pop("_upstream_mono", None)
         if isinstance(upstream_at, (int, float)):
-            fresh = (row.get("prompt_n") or 0) - (row.get("cache_n") or 0)
+            # 12-10: llama.cpp 의 prompt_n 이 곧 「새로 읽은 몫」이다(cache_n 은 따로 · 12-09 실측 34 = 21 + 13).
+            #   예전 셈(prompt_n − cache_n)은 운영 영수증 2,798건 중 2,337건에서 음수 · 큰 읽기 203건을 놓쳤다.
+            fresh = row.get("prompt_n") or 0
             seconds = row.get("prefill_s") or 0
             read = ((fresh, seconds) if row.get("status") == "ok" and fresh >= STALE_READ_TOKENS and seconds > 0
                     else None)

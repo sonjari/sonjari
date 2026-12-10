@@ -50,6 +50,29 @@ def test_error_restores_original_surface_for_rest_of_task(inputs):
     assert offer(config, tools, steps=[{"ok": False}, {"ok": True}]) is tools
 
 
+def test_a_job_keeps_its_first_surface_through_errors_and_new_denials(inputs):
+    """12-10: 판 도중 목록 글이 바뀌면 Qwen 틀은 대화 전체를 다시 읽는다(12-09 운영 · 같은 도구 수 · 설명만 바뀐 걸음 20초 · 15초 · 14초).
+    실패가 있어도, 막힌 도구가 걸음마다 바뀌어도 판 안에서는 첫 걸음의 목록 글을 그대로 쓴다."""
+    config, tools = inputs
+    first = offer(config, tools, job_id="job-a")
+    assert offer(config, tools, job_id="job-a", steps=[{"ok": False}]) is first
+    assert offer(config, tools, job_id="job-a", route_denied={"browser_open"}, steps=[{"ok": True}]) is first
+    other = offer(config, tools, job_id="job-b", route_denied=None)
+    assert [t["function"]["name"] for t in other] == [t["function"]["name"] for t in tools]
+    # 들어온 도구가 달라지면(목록 자체가 바뀜) 다시 만든다 — 그땐 어차피 앞부분이 바뀐다.
+    assert offer(config, tools[:2], job_id="job-a", route_denied=None) is not first
+
+
+def test_failed_tool_gets_its_full_description_once_after_the_result(inputs):
+    config, tools = inputs
+    offer(config, tools, job_id="job-c")
+    note = cold_cowork.failure_help("job-c", "browser_open")
+    assert note.startswith("\n\n[이 도구의 전체 설명]") and tools[0]["function"]["description"].strip() in note
+    assert cold_cowork.failure_help("job-c", "browser_open") == ""          # 판마다 한 번
+    assert cold_cowork.failure_help("job-c", "local_read_text_file") == ""  # 처음부터 긴 설명으로 보낸 도구
+    assert cold_cowork.failure_help("job-none", "browser_open") == ""       # 짧은 설명 판이 아님
+
+
 def test_code_other_engine_and_opt_out_preserve_original(inputs, monkeypatch):
     config, tools = inputs
     assert offer(config, tools, role="code") is tools

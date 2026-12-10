@@ -159,6 +159,8 @@ def test_assets_endpoint_is_authenticated_and_cancel_calls_worker(tmp_path, monk
     cfg = JarvisConfig(runtime_root=tmp_path, data_dir=tmp_path/"data", output_dir=tmp_path/"out", control_token="fixture")
     app = engine_api.create_app(cfg, start_services=False)
     worker = app.state.desktop_engine.assets
+    # 12-10: 깃허브 시험기는 디스크 여유가 모델 받기 몫보다 작아 받기 전 조건(disk_space)에 막혔다.
+    monkeypatch.setattr(worker, "disk_free", lambda: 10**13)
     start, cancel = Mock(return_value={"status":"downloading"}), Mock(return_value={"status":"cancelling"})
     monkeypatch.setattr(worker, "start", start)
     monkeypatch.setattr(worker, "cancel", cancel)

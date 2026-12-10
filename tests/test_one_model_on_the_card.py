@@ -57,7 +57,9 @@ def _methods_that_load_a_model() -> dict[str, ast.FunctionDef]:
         #   `_wait_out_transient_404`  `/api/ps` 로 보기만 하고 기다린다
         #   `prime_front`         **이미 올라가 있는 우리 모델에만** 보낸다(2026-10-10). 자리를 비우면 안 되는 길이다 —
         #                         남의 모델을 밀어내지 않는 것이 약속이라, 올라가 있지 않으면 아무것도 안 보낸다(아래 시험이 붙든다).
-        if node.name in {"_make_room_for", "_wait_out_transient_404", "prime_front"}:
+        #   `_wait_for_engine_ready`  PC 안 엔진 다리에만 빈 대화를 보낸다(12-10) — 다리는 빈 대화에 준비 여부만 답하고
+        #                         모델을 올리지 않는다. 다리가 아니면(진짜 Ollama 면 빈 대화가 모델을 올린다) 아무것도 안 보낸다.
+        if node.name in {"_make_room_for", "_wait_out_transient_404", "prime_front", "_wait_for_engine_ready"}:
             continue
         out[node.name] = node
     return out

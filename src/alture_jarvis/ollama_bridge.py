@@ -91,10 +91,27 @@ def to_openai_messages(messages: Iterable[dict[str, Any]]) -> list[dict[str, Any
     out: list[dict[str, Any]] = []
     pending: list[str] = []
     turn = 0
+    # 12-10: OpenAI 말에서 그림은 사용자 말에만 실린다. 도구 결과 · 도우미 · 시스템 말에 붙은 그림은 예전엔 말없이 떨어졌다
+    #   (Ollama 는 받는다) — 모아 뒀다가 도구 결과 묶음이 끝난 뒤 사용자 말 하나로 싣는다(묶음 중간에 끼우면 짝이 깨진다).
+    carried: list[str] = []
+
+    def flush_carried() -> None:
+        if carried:
+            out.append({"role": "user", "content": [{"type": "text", "text": "[앞 결과의 그림]"}]
+                        + [{"type": "image_url", "image_url": {"url": image_url(b)}} for b in carried]})
+            carried.clear()
+
     for message in messages:
         role = str(message.get("role") or "user")
         content = message.get("content")
         text = content if isinstance(content, str) else ("" if content is None else json.dumps(content, ensure_ascii=False))
+        if role != "user":
+            extra = [str(b) for b in message.get("images") or [] if b]
+        else:
+            extra = []
+        if role != "tool":
+            flush_carried()
+        carried.extend(extra)
         if role == "assistant":
             turn += 1
             item: dict[str, Any] = {"role": "assistant", "content": text}
@@ -126,6 +143,7 @@ def to_openai_messages(messages: Iterable[dict[str, Any]]) -> list[dict[str, Any
             out.append({"role": role, "content": parts})
         else:
             out.append({"role": role if role in ("system", "user") else "user", "content": text})
+    flush_carried()
     return out
 
 

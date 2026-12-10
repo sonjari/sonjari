@@ -382,6 +382,32 @@ class _StreamCut(RuntimeError):
     """
 
 
+class _EngineRestarting(RuntimeError):
+    """PC 안 엔진(llama.cpp)이 다시 뜨는 중이다 (12-10 · 엔진 해자 문서 5절).
+
+    Ollama 는 모델을 다시 올리는 동안 요청을 붙잡고 기다려 준다. 엔진 다리는 위쪽이 안 받으면 까닭 없는 502
+    「engine request failed」나 503 「engine unavailable」을 돌려주고, 다리 자체가 다시 뜨는 중이면 연결이 안 된다.
+    예전엔 그 자리에서 판이 죽었다. 엔진이 준비될 때까지 기다렸다가(`_ENGINE_RESTART_WAIT_SEC`) 한 번 다시 보낸다.
+    까닭이 붙은 502(예: 창 넘침)는 여기 오지 않는다 — 그건 엔진이 살아서 거절한 것이다.
+    """
+
+
+#: 엔진이 다시 뜨는 데 걸리는 시간 — 12-10 08:34:15 백엔드 재시작 → 08:35:18 엔진 명령줄 · 그 뒤 모델 올림. 넉넉히 2분.
+_ENGINE_RESTART_WAIT_SEC = 120.0
+_ENGINE_RESTART_POLL_SEC = 3.0
+
+
+def _engine_restarting_reply(status: int, text: str) -> bool:
+    """다리가 「엔진이 지금 없다」고만 말한 답인가 — 엔진이 살아서 까닭을 붙여 거절한 것과 가른다."""
+    if status not in (502, 503):
+        return False
+    try:
+        error = str(json.loads(text).get("error") or "").strip()
+    except (ValueError, AttributeError):
+        return False
+    return error in ("engine request failed", "engine unavailable")
+
+
 class _Transient404(RuntimeError):
     """**지금만** 404 인 상태. 모델은 설치돼 있는데 러너가 잠깐 모른다고 한다.
 
@@ -986,6 +1012,33 @@ class OllamaClient:
         except Exception:
             return False          # 물어볼 수도 없으면 재시도하지 않는다
         return any(self._same_model(name, model) for name in names)
+
+    def _on_engine_bridge(self) -> bool:
+        """지금 PC 안 엔진(llama.cpp)의 다리로 부르고 있나 — `engine_runtime.configure` 가 주소를 다리로 바꾼다."""
+        try:
+            from .engine_bridge import BRIDGE_URL
+        except Exception:  # noqa: BLE001
+            return False
+        return str(self.config.ollama_base_url).rstrip("/") == str(BRIDGE_URL).rstrip("/")
+
+    def _wait_for_engine_ready(self) -> bool:
+        """엔진이 다시 뜰 때까지 기다린다(12-10). 다리는 빈 대화에 엔진이 준비됐으면 200, 아니면 503 을 준다
+        (`engine_bridge` 「engine unavailable」). 연결이 안 되면(다리도 다시 뜨는 중) 계속 기다린다. 준비되면 참.
+        ★ 진짜 Ollama 에 빈 대화를 보내면 모델을 올린다 — 다리가 아니면 아무것도 보내지 않는다(`test_one_model_on_the_card`)."""
+        if not self._on_engine_bridge():
+            return False
+        deadline = time.monotonic() + _ENGINE_RESTART_WAIT_SEC
+        probe = {"model": next(iter(self.config.model_roles.values()), ""), "messages": [], "stream": False}
+        while True:
+            try:
+                with httpx.Client(timeout=10.0) as client:
+                    if client.post(f"{self.config.ollama_base_url}/api/chat", json=probe).status_code == 200:
+                        return True
+            except httpx.HTTPError:
+                pass
+            if time.monotonic() + _ENGINE_RESTART_POLL_SEC > deadline:
+                return False
+            time.sleep(_ENGINE_RESTART_POLL_SEC)
 
     def _wait_out_transient_404(self, body: dict[str, Any]) -> None:
         """흐름을 열기 전에 **가벼운 한 번**으로 러너가 살아 있는지 본다.
@@ -2665,6 +2718,7 @@ class OllamaClient:
         #   않는다.
         runner_retried = False
         stream_retried = False
+        engine_waited = False
         for _attempt in range(_STREAM_404_RETRIES + 1):
             try:
                 with httpx.Client(verify=shared_verify(), timeout=timeout) as client:
@@ -2700,6 +2754,9 @@ class OllamaClient:
                             ):
                                 raise _Transient404(detail)
                             # ★ 실행기가 꺼진 것이 먼저다 — 그 글에는 옛 오류가 같이 실려 와서, 아래 검사들이 엉뚱한 이름을 붙인다.
+                            if (not engine_waited and _attempt < _STREAM_404_RETRIES and self._on_engine_bridge()
+                                    and _engine_restarting_reply(response.status_code, full_text)):
+                                raise _EngineRestarting(detail)
                             if runner_stopped(full_text):
                                 if not runner_retried and _attempt < _STREAM_404_RETRIES:
                                     raise _RunnerStopped(detail)
@@ -2844,6 +2901,19 @@ class OllamaClient:
                     ) from cut
                 stream_retried = True
                 self.__dict__["_stream_cuts"] = int(self.__dict__.get("_stream_cuts") or 0) + 1
+                thinking_parts.clear()
+                content_parts.clear()
+                tool_calls.clear()
+                started = time.monotonic()
+                continue
+            except (_EngineRestarting, httpx.ConnectError) as exc:
+                # 12-10: 엔진(또는 다리)이 다시 뜨는 중 — 준비될 때까지 기다렸다가 한 번 다시 보낸다(헤더 전이라 읽은 조각이 없다).
+                if isinstance(exc, httpx.ConnectError) and (
+                        engine_waited or _attempt >= _STREAM_404_RETRIES or not self._on_engine_bridge()):
+                    raise
+                engine_waited = True
+                self.__dict__["_engine_restart_waits"] = int(self.__dict__.get("_engine_restart_waits") or 0) + 1
+                self._wait_for_engine_ready()
                 thinking_parts.clear()
                 content_parts.clear()
                 tool_calls.clear()

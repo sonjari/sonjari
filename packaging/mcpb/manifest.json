@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "sonjari",
   "display_name": "Sonjari",
-  "version": "0.4.74",
+  "version": "0.4.75",
   "description": "Hand web research, file and document work to Sonjari, a free local AI agent running on your own PC or Mac.",
   "long_description": "Sonjari is a free local AI agent for Windows and Mac. It works in your real Chrome (with your logins), your files, Excel, Word and Hangul documents, on your own machine. This bundle is the bridge: Claude hands a whole job to Sonjari with one call, Sonjari reads the pages on your machine, and only the answer and its sources come back, so your context and usage limit are spared. Requires the Sonjari app to be installed and running (Microsoft Store on Windows, signed dmg on Mac).",
   "author": {
