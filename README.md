@@ -5,6 +5,8 @@
   Claude, Codex, Cursor, Hermes or Antigravity keeps the thinking. Sonjari does the work in your own Chrome, files and graphics card, and sends back the result with where it looked.
 </p>
 
+<p align="center"><i>Intelligence is expensive. Execution doesn't have to be.</i></p>
+
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <img alt="Windows 10/11 x64" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D4">
