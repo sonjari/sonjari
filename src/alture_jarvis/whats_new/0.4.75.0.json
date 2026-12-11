@@ -1,0 +1,8 @@
+{
+  "ko": {
+    "changes": "이번 업데이트에서 고친 것\n- PC 안 엔진(Qwen4)이 다시 켜지는 동안 일을 맡기면 바로 실패하던 것을 고쳤습니다. 이제 엔진이 준비될 때까지 기다렸다가 이어 갑니다.\n- 일하는 도중 도구 설명이 바뀌어 대화 전체를 처음부터 다시 읽던 것을 고쳤습니다. 긴 일에서 한 걸음에 10~20초씩 쉬던 자리가 줄어듭니다.\n- 엔진이 느려졌는지 판단하는 셈을 바로잡았습니다. 대화가 길 때의 느려짐도 이제 제대로 알아채고 다시 띄웁니다.\n- 도구 결과에 붙은 그림이 PC 안 엔진에는 전해지지 않던 것을 고쳤습니다.\n- 지난 판(0.4.74)부터: 그래픽카드 24GB PC 에서 코드 · 도구 호출 쓰기 9~16% 빨라짐 · 스토어판 엔진 켜짐 · 긴 일의 창 넘침 · 끊긴 답 고침."
+  },
+  "en": {
+    "changes": "Fixed in this update\n- Giving Sonjari a task while the on-PC engine (Qwen4) was restarting made it fail at once. It now waits until the engine is ready and carries on.\n- A change in tool descriptions partway through a task made the engine re-read the whole conversation. Long tasks lose far fewer 10-20 second pauses.\n- Corrected how Sonjari decides the engine has slowed down, so a slowdown on long conversations is now caught and the engine restarted.\n- Pictures attached to tool results were not passed to the on-PC engine. They are now.\n- From 0.4.74: code and tool calls 9-16% faster on 24GB graphics cards, the engine starts in the Store version, long tasks no longer overflow, cut-off replies are retried."
+  }
+}

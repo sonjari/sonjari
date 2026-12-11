@@ -41,6 +41,11 @@ BONE_MAP: dict[str, list[str]] = {
 REQUIRED = ["Pelvis", "Spine", "Head", "L UpperArm", "L Forearm", "L Hand", "R UpperArm", "R Forearm", "R Hand"]
 
 
+#: 12-09: 맥스 바이페드를 FBX 로 가져온 뼈대(현업 캐릭터 시험). 키 이름이 곧 바이페드 꼬리라 앞에 붙이기만 한다.
+#: 리지파이 · 믹사모 후보 뒤에 둔다 — 원래 맞던 뼈대의 결과는 그대로.
+BIPED_PREFIXES = ("Bip001", "Bip01")
+
+
 def bone_candidates() -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for key, cands in BONE_MAP.items():
@@ -48,7 +53,9 @@ def bone_candidates() -> dict[str, list[str]]:
             for s, S, l in (("L", "Left", "l"), ("R", "Right", "r")):
                 out[key.format(s=s)] = [c.format(s=s, S=S, l=l) for c in cands]
         else:
-            out[key] = cands
+            out[key] = list(cands)
+    for key in out:
+        out[key] += [f"{p} {key}" for p in BIPED_PREFIXES]
     return out
 
 
@@ -79,6 +86,7 @@ _COMMON = script_text("anim_common.py")
 READ_PY = _COMMON + script_text("anim_read.py")
 WRITE_FIX_PY = _COMMON + script_text("anim_fix.py")
 BLOCK_PY = _COMMON + script_text("anim_block.py")
+OVERLAY_PY = _COMMON + script_text("anim_overlay.py")
 
 
 def run(blend: Path, script: str, args: dict[str, Any], work: Path, *, timeout: float = 280.0) -> dict[str, Any]:

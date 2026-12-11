@@ -42,7 +42,9 @@ import os  # noqa: E402
 BASE = os.environ.get("JARVIS_BENCH_BASE", "http://127.0.0.1:8091")
 TOKEN = pathlib.Path(os.environ.get("JARVIS_BENCH_TOKEN_FILE",
                                     "C:/RoboMetaFit/tools/alture-jarvis/data/control.token")).read_text().strip()
-DOCS = pathlib.Path.home() / "Documents" / "JARVIS"
+# ★ 12-05: 앱 이름이 손자리로 바뀌며 산출물 폴더가 Documents\Sonjari 로 옮겨졌다 — JARVIS 를 보면 「파일 0개」로 거짓 실패.
+DOCS = pathlib.Path(os.environ.get("MT_DOCS", "")) if os.environ.get("MT_DOCS") else (
+    pathlib.Path.home() / "Documents" / ("Sonjari" if (pathlib.Path.home() / "Documents" / "Sonjari").exists() else "JARVIS"))
 
 #: 조사 쪽 도구와 쓰기 쪽 도구. **한 판에 둘 다** 있어야 사슬이 이어진 것이다.
 READ_TOOLS = {"browser_extract", "browser_read", "browser_open_result", "browser_site_search",

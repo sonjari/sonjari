@@ -211,23 +211,17 @@ def _with_card(agent: BrowserAgent, **facts: Any) -> None:
     agent._gpu_facts = lambda model_role="chat": dict(facts)  # type: ignore[method-assign]
 
 
-def test_a_full_card_means_no_retry_and_the_reason_is_recorded(tmp_path: Path) -> None:
+def test_a_full_card_is_recorded_and_gets_one_retry(tmp_path: Path) -> None:
     model = _TimesOutFirst(timeouts=5)
     agent, store = _agent(tmp_path, model)
     _with_card(agent, gpu_share=1.0, card_full=True, card_used_gb=15.9, card_total_gb=15.92)
     job_id, run = _run(agent, store, tmp_path)
-
     with pytest.raises(httpx.ReadTimeout) as caught:
         run()
-
-    assert model.calls == 1  # 다시 부르지 않았다 — 또 300초를 기다리지 않는다
-    wait = caught.value.jarvis_wait
-    assert wait["auto_resumed"] is False and wait["resume_skipped"] == "card_full"
-    assert caught.value.diagnosis["model_wait"]["resume_skipped"] == "card_full"  # 판 실패 기록에 「재시도 안 한 까닭」
-    assert not agent.__dict__.get("_stall_resumes")
-    assert agent.__dict__["_stall_resume_skipped"][job_id]["reason"] == "card_full"
-    assert any(e.event == "agent_model_stall_not_resumed" for e in agent.events.get_since(0, 500))
-    assert not any("한 번 다시 이어 갑니다" in line for line in _progress_lines(agent))
+    assert model.calls == 2
+    assert caught.value.jarvis_wait["card_full"]
+    assert caught.value.jarvis_wait["auto_resumed"]
+    assert agent.__dict__["_stall_resumes"][job_id]["card_full"]
 
 
 def test_the_end_note_tells_what_to_do_first_when_the_card_was_full() -> None:
@@ -262,9 +256,9 @@ def test_a_roomy_or_unreadable_card_still_gets_exactly_one_retry(tmp_path: Path,
     assert not agent.__dict__.get("_stall_resume_skipped")
 
 
-def test_may_resume_after_stall_respects_card_full_directly(tmp_path: Path) -> None:
+def test_card_full_does_not_change_the_retry_policy(tmp_path: Path) -> None:
     agent, _store = _agent(tmp_path, _TimesOutFirst(timeouts=0))
-    assert agent._may_resume_after_stall("j", time.monotonic(), 300.0, True) is False
+    assert agent._may_resume_after_stall("j", time.monotonic(), 300.0, True) is True
     assert agent._may_resume_after_stall("j", time.monotonic(), 300.0, False) is True
     assert agent._may_resume_after_stall("j", time.monotonic(), 300.0, None) is True
     assert agent._may_resume_after_stall("j", time.monotonic(), 300.0) is True  # 옛 호출 모양도 그대로
@@ -394,7 +388,7 @@ def test_part_of_the_model_outside_the_card_warns_from_ps(tmp_path: Path, monkey
 
     agent._warn_if_model_spills("job-1", "code")
 
-    assert any("모델 일부(40%)가 그래픽카드에 안 들어가" in line for line in _progress_lines(agent))
+    assert "모델 일부(8GiB)가 CPU 램으로 넘쳤습니다. 느려질 수 있습니다." in _progress_lines(agent)
 
 
 def test_a_full_card_warns_before_the_model_is_even_loaded(tmp_path: Path, monkeypatch) -> None:
@@ -451,12 +445,14 @@ def test_the_progress_lines_have_english(tmp_path: Path) -> None:
             "모델 이름 버튼의 「상한 재기」 · 더 작은 모델을 써 보세요. 손자리는 다른 프로그램을 끄지 않습니다",
             "그래픽카드 메모리가 거의 가득 찼습니다(15.82/15.92GB) — 모델이 아주 느려질 수 있습니다. 다른 프로그램(3ds Max · 유니티 등)을 "
             "닫거나 모델 이름 버튼에서 더 작은 모델을 써 보세요. 손자리는 다른 프로그램을 끄지 않습니다",
+            "모델 일부(8GiB)가 CPU 램으로 넘쳤습니다. 느려질 수 있습니다.",
         ]
         shown = [ui_i18n.translate_text(line) for line in lines]
     finally:
         ui_i18n.set_lang("ko")
     assert not [text for text in shown if any("가" <= ch <= "힣" for ch in text)], shown
     assert "300 seconds" in shown[0] and "(40%)" in shown[2] and "15.82/15.92GB" in shown[3]
+    assert shown[4] == "8 GiB of the model spilled into system RAM. This may be slower."
 
 
 # --- 늦음 기준 ------------------------------------------------------------------

@@ -76,6 +76,36 @@ it("모델 장면: 똑똑함 · 빠름 두 카드에 잰 숫자", async () => {
   expect(cards[1].textContent).toContain("12개 중 10개");
 });
 
+it("무료 시작 장면: 칩이 무료로 바뀌고 걸음이 차례로 가고 12-07 실제 판의 값이 표로 선다", async () => {
+  await act(async () => root.render(<WhatsNewShowStage visual={{ kind: "show", scene: "free-start" }} />));
+  expect(container.querySelector(".wns-example")?.textContent).toBe("예시 화면");
+  expect(container.querySelector(".wns-modelchip.is-free")).toBeNull();
+  expect(container.querySelector(".wns-free-result.is-on")).toBeNull();
+  await act(async () => { vi.advanceTimersByTime(800); });
+  expect(container.querySelector(".wns-modelchip.is-free")?.textContent).toContain("무료 자동 · Kilo");
+  await act(async () => { vi.advanceTimersByTime(2600); });   // 3.4초: 첫 걸음이 도는 중
+  expect(container.querySelectorAll(".wns-free .wns-steps li.is-done").length).toBe(0);
+  await act(async () => { vi.advanceTimersByTime(2600); });   // 6초: 표가 섬
+  const table = container.querySelector(".wns-free-result.is-on")?.textContent ?? "";
+  for (const value of ["51.5 km²", "376,448명 (2024년)", "부산광역시"]) expect(table).toContain(value);
+  expect(container.querySelectorAll(".wns-free .wns-steps li.is-done").length).toBe(3);
+  await act(async () => { vi.advanceTimersByTime(1200); });
+  expect(container.querySelector(".wns-free-cost.is-on")?.textContent).toContain("20.6초 · 모델 비용 0원");
+  expect(container.textContent).toContain("12-07 실제 판 기록을 다시 보여 주는 예시 화면");
+});
+
+it("자리 고르기 장면: model 이 free 로 서고 손자리가 무료 모델로 받고 결과에 어디서 했는지가 돌아온다", async () => {
+  await act(async () => root.render(<WhatsNewShowStage visual={{ kind: "show", scene: "claude-picks-place" }} />));
+  expect(container.querySelector(".wns-call-model.is-chosen")).toBeNull();
+  await act(async () => { vi.advanceTimersByTime(2800); });
+  expect(container.querySelector(".wns-call-model.is-chosen .wns-opt.is-free")?.textContent).toContain('"free"');
+  expect(container.querySelector(".wns-got.is-on")).toBeNull();
+  await act(async () => { vi.advanceTimersByTime(1800); });
+  expect(container.querySelector(".wns-got.is-on")?.textContent).toContain("무료 모델로");
+  await act(async () => { vi.advanceTimersByTime(2500); });
+  expect(container.querySelector(".wns-back.is-on")?.textContent).toContain("무료 모델로 했습니다");
+});
+
 it("알림 장면: 끝났어요 → 기다려요 → 막혔어요가 차례로 진짜 알림 그림과 뜬다", async () => {
   await act(async () => root.render(<WhatsNewShowStage visual={{ kind: "show", scene: "notify" }} />));
   expect(container.querySelector(".wns-toast")).toBeNull();

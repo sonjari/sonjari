@@ -22,8 +22,10 @@ MCP 로 내보낸 도구는 `browser_click`·`browser_fill` 같은 낮은 단위
 
 from __future__ import annotations
 
+import os
 import re
 import time
+from pathlib import Path
 from typing import Any
 
 from .brand import NAME, NAME_KO
@@ -104,7 +106,8 @@ TASK_TOOL: dict[str, Any] = {
             "check": {"type": "string", "description": (
                 "repo 와 같이: 끝났는지 가르는 **확인 명령** 한 줄(그 폴더에서 실행 · 종료 코드 0 이면 통과). "
                 "예: python -m pytest -q tests/test_x.py. 주면 과제 글에서 요구를 짐작하지 않고 이 명령으로 끝을 가릅니다 — "
-                "통과할 때까지 고치고, 못 하면 못 했다고 돌려줍니다.")},
+                "통과할 때까지 고치고, 못 하면 못 했다고 돌려줍니다. 새로 맡긴 판에서 이 명령이 Python 또는 Node.js를 쓰면 "
+                "같은 계열로 위임 폴더 안의 스크립트 파일도 실행할 수 있습니다.")},
             # ★ 돌려받아야 할 것 (2026-10-15 · 전략안 §55-32). 밝히면 손자리가 결과에 그 항목이 채워졌는지 확인하고,
             #   밝힌 연락처(전화 · 메일)는 정제에서 빼고 내보낸다. 안 밝히면 지금처럼 답 전체 — 연락처 모양은 가려서.
             "needs": {"type": "array", "items": {"type": "string"}, "maxItems": 12, "description": (
@@ -120,6 +123,13 @@ TASK_TOOL: dict[str, Any] = {
                 "선택: 과제가 여러 페이지 · 여러 항목을 빠짐없이 다 해야 하는 일이고 그 크기가 과제 글의 개수로 드러나지 않을 때 "
                 "당신(호스트)이 판단해 켭니다. 켜면 이 판의 걸음 예산을 상한 48 걸음까지 줍니다(무제한 아님 · 기본은 일의 크기에 맞춘 "
                 "예산이고 보통 12 걸음). 짧은 일에 켜지 마세요 — 헛도는 판이 길어집니다.")},
+            # ★ 모델 자리 칸 (2026-12-07 대표). 기본은 지금처럼 사용자 설정을 따른다. 무료는 사용자가 설정에서 켜 둔 때만 — 호스트가 켜 주지 못한다.
+            "model": {"type": "string", "enum": ["local", "free"], "description": (
+                "선택: 손자리의 생각 모델을 어디서 돌릴지. \"local\" = 이 PC 의 로컬 모델, \"free\" = 사용자가 손자리 설정에서 켜 둔 "
+                "무료 클라우드 모델(켜져 있지 않으면 로컬로 하고 결과의 model_place_note 에 알립니다). 무료 공급자는 받은 글을 "
+                "기록 · 학습에 쓸 수 있으니 로그인된 사이트 · 개인 파일 · 회사 자료가 걸린 일은 local 을 권합니다. repo 를 준 코드 일은 "
+                "새 브랜치에서 고치므로 free 도 고를 수 있습니다(사용자가 무료를 켜 둔 때만). 생략하면 사용자 설정을 따릅니다. "
+                "결과의 model_place_used 에 실제로 일한 곳이 옵니다.")},
         },
         "required": ["task"],
     },
@@ -282,6 +292,14 @@ _EN_DESCRIPTIONS: dict[str, dict[str, str]] = {
             "to 48 steps (not unlimited; the default budget is sized to the task, usually 12 steps). Don't turn it on for "
             "short tasks — a run that is going in circles just runs longer."
         ),
+        "model": (
+            "Optional: where Sonjari's thinking model runs. \"local\" = the local model on this PC, \"free\" = the free "
+            "cloud model the user turned on in Sonjari settings (if it is not on, the run stays local and the result's "
+            "model_place_note says so). Free providers may log and train on what they receive, so prefer local for "
+            "signed-in sites, personal files and company material. Code work with repo runs on a new branch, so free can "
+            "be chosen there too (only when the user has turned free on). Omit it to follow the user's settings. The "
+            "result's model_place_used says where it actually ran."
+        ),
     },
     STATUS_TOOL["name"]: {
         "": (
@@ -418,6 +436,22 @@ _PARTIAL_WRITE_TOOLS = frozenset({
 })
 
 
+def _file_key(raw: str, workspace: str) -> Path:
+    return Path(os.path.normpath(os.path.join(workspace, raw)))
+
+
+def _existing_files(paths: dict[Path, str]) -> list[str]:
+    files = []
+    for path, raw in paths.items():
+        try:
+            # 작업 폴더 기록이 없어 상대 경로를 풀 수 없으면 확인할 수 없는 것이지 없는 것이 아니다 — 남긴다(12-07 회귀).
+            if not path.is_absolute() or path.is_file():
+                files.append(raw)
+        except (OSError, ValueError):
+            continue
+    return files
+
+
 def partial_work(get_step: Any, steps: list[dict[str, Any]]) -> dict[str, list[str]]:
     """실패한 판이 **실패 전에 한 일**(만든 파일 · 읽은 주소)을 걸음 기록에서 복원한다.
 
@@ -443,11 +477,11 @@ def partial_work(get_step: Any, steps: list[dict[str, Any]]) -> dict[str, list[s
         arguments = full.get("arguments") if isinstance(full.get("arguments"), dict) else {}
         payload = full.get("payload") if isinstance(full.get("payload"), dict) else {}
         if tool in _PARTIAL_WRITE_TOOLS:
-            path = str(arguments.get("path") or arguments.get("output_path") or "").strip()
+            path = str(payload.get("output_path") or arguments.get("path") or arguments.get("output_path") or "").strip()
             if path and path not in files:
                 files.append(path)
         elif tool == "local_delete_file":
-            path = str(arguments.get("path") or "").strip()
+            path = str(payload.get("output_path") or arguments.get("path") or "").strip()
             if path in files:
                 files.remove(path)
         elif tool.startswith("browser_"):
@@ -611,9 +645,48 @@ def timeout_detail(wait: dict[str, Any] | None, *, english: bool = False) -> str
     return " ".join(parts)
 
 
+#: 점검 띠에서 Ollama 실행기를 고치는 단추 — 백엔드 healer 이름 → 화면 단추 글(`HealthBar` · `OllamaReinstallLink` 와 같은 말).
+_RUNNER_BUTTON = {
+    "repair_ollama": ("Ollama 고치기", "Fix Ollama"),
+    "reinstall_external_ollama": ("공식 Ollama 설치 파일 받기", "Get the official Ollama installer"),
+}
+
+
+def runner_fault(error: str, self_check: dict[str, Any] | None) -> dict[str, Any] | None:
+    """끝내지 못한 판의 까닭이 **Ollama 모델 실행기 고장**인가 — 이미 있는 두 증거로만 가른다(12-10 노트북).
+
+    ① 판의 오류 글 자체가 실행기 고장이다(`why_apply_failed` 가 모델 적용 · 점검에서 쓰는 같은 분류).
+    ② 오류 글은 모르는 말인데(시간 초과 · 작업 시간 · 멈춤이 아님 — 그건 부른 쪽이 거른다) 지금 점검 띠가 실행기 고장을 띄우고 있다.
+    둘 다 아니면 None — 다른 실패에 짐작으로 붙이지 않는다. 단추는 점검 띠에 **실제로 떠 있는** 것만 가리킨다.
+    """
+    from .model_setup import why_apply_failed
+
+    healer = ""
+    for organ in (self_check or {}).get("organs") or []:
+        if (isinstance(organ, dict) and organ.get("state") == "down" and organ.get("organ") in {"engine", "model"}
+                and organ.get("healer") in _RUNNER_BUTTON):
+            healer = str(organ["healer"])
+            break
+    certain = why_apply_failed({"error": str(error or "")}) in {"ollama_runner_missing", "model_load_failed"}
+    if not certain and not healer:
+        return None
+    return {"healer": healer, "certain": certain}
+
+
+def _runner_fault_line(fault: dict[str, Any], *, english: bool) -> str:
+    button = _RUNNER_BUTTON.get(str(fault.get("healer") or ""))
+    if english:
+        head = "Cause:" if fault.get("certain") else "Likely cause:"
+        line = f"{head} Ollama's model runner is not producing answers right now."
+        return line + (f" Press \"{button[1]}\" in the red bar at the top of the screen." if button else "")
+    head = "원인:" if fault.get("certain") else "원인으로 보이는 것:"
+    line = f"{head} Ollama의 모델 실행기가 지금 답을 만들지 못하고 있습니다."
+    return line + (f" 화면 위 빨간 줄의 「{button[0]}」를 눌러 고쳐 주세요." if button else "")
+
+
 def unfinished_turn_note(
     error: str, *, cancelled: bool, files: list[str], sources: list[str], last_failure: str = "", english: bool = False,
-    wait: dict[str, Any] | None = None,
+    wait: dict[str, Any] | None = None, self_check: dict[str, Any] | None = None,
 ) -> str:
     """끝내지 못한 판(실패·멈춤)이 **대화에 남기는 한 줄**. 모델을 부르지 않는다 — 걸음 기록에 있는 것만 적는다.
 
@@ -640,6 +713,13 @@ def unfinished_turn_note(
     detail = timeout_detail(wait, english=english) if key == "timeout" and not cancelled and wait else ""
     if detail:
         parts.append(detail)
+    # ★ 12-10 노트북: 실행기가 고장난 채 보낸 말이 「이 작업은 끝내지 못했습니다」 한 줄로만 끝났다 — 까닭도, 위에 떠 있는
+    #   고치기 단추도 말하지 않았다. 오류 글이 실행기 고장이거나, 까닭 모를 실패(other)인데 점검 띠가 실행기 고장일 때만 붙인다.
+    fault = runner_fault(name, self_check) if not cancelled else None
+    if fault and not fault["certain"] and key != "other":
+        fault = None  # 시간 초과 · 작업 시간 같은 까닭이 이미 있는 판에 점검 띠만 보고 덧붙이지 않는다
+    if fault:
+        parts.append(_runner_fault_line(fault, english=english))
     shown = [str(path) for path in files if str(path).strip()][:6]
     if shown:
         more = len([path for path in files if str(path).strip()]) - len(shown)
@@ -653,7 +733,7 @@ def unfinished_turn_note(
     if stuck and not cancelled:
         parts.append(f"Last thing that failed: {stuck}" if english else f"마지막으로 걸린 것: {stuck}")
     # 「이어서」 안내는 자동으로 한 번 이어 간 **뒤에도** 막혔을 때의 마지막 길이다(2026-10-27) — 위 「해 볼 것」을 먼저 하고 보내게 한다.
-    after_fix = (
+    after_fix = bool(fault and fault.get("healer")) or (
         bool(detail)
         and (bool((wait or {}).get("auto_resumed")) or (wait or {}).get("resume_skipped") == "card_full")
         and str((wait or {}).get("phase") or "") != "connect"
@@ -674,7 +754,9 @@ _LONG_RUNNING_SEC = 600
 def _failure_report(job: dict[str, Any], result: dict[str, Any], steps: list[dict[str, Any]]) -> dict[str, Any]:
     """실패·취소된 잡이 **어디까지 갔는가**. 상태와 오류만 주면 호스트는 남은 일을 버린다."""
     partial = result.get("partial") if isinstance(result.get("partial"), dict) else {}
-    files = [str(p) for p in (partial.get("files") or [])][:20]
+    workspace = str((job.get("payload") or {}).get("code_workspace") or "")
+    paths = {_file_key(str(p), workspace): str(p) for p in (partial.get("files") or []) if p}
+    files = _existing_files(paths)[:20]
     # 저장된 `partial` 은 이 고침 전에 쌓인 것일 수 있다 — 나가는 자리에서 한 번 더 줄인다(`url_privacy`).
     sources = list(dict.fromkeys(safe_url(str(u)) for u in (partial.get("sources") or [])))[:20]
     diagnosis = result.get("diagnosis") if isinstance(result.get("diagnosis"), dict) else {}
@@ -684,7 +766,6 @@ def _failure_report(job: dict[str, Any], result: dict[str, Any], steps: list[dic
         report["files"] = files
     if sources:
         report["sources"] = sources
-    workspace = str((job.get("payload") or {}).get("code_workspace") or "")
     if workspace and files:
         report["workspace"] = workspace  # files 의 상대 경로가 어디 기준인지
 
@@ -1115,7 +1196,10 @@ def summarize_job(
 
     # 맡긴 쪽이 받을 답 — 바깥 AI 면 대조 덩어리까지 든 답(2026-10-24 · `check_notes`). 영수증 셈(`receipt`)도 같은 글을 센다.
     answer = answer_for_receiver(result, job.get("payload"))
-    files: list[str] = []
+    payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+    delegated = result.get("delegated") if isinstance(result.get("delegated"), dict) else None
+    workspace = str((delegated or {}).get("worktree") or payload.get("code_workspace") or "")
+    paths: dict[Path, str] = {}
     written: list[str] = []
     search_pages: list[str] = []  # 검색 결과 화면 — 연 페이지 뒤에 붙인다(2026-11-20)
     sources: list[str] = []
@@ -1124,27 +1208,32 @@ def summarize_job(
             continue
         evidence = step.get("evidence") or {}
         record = step.get("evidence_record") or {}
+        if step.get("tool") == "local_delete_file":
+            deleted = str(evidence.get("output_path") or (step.get("arguments") or {}).get("path") or "").strip()
+            if deleted:
+                target = _file_key(deleted, workspace)
+                paths = {path: raw for path, raw in paths.items() if not path.is_relative_to(target)}
+            continue
         # ★ 2026-09-30 QR 판: 상자 걸음은 `path` 가 없고 **`saved_to` 에 실제 경로**가 온다. 그걸 못 보고 상자 실행
         #   번호(`48cdbd03a6a7`)를 경로 자리에 넣어 files 에 없는 파일이 찍혔다 — 바깥 AI 는 이 칸을 그대로 전한다.
         for saved in evidence.get("saved_to") or []:
             saved_path = str((saved or {}).get("path") or "") if isinstance(saved, dict) else ""
-            if saved_path and saved_path not in files:
-                files.append(saved_path)
+            if saved_path:
+                paths.setdefault(_file_key(saved_path, workspace), saved_path)
         # ★ 2026-09-30 워드클라우드 v2: 장부는 `saved_to` 를 **글자로 뭉개 두고**(`"{'name': …"`) 실제 경로는
         #   `output_paths` 로 평평하게 싣는다(`_step_evidence`). 그걸 안 봐서 아래 폴백이 실행 번호를 경로로 만들었다
         #   (`c:\…\alture-jarvis\dd1e25288c56`). 바탕화면에 제대로 만든 판이었다.
         flat = [str(value or "").strip() for value in evidence.get("output_paths") or [] if str(value or "").strip()]
         for flat_path in flat:
-            if flat_path not in files:
-                files.append(flat_path)
+            paths.setdefault(_file_key(flat_path, workspace), flat_path)
         if _is_write(step):
             path = str(evidence.get("output_path") or evidence.get("path") or "")
             if not path and not flat:
                 # source_id 는 경로일 수도, 실행 번호일 수도 있다 — **경로 모양일 때만** 파일로 친다.
                 source = str(record.get("source_id") or "")
                 path = source if ("\\" in source or "/" in source) else ""
-            if path and path not in files:
-                files.append(path)
+            if path:
+                paths.setdefault(_file_key(path, workspace), path)
             _strings(step.get("arguments") or {}, written)
         elif str(record.get("effect") or "").startswith("read"):
             # ★ 2026-10-19 잡 51f35b07: 사람이 같은 탭에서 계정을 더하는 사이 읽은 구글 계정 고르기 화면이 `client_id` ·
@@ -1162,12 +1251,12 @@ def summarize_job(
                 continue
             if source.startswith("http") and source not in sources:
                 sources.append(source)
+    files = _existing_files(paths)
     sources.extend(page for page in search_pages if page not in sources)
 
     seen = {str(n) for n in trace.get("tool_numbers") or []} | {str(n) for n in trace.get("tool_numbers_body") or []}
     # ★ 2026-09-30: **사용자가 과제에 직접 적은 숫자**는 근거다. 「17 곱하기 23은?」의 답에 17·23 이
     #   「도구가 준 적 없는 숫자」로 찍혀 needs_review 가 됐다. 391(계산 결과)은 그대로 잡힌다 — 그건 도구가 안 줬다.
-    payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
     seen |= numbers_claimed_in(str(payload.get("prompt") or ""))
     # ★ 2026-10-11 쇼핑몰 과제 두 판: 손자리가 쓴 CSS 의 글자 크기·여백(1.05 · 1.2 · 240 …)이 「도구가 준 적 없는 숫자」
     #   44개·59개로 찍혀 잘 만든 판이 needs_review 가 됐다. 이 검사는 **조사한 값을 파일에 옮겨 적을 때** 지어낸 숫자를
@@ -1210,6 +1299,13 @@ def summarize_job(
     # ★ 2026-11-08 대표: 맡긴 쪽(클로드)이 이 판이 **무슨 모드로 돌았는지** 늘 보게 한다. 유니티 일을 repo 없이 던져 코워크로 돈 것을
     #   던진 쪽도 몰랐다. 코드를 짜거나 고치라는 글인데 repo 가 없으면 알리기만 한다(막지 않음 — 코워크로도 할 수 있는 일이 있다).
     summary["mode"] = "code" if code_job else "cowork"
+    # 호스트가 모델 자리를 골랐으면(`model`) 실제로 일한 곳을 돌려준다 — 무료를 청했는데 안 켜져 로컬로 한 것도 보이게(12-07).
+    if result.get("model_place_used") in ("free", "free_bridge", "local", "mixed"):   # free_bridge = 로컬이 데워지는 동안 무료로 메움 · mixed = 무료로 하다 도중에 로컬로 내려옴
+        summary["model_place_used"] = result["model_place_used"]
+        if result.get("model_place_note"):
+            summary["model_place_note"] = str(result["model_place_note"])[:40]
+    if result.get("model_provider_used") in ("kilo", "openrouter", "local"):   # 무료 사슬에서 실제로 일한 공급자(12-07)
+        summary["model_provider_used"] = result["model_provider_used"]
     if not code_job and _looks_like_code_work(str(payload.get("prompt") or payload.get("task") or "")):
         notes.append("이 판은 코워크로 돌았습니다(repo 없음). 코드를 짜거나 고치는 일이면 repo(저장소 폴더) · check(통과 명령)를 "
                      "주고 맡기세요 — 새 가지에서 고치고 걸음 상한 없이 check 로 끝을 가립니다. git 이 아닌 폴더면 먼저 git init.")
@@ -1255,7 +1351,6 @@ def summarize_job(
                      "아닙니다. 지금 상태에 대한 말이면 다시 확인하도록 맡기세요.")
     # ★ 가지에서 한 코드 일 (2026-10-09) — 무엇이 바뀌었고 · 확인 명령이 통과했고 · 어떻게 보고 가져가는지.
     #   손자리는 원래 폴더에 합치지 않는다. 합치는 것은 맡긴 쪽이 바뀐 것을 본 뒤에 정한다.
-    delegated = result.get("delegated") if isinstance(result.get("delegated"), dict) else None
     if delegated and delegated.get("ok") is False:
         summary["branch"] = {
             "ok": False, "error": delegated.get("error"), "name": delegated.get("branch"),

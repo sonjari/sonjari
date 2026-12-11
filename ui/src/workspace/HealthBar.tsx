@@ -3,7 +3,9 @@ import { AnimatePresence, motion } from "framer-motion";
 import { AlertTriangle, Check, Loader2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { JarvisClient } from "../backend";
-import type { SelfCheckOrgan, SelfCheckStatus } from "../types";
+import type { SelfCheckOrgan, SelfCheckStatus, SelfHealPlan } from "../types";
+import { OllamaReinstallLink } from "../setup/OllamaReinstallLink";
+import { BUSY_PHASES, outcomeText, planText, progressText } from "./healCopy";
 
 /**
  * **켤 때 스스로 점검한 결과** — 고장일 때만 한 줄 (2026-09-18).
@@ -21,6 +23,7 @@ import type { SelfCheckOrgan, SelfCheckStatus } from "../types";
  */
 const POLL_MS = 15_000;
 const QUIET_AFTER_MS = 10 * 60 * 1000;
+const PROGRESS_MS = 2_000;
 
 const HEALER_LABEL: Record<string, string> = {
   repair_ollama: t("Ollama 고치기"),
@@ -32,7 +35,12 @@ const HEALER_LABEL: Record<string, string> = {
 export function HealthBar({ client }: { client: JarvisClient | null }) {
   const [status, setStatus] = useState<SelfCheckStatus | null>(null);
   const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState("");
+  const [busyAction, setBusyAction] = useState("");
+  // 누르기 전 확인(「Ollama 고치기」만 — 몇 분짜리 다시 받기다) · 고치는 동안의 진행 · 끝난 뒤의 말(12-10).
+  const [confirm, setConfirm] = useState<{ action: string; plan: SelfHealPlan | null; loading: boolean } | null>(null);
+  const [progress, setProgress] = useState<{ line: string; percent: number | null } | null>(null);
+  const [outcome, setOutcome] = useState<ReturnType<typeof outcomeText> | null>(null);
+  const seenBusy = useRef(false);
   // 진단 파일 안내는 고장 설명과 **다른 말**이다 — 본문 뒤에 이어 붙이면 「너무 느립니다 … — 진단 파일을 …」처럼
   // 한 문장으로 읽혀 무엇이 고장이고 무엇이 안내인지 갈리지 않았다(2026-09-18 노트북). 그래서 따로 쥐고 따로 그린다.
   const [diagnostics, setDiagnostics] = useState("");
@@ -75,8 +83,29 @@ export function HealthBar({ client }: { client: JarvisClient | null }) {
     return () => window.clearInterval(timer);
   }, [read]);
 
+  // 고치는 동안 진행을 묻는다(12-10 노트북: 몇 분 동안 「고치는 중입니다」 한 줄뿐이었다). 고치기 요청은 끝날 때까지 붙잡혀 있으니
+  // 진행은 따로 묻는다 — 설치기의 단계 · 받은 바이트. 「Ollama 고치기」일 때만(다른 고치기는 몇 초다).
+  useEffect(() => {
+    if (!busy || busyAction !== "repair_ollama" || !client) return;
+    seenBusy.current = false;
+    let stopped = false;
+    const poll = async () => {
+      try {
+        const next = await client.getHealProgress();
+        if (stopped || !alive.current) return;
+        if (BUSY_PHASES.has(String(next.phase || ""))) seenBusy.current = true;
+        setProgress(progressText(next, seenBusy.current));
+      } catch {
+        // 진행을 못 읽어도 고치기는 계속된다 — 마지막 줄을 그대로 둔다.
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), PROGRESS_MS);
+    return () => { stopped = true; window.clearInterval(timer); };
+  }, [busy, busyAction, client]);
+
   const down: SelfCheckOrgan[] = (status?.organs ?? []).filter((organ) => organ.state === "down");
-  if (dismissed || (!busy && !down.length && !note)) return null;
+  if (dismissed || (!busy && !down.length && !outcome && !confirm)) return null;
 
   const exportDiagnostics = async () => {
     if (!client) return;
@@ -91,23 +120,52 @@ export function HealthBar({ client }: { client: JarvisClient | null }) {
 
   const heal = async (action: string) => {
     if (!client) return;
+    setConfirm(null);
+    setOutcome(null);
+    setProgress(null);
+    setBusyAction(action);
     setBusy(true);
-    setNote(t("고치는 중입니다 — 끝나면 다시 점검합니다"));
     try {
       const result = await client.healSelf(action);
       const after = await client.getSelfCheck();
       if (alive.current) setStatus(after);
-      setNote(result.fixed ? t("고쳤습니다. 다시 점검해 보니 괜찮습니다.") : result.why || result.error || t("아직 그대로입니다"));
+      const stillDown = (after?.organs ?? []).some((organ) => organ.state === "down");
+      setOutcome(outcomeText(action, result, stillDown));
     } catch (reason) {
-      setNote(reason instanceof Error ? reason.message : t("고치지 못했습니다"));
+      setOutcome({ kind: "failed", head: t("Sonjari 점검에서 문제가 보입니다"),
+        body: reason instanceof Error ? reason.message : t("고치지 못했습니다") });
     } finally {
       setBusy(false);
+      setProgress(null);
     }
   };
 
-  const fixedNow = !busy && note && !down.length;
+  // 「Ollama 고치기」는 몇 분짜리 다시 받기일 수 있다 — 무엇을 하는지(크기 · 판 바뀜)를 먼저 보이고 한 번 더 누르게 한다(12-10).
+  const askFirst = async (action: string) => {
+    if (action !== "repair_ollama" || !client) {
+      void heal(action);
+      return;
+    }
+    setConfirm({ action, plan: null, loading: true });
+    let plan: SelfHealPlan | null = null;
+    try {
+      plan = await client.getHealPlan(action);
+    } catch {
+      plan = null; // 계획을 못 읽어도 「다시 받을 수 있다 · 크기 모름」으로 묻는다
+    }
+    if (alive.current) setConfirm((now) => (now && now.action === action ? { action, plan: plan ?? { action, downloads: true }, loading: false } : now));
+  };
+
+  const finished = !busy && !confirm && outcome !== null;
+  const fixedNow = finished && outcome.kind !== "failed" && !down.length;
+  const asking = !busy && confirm !== null;
+  const confirmText = confirm && !confirm.loading ? planText(confirm.plan) : null;
   // 두 번째 줄 — 고치기 결과(아직 그대로면)와 진단 파일 안내. 본문과 섞지 않는다.
-  const followUp = [!busy && !fixedNow ? note : "", !busy && !fixedNow ? diagnostics : ""].filter(Boolean);
+  const followUp = [!busy && !asking && !fixedNow && outcome ? outcome.body : "", !busy && !asking && !fixedNow ? diagnostics : ""].filter(Boolean);
+  const head = busy
+    ? progress?.line ?? t("고치는 중입니다 — 끝나면 다시 점검합니다")
+    : asking ? t("Ollama를 다시 받아 고칩니다")
+    : fixedNow ? outcome.head : t("Sonjari 점검에서 문제가 보입니다");
   return (
     <AnimatePresence>
       <motion.div
@@ -117,13 +175,27 @@ export function HealthBar({ client }: { client: JarvisClient | null }) {
         animate={{ opacity: 1, y: 0 }}
         exit={{ opacity: 0, y: -8 }}
       >
-        {busy ? <Loader2 size={14} className="spin" /> : fixedNow ? <Check size={14} /> : <AlertTriangle size={14} />}
-        <b>{fixedNow ? t("점검 통과") : busy ? note : t("Sonjari 점검에서 문제가 보입니다")}</b>
-        {!busy && <span>{fixedNow ? note : down.map((organ) => organ.detail).join(" · ")}</span>}
-        {!busy && (
+        {busy || confirm?.loading ? <Loader2 size={14} className="spin" /> : fixedNow ? <Check size={14} /> : <AlertTriangle size={14} />}
+        <b>{head}</b>
+        {busy && progress?.percent != null && (
+          <progress className="health-bar-progress" max={100} value={progress.percent} aria-label={t("받은 정도")} />
+        )}
+        {asking && <span>{confirm.loading ? t("무엇을 할지 확인하는 중입니다") : confirmText?.lines.join(" ")}</span>}
+        {asking && !confirm.loading && confirmText && (
           <div className="health-bar-actions">
-            {!fixedNow && down.filter((organ) => organ.healer).slice(0, 1).map((organ) => (
-              <button key={organ.healer} onClick={() => void heal(organ.healer)}>
+            <button onClick={() => void heal(confirm.action)}>{confirmText.confirm}</button>
+            <button onClick={() => setConfirm(null)}>{t("취소")}</button>
+          </div>
+        )}
+        {!busy && !asking && <span>{fixedNow ? outcome.body : down.map((organ) => organ.detail).join(" · ")}
+          {!fixedNow && down.some(organ => ["repair_ollama", "reinstall_external_ollama"].includes(organ.healer)) &&
+            <> {t("파일이 격리됐다면 Windows 보안의 보호 기록을 확인해 주세요.")}</>}
+        </span>}
+        {!busy && !asking && (
+          <div className="health-bar-actions">
+            {!fixedNow && down.some(organ => organ.healer === "reinstall_external_ollama") && <OllamaReinstallLink />}
+            {!fixedNow && down.filter((organ) => organ.healer && organ.healer !== "reinstall_external_ollama").slice(0, 1).map((organ) => (
+              <button key={organ.healer} onClick={() => void askFirst(organ.healer)}>
                 {HEALER_LABEL[organ.healer] ?? t("고치기")}
               </button>
             ))}

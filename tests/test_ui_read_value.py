@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 from alture_jarvis.ui_vision import UiVision, compare_seen_and_dom, numbers_of
@@ -44,6 +45,8 @@ def _vision(dom: str, reply: str) -> tuple[UiVision, _Worker, _Client]:
     vision = object.__new__(UiVision)
     worker, client = _Worker(dom), _Client(reply)
     vision.worker, vision.client = worker, client
+    # 12-05: 그림 입력이 되는지(_pictures_available)는 엔진 주소로 가른다 — 이 시험은 Ollama 엔진(그림 됨)이다.
+    vision.config = SimpleNamespace(ollama_base_url="http://127.0.0.1:11434")
     return vision, worker, client
 
 

@@ -1,31 +1,10 @@
-/**
- * 설정 (W3) — Claude 설정처럼 **왼쪽 분류 / 오른쪽 한 주제.**
- *
- *   설정       일반 · 모델 · 음성 · 메모리 · 권한·안전 · 이어받기 · 스킬 · 실험실   ← 칸 목록은 백엔드 허용 목록이 준다
- *   사용자 지정 연결(Claude·Cursor·Codex) · 지침 가져오기                          ← 첫 실행 부품을 옮겨 담았다
- *   데스크톱 앱 데이터와 백업 · 진단·첫 실행 다시 하기·자동 시작
- *
- * ## 규율
- *
- * - 화면은 칸을 **지어내지 않는다.** 무엇을 바꿀 수 있는지·범위·「다시 시작해야 적용」은 `GET /v1/settings` 가 말한다.
- * - 저장 결과를 **백엔드가 돌려준 값으로** 다시 그린다. 누른 대로 그리면 거절된 값이 저장된 것처럼 보인다.
- * - 되돌릴 수 없는 것(「백업까지 지우기」)은 한 번 더 확인하고, 무엇이 지워지고 무엇이 남는지 적는다.
- */
 import { lang, setLang, t, type Lang } from "../i18n";
 import { invoke } from "@tauri-apps/api/core";
-import {
-  Archive, Brain, Cpu, FlaskConical, Link2, Loader2, MessagesSquare, Mic, RotateCcw, Settings2, ShieldCheck,
-  Sparkles, Stethoscope, Undo2, Workflow, X, FileInput, Package, MessageCircle, UserRound, NotebookPen, Plug, Globe2, Blocks, ArrowRightLeft,
-} from "lucide-react";
-import { ExternalSearchSection } from "./ExternalSearch";
-import { DelegationHookSection } from "./DelegationHookSection";
-import { ExtensionsSection } from "./ExtensionsSection";
+import { Brain, Cpu, Link2, Loader2, MessagesSquare, Mic, RotateCcw, Search, Settings2, ShieldCheck, Monitor, Undo2, X, Package } from "lucide-react";
 import { MoverStart } from "./Mover";
-import { ConnectionRows } from "./ConnectionsCard";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isTauri, loadBootstrap, type JarvisClient } from "../backend";
 import { readNotifyEnabled, writeNotifyEnabled } from "../notify";
-import { ConnectPanel } from "../setup/ConnectPanel";
 import { ImportPanel } from "../setup/ImportPanel";
 import { ImportPreview } from "../setup/ImportPreview";
 import { SkillDomainPicker } from "../setup/SkillDomainPicker";
@@ -37,47 +16,17 @@ import "../setup/setup.css";
 import type { BackupSummary, SettingRow, SettingValue, SettingsView } from "../types";
 import { LearnedPanel } from "./LearnedPanel";
 import { PacksSection } from "./PacksSection";
-import { McpSection } from "./McpSection";
-import { DiscordSection } from "./DiscordSection";
 import { AboutMeSection } from "./AboutMeSection";
-import { SavingsCard } from "./SavingsCard";
 import { ScribeSection } from "./ScribeSection";
 import { TakeoverHowTo } from "./TakeoverHowTo";
-import { GithubSection } from "./GithubSection";
 import { StrataCard } from "./StrataCard";
-import { ClaudeFreshCard } from "./ClaudeFreshCard";
 
-type Section = string;
+import { SettingsConnections } from "./SettingsConnections";
+import { GenImageModelsCard } from "./GenImageModelsCard";
+import { resolveSection, sections, settingsIndex, type Destination } from "./settingsNavigation";
 type FieldStatus = { state: "saving" | "saved" | "error"; message: string };
 
-const GROUP_ICON: Record<string, ReactNode> = {
-  general: <Settings2 size={15} />, model: <Cpu size={15} />, voice: <Mic size={15} />, memory: <Brain size={15} />,
-  permissions: <ShieldCheck size={15} />, takeover: <Workflow size={15} />, skills: <Sparkles size={15} />,
-  labs: <FlaskConical size={15} />,
-};
-
-const EXTRA_SECTIONS: { id: Section; label: string; heading: string; icon: ReactNode }[] = [
-  // ★ 2026-10-18: 매 턴 실리는 프로필 파일에 화면이 없었다. 사용자 지침은 이 한 곳(파일 하나)에 모은다 — 「지침 가져오기」도
-  //   여기로 줄을 골라 올린다. 맨 위에 둔다: 손자리가 「나」를 어떻게 대하는지가 사용자 지정의 첫 칸이다.
-  { id: "about_me", label: t("나에 대한 지침"), heading: t("사용자 지정"), icon: <UserRound size={15} /> },
-  { id: "packs", label: t("팩"), heading: t("사용자 지정"), icon: <Package size={15} /> },
-  { id: "connect", label: t("연결"), heading: t("사용자 지정"), icon: <Link2 size={15} /> },
-  // 2026-12-01 대표: 바깥 검색(검색만 업체에 · 결과는 내 크롬). 업데이트 뒤 카드의 「설정에서 보기」가 여기로 온다.
-  { id: "search", label: t("바깥 검색"), heading: t("사용자 지정"), icon: <Globe2 size={15} /> },
-  // 2026-12-01: 클로드가 만든 확장 — 정적 검사 · 미리보기(대표 결정 가: 격리 증명 전에는 허용 없음).
-  { id: "extensions", label: t("확장"), heading: t("사용자 지정"), icon: <Blocks size={15} /> },
-  // 2026-12-01 대표: AI 이사 시작은 대화 입력창 위가 아니라 여기서. 진행 중인 카드만 대화에 뜬다.
-  { id: "mover", label: t("AI 이사"), heading: t("사용자 지정"), icon: <ArrowRightLeft size={15} /> },
-  // 2026-11-04: 남의 MCP 서버를 Sonjari 에 꽂는 곳(「연결」은 거꾸로 — Sonjari 를 클로드 · 커서에 꽂는 곳).
-  { id: "mcp", label: t("MCP 서버 꽂기"), heading: t("사용자 지정"), icon: <Plug size={15} /> },
-  // ★ 2026-10-22 대표: 서기를 실험실에서 꺼냈다 — 클로드 코드와 같이 쓰는 기능이라 「연결」 바로 아래.
-  { id: "scribe", label: t("서기"), heading: t("사용자 지정"), icon: <NotebookPen size={15} /> },
-  // ★ 2026-10-18: 폰 디스코드로 일 시키기 — 명령 창 마법사를 쓸 수 없는 스토어판 사람이 클릭 몇 번으로 잇는다.
-  { id: "discord", label: t("디스코드로 일 시키기"), heading: t("사용자 지정"), icon: <MessageCircle size={15} /> },
-  { id: "import", label: t("지침 가져오기"), heading: t("사용자 지정"), icon: <FileInput size={15} /> },
-  { id: "data", label: t("데이터와 백업"), heading: t("데스크톱 앱"), icon: <Archive size={15} /> },
-  { id: "app", label: t("진단·다시 시작"), heading: t("데스크톱 앱"), icon: <Stethoscope size={15} /> },
-];
+const icons = { general: Settings2, model: Cpu, connect: Link2, packs: Package, personal: Brain, permissions: ShieldCheck, voice: Mic, app: Monitor };
 
 export function describeSource(row: SettingRow): string {
   if (row.restart_required) return t("저장됨 · 다시 시작하면 적용");
@@ -89,9 +38,13 @@ export function SettingsScreen({ client, open, onClose, initialSection = "genera
   client: JarvisClient | null;
   open: boolean;
   onClose: () => void;
-  initialSection?: Section;
+  initialSection?: string;
 }) {
-  const [section, setSection] = useState<Section>(initialSection);
+  const [route, setRoute] = useState(() => resolveSection(initialSection));
+  const section = route.page;
+  const [query, setQuery] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
+  const bodyRef = useRef<HTMLElement>(null);
   const [view, setView] = useState<SettingsView | null>(null);
   const [error, setError] = useState("");
   const [status, setStatus] = useState<Record<string, FieldStatus>>({});
@@ -107,7 +60,8 @@ export function SettingsScreen({ client, open, onClose, initialSection = "genera
 
   useEffect(() => {
     if (open) {
-      setSection(initialSection);
+      setRoute(resolveSection(initialSection));
+      setQuery("");
       setError("");
       setStatus({});
       draftRef.current = {};
@@ -121,6 +75,7 @@ export function SettingsScreen({ client, open, onClose, initialSection = "genera
     client.getSettings()
       .then((next) => alive && setView(next))
       .catch((reason) => alive && setError(settingErrorText(reason instanceof Error ? reason.message : String(reason))));
+    setSetupApi(null);
     loadBootstrap().then((bootstrap) => alive && bootstrap.controlToken && setSetupApi(createSetupApi(bootstrap))).catch(() => undefined);
     return () => {
       alive = false;
@@ -216,6 +171,11 @@ export function SettingsScreen({ client, open, onClose, initialSection = "genera
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
+      }
       if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); void requestClose(); }
     };
     window.addEventListener("keydown", onKey);
@@ -229,41 +189,52 @@ export function SettingsScreen({ client, open, onClose, initialSection = "genera
       setDrafts(next);
     }} onSave={(value) => void save(row.key, value)} onSaveDraft={() => void saveDraft(row.key)} onReset={() => void reset(row.key)} />;
 
-  const changeSection = (next: string) => { setSection(next); setError(""); };
-
-  const rows = useMemo(() => (view?.settings ?? []).filter((row) => row.group === section), [view, section]);
+  const navigate = (next: Destination) => { setRoute(next); setQuery(""); setError(""); };
+  const rowsFor = (group: string) => (view?.settings ?? []).filter(row => row.group === group);
+  const rowList = (rows: SettingRow[]) => rows.length > 0 && <ul className="settings-rows">{rows.map(control)}</ul>;
+  const entries = useMemo(() => settingsIndex(view?.settings ?? []), [view]);
+  const matches = query.trim() ? entries.filter(item => item.label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())) : [];
+  const loaded = !!view;
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!open || !body) return;
+    const target = route.anchor ? Array.from(body.querySelectorAll<HTMLElement>("[id]")).find(el => el.id === route.anchor) : null;
+    if (!target) { body.scrollTop = 0; return; }
+    const fold = target.closest("details");
+    if (fold) fold.open = true;
+    target.scrollIntoView?.({ block: "start" });
+    if (!target.matches("input, select, textarea, button")) target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+  }, [route, open, loaded]);
   const restartCount = (view?.settings ?? []).filter((row) => row.restart_required).length;
 
   if (!open) return null;
-  const groupLabel = view?.groups.find((group) => group.id === section)?.label
-    ?? EXTRA_SECTIONS.find((item) => item.id === section)?.label ?? "";
+  const groupLabel = sections.find(item => item.id === section)?.label;
 
   return (
     <div className="settings-veil" role="dialog" aria-modal="true" aria-label={t("설정")}>
       <div className="settings-screen">
         <nav className="settings-nav" aria-label={t("설정 분류")}>
-          <header>
-            <strong>{t("설정")}</strong>
-          </header>
-          <p className="settings-nav-label">{t("설정")}</p>
-          {(view?.groups ?? []).map((group) => (
-            <button key={group.id} type="button" className={`settings-nav-item${section === group.id ? " active" : ""}`} onClick={() => changeSection(group.id)}>
-              {GROUP_ICON[group.id] ?? <Settings2 size={15} />}<span>{group.label}</span>
-            </button>
-          ))}
-          {[t("사용자 지정"), t("데스크톱 앱")].map((heading) => (
-            <div key={heading}>
-              <p className="settings-nav-label">{heading}</p>
-              {EXTRA_SECTIONS.filter((item) => item.heading === heading).map((item) => (
-                <button key={item.id} type="button" className={`settings-nav-item${section === item.id ? " active" : ""}`} onClick={() => changeSection(item.id)}>
-                  {item.icon}<span>{item.label}</span>
-                </button>
-              ))}
-            </div>
-          ))}
+          <label className="settings-search"><Search size={15} aria-hidden="true" />
+            <input ref={searchRef} type="search" aria-label={t("설정 찾기")} placeholder={t("설정 찾기")} value={query}
+              onChange={event => setQuery(event.target.value)}
+              onKeyDown={event => { if (event.key === "Enter" && matches[0]) navigate(matches[0].route); }} />
+            <kbd>Ctrl F</kbd>
+          </label>
+          {query.trim() ? <>
+            {matches.map(({ label, route: result }, index) => <button type="button" key={index} className="settings-nav-item"
+              onClick={() => navigate(result)}>{label}</button>)}
+            {!matches.length && <p className="settings-note" role="status">{t("일치하는 설정이 없습니다.")}</p>}
+          </> : sections.map(item => {
+            const Icon = icons[item.id];
+            return <button key={item.id} type="button" aria-current={section === item.id ? "page" : undefined}
+              className={`settings-nav-item${section === item.id ? " active" : ""}`} onClick={() => navigate(resolveSection(item.id))}>
+              <Icon size={15} /><span>{item.label}</span>
+            </button>;
+          })}
         </nav>
 
-        <section className="settings-body" aria-labelledby="settings-title">
+        <section ref={bodyRef} className="settings-body" aria-labelledby="settings-title">
           <header className="settings-head">
             <h2 id="settings-title">{groupLabel}</h2>
             {restartCount > 0 && (
@@ -274,83 +245,76 @@ export function SettingsScreen({ client, open, onClose, initialSection = "genera
           {error && <p className="settings-error" role="alert">{error}</p>}
           {!view && !error && <p className="settings-note"><Loader2 size={14} className="spin" /> {t("설정을 읽는 중입니다")}</p>}
 
-          {section === "skills" && client && (
-            <div className="settings-block">
-              <h3>{t("주로 무엇에 쓰시나요")}</h3>
-              <SkillDomainPicker
-                load={() => client.getSkillDomains()}
-                apply={async (domains) => {
+          <div className="settings-content">
+            {section === "general" && <>
+              <h3>{t("나를 부르는 법")}</h3>
+              <ul className="settings-rows">{rowsFor("general").filter(row => row.key === "user_label").map(control)}<LanguageBlock /></ul>
+              <h3>{t("알림과 시작")}</h3>
+              <ul className="settings-rows">
+                {rowsFor("general").filter(row => row.key !== "user_label" && row.key !== "pack_files_dir").map(control)}
+                <NotifyBlock /><StartupRow />
+              </ul>
+              {rowsFor("general").some(row => row.key === "pack_files_dir") && <details className="settings-advanced">
+                <summary>{t("고급")}</summary>{rowList(rowsFor("general").filter(row => row.key === "pack_files_dir"))}
+              </details>}
+            </>}
+            {section === "model" && <>
+              <div id="strata">{client && <StrataCard client={client} />}</div>
+              <ModelSection api={setupApi} onChanged={() => window.dispatchEvent(new Event("ontelic:model-changed"))} />
+              <div id="image-models">{client && <GenImageModelsCard client={client} />}</div>
+              {rowList(rowsFor("model").filter(row => row.key === "agent_thinking_policy"))}
+              <details className="settings-advanced"><summary>{t("고급")}</summary>
+                {rowList(rowsFor("model").filter(row => row.key !== "agent_thinking_policy"))}
+              </details>
+            </>}
+            {section === "connect" && <SettingsConnections client={client} api={setupApi} route={route} navigate={navigate}
+              claudeSettings={<>
+                {rowsFor("connect").length > 0 && <section className="settings-handoff">
+                  <h3>{t("반대 방향 · 손자리가 막히면 내 클로드에게")}</h3>
+                  <p className="settings-note">{t("넘긴 일은 답에 「클로드(내 구독)에게 넘겨 처리했습니다」와 그 이유가 적힙니다. 손자리 실력을 재는 판은 켜 둬도 넘기지 않습니다.")}</p>
+                  {rowList(rowsFor("connect"))}
+                </section>}
+                <section id="scribe"><h3>{t("서기")}</h3>
+                  {client && <ScribeSection client={client} rows={rowsFor("scribe")} control={control} save={save} />}
+                </section>
+              </>} />}
+            {section === "packs" && client && <PacksSection client={client} />}
+            {section === "personal" && <>
+              <section id="about_me"><h3>{t("나에 대한 지침")}</h3><AboutMeSection api={setupApi} /></section>
+              <section id="memory"><h3>{t("메모리")}</h3>{rowList(rowsFor("memory"))}<LearnedPanel client={client} open /></section>
+              <section id="import"><h3>{t("지침 가져오기")}</h3><ImportSection api={setupApi} /></section>
+              <section id="mover"><h3>{t("AI 이사")}</h3>{client && <MoverStart client={client} onStarted={onClose} />}</section>
+            </>}
+            {section === "permissions" && <>
+              {rowList(rowsFor("permissions"))}
+              <div id="folders">{client && <GrantedPaths client={client} />}</div>
+              <section id="takeover"><h3>{t("이어받기")}</h3>{rowList(rowsFor("takeover"))}<TakeoverHowTo /></section>
+            </>}
+            {section === "voice" && rowList(rowsFor("voice"))}
+            {section === "app" && <>
+              {client && <AppSection client={client} onClose={() => void requestClose()} />}
+              <section id="data"><h3>{t("데이터와 백업")}</h3>{client && <DataSection client={client} />}</section>
+              <section id="skills"><h3>{t("주로 무엇에 쓰시나요")}</h3>
+                {client && <SkillDomainPicker load={() => client.getSkillDomains()} apply={async domains => {
                   const next = await client.applySkillDomains(domains);
                   setView(await client.getSettings());
                   return next;
-                }}
-              />
-            </div>
-          )}
-          {/* 2026-11-13: Strata 가 깔린 PC 에서만 — 손자리가 켜고 지키고, 3D 땐 27B 로(대표 「3d 할 땐 묶자」). */}
-          {section === "model" && client && <StrataCard client={client} />}
-          {section === "model" && (
-            // 목록이 먼저다 — 태그를 적는 칸 세 개가 위에 있어 새 목록이 화면 밖으로 밀렸다(2026-09-17 E2E 캡처).
-            <ModelSection api={setupApi} onChanged={() => window.dispatchEvent(new Event("ontelic:model-changed"))} />
-          )}
-          {view && rows.length > 0 && section === "model" && (
-            <details className="settings-advanced">
-              <summary>{t("모델 이름을 직접 적기 (고급)")}</summary>
-              <ul className="settings-rows">
-                {rows.map(control)}
-              </ul>
-            </details>
-          )}
-          {/* 언어는 맨 위 「일반」에 — 「앱」 구역은 영어로 「Diagnostics · restart」라 거기서 찾지 않는다. */}
-          {section === "general" && <LanguageBlock />}
-          {section === "general" && <NotifyBlock />}
-          {/* 연결 묶음의 칸(「막히면 내 클로드에게 넘기기」)은 아래 이음 카드 옆에 그린다. */}
-          {view && rows.length > 0 && section !== "model" && section !== "connect" && section !== "scribe" && (
-            <ul className="settings-rows">
-              {rows.filter((row) => !(section === "skills" && row.key === "skills_domains")).map(control)}
-            </ul>
-          )}
-          {section === "permissions" && client && <GrantedPaths client={client} />}
-          {/* 2026-10-22: 스위치만 있고 어떻게 시작하는지가 없었다 — 마법사 「연결」과 같은 안내를 여기에도. */}
-          {section === "takeover" && <TakeoverHowTo />}
-          {section === "memory" && (
-            <div className="settings-block"><LearnedPanel client={client} open /></div>
-          )}
-
-          {section === "about_me" && <AboutMeSection api={setupApi} />}
-          {section === "packs" && client && <PacksSection client={client} />}
-          {section === "mcp" && client && <McpSection client={client} />}
-          {section === "search" && client && <ExternalSearchSection client={client} />}
-          {section === "extensions" && client && <ExtensionsSection client={client} />}
-          {section === "mover" && client && <MoverStart client={client} onStarted={onClose} />}
-          {section === "connect" && (
-            <div className="settings-block">
-              {/* 2026-10-19: 클로드를 이은 까닭이 숫자로 보이는 자리 — 연결 설정 바로 위. */}
-              {/* 2026-11-13: 클로드 데스크톱은 업데이트된 도구 목록을 스스로 다시 안 받는다 — 옛 연결일 때만 다시 켜기. */}
-              {client && <ClaudeFreshCard client={client} setupApi={setupApi} />}
-              {client && <SavingsCard client={client} />}
-              {/* 12-01 대표: 다른 AI 앱 줄도 같은 목록 안에(「왜 통합이 안 됐노」). */}
-              <ConnectPanel api={setupApi} claudeOnly extraRows={<ConnectionRows api={setupApi} />} />
-              {/* 2026-12-01: 위임 훅 — 클로드가 웹을 여러 장 읽으면 「손자리에 넘기라」 한 줄(기본 꺼짐). */}
-              <DelegationHookSection api={setupApi} />
-              {/* 2026-11-12: 깃허브 연결 — 저장소 받기 · PR 의 바탕(설계 docs/설계_깃허브연결_2026-11-12.ko.md). */}
-              {client && <GithubSection client={client} />}
-              {/* 2026-10-19: 반대 방향 — 클로드가 손자리에 맡기는 길(위) 옆에, 손자리가 막히면 내 클로드에게 넘기는 스위치.
-                  켜고 끄기 · 못 켜는 까닭(클로드 없음 · 로그인 필요 · 관리자가 꺼 둠)은 다른 설정 칸과 같은 부품이 그린다. */}
-              {rows.length > 0 && (
-                <section className="settings-handoff" aria-labelledby="settings-handoff-title">
-                  <h3 id="settings-handoff-title">{t("반대 방향 · 손자리가 막히면 내 클로드에게")}</h3>
-                  <p className="settings-note">{t("넘긴 일은 답에 「클로드(내 구독)에게 넘겨 처리했습니다」와 그 이유가 적힙니다. 손자리 실력을 재는 판은 켜 둬도 넘기지 않습니다.")}</p>
-                  <ul className="settings-rows">{rows.map(control)}</ul>
-                </section>
-              )}
-            </div>
-          )}
-          {section === "scribe" && client && <ScribeSection client={client} rows={rows} control={control} save={save} />}
-          {section === "discord" && client && <DiscordSection client={client} />}
-          {section === "import" && <ImportSection api={setupApi} />}
-          {section === "data" && client && <DataSection client={client} />}
-          {section === "app" && client && <AppSection client={client} onClose={() => void requestClose()} />}
+                }} />}
+                {rowList(rowsFor("skills").filter(row => row.key !== "skills_domains"))}
+              </section>
+              <details className="settings-advanced"><summary>{t("고급")}</summary>
+                <section id="labs"><h3>{t("실험실")}</h3>{rowList(rowsFor("labs"))}</section>
+                {/* F2 · G4 — 제거가 제품 흐름의 마지막 칸이다. 무엇이 남는지 말하지 않으면 수 GB 가 조용히 남는다. */}
+                <h3>{t("앱을 지우면")}</h3>
+                <ul className="settings-note settings-list">
+                  <li>{t("스토어가 앱 안의 데이터(대화·설정·Sonjari가 설치한 Ollama)를 지웁니다.")}</li>
+                  <li>{t("남는 것 ①")} <strong>{t("기억 복제본")}</strong> {t("— 사용자 폴더에 둡니다. 「데이터」에서 지울 수 있습니다.")}</li>
+                  <li>{t("남는 것 ②")} <strong>{t("받은 AI 모델 파일")}</strong> {t("— Ollama 모델 폴더(보통")} <code>%USERPROFILE%\.ollama\models</code>{t("), 모델마다 수 GB 입니다. 다른 앱과 같이 쓰는 폴더라 Sonjari가 지우지 않습니다.")}</li>
+                  <li>{t("따로 설치해 쓰던 Ollama 는 그대로입니다.")}</li>
+                </ul>
+              </details>
+            </>}
+          </div>
         </section>
       </div>
     </div>
@@ -459,7 +423,7 @@ function SettingControl({ row, status, draft, onDraft, onSaveDraft, onSave, onRe
         {row.key === "agent_thinking_policy" && thinkingHelp(String(row.value)) && <small className="settings-choice-help">{thinkingHelp(String(row.value))}</small>}
         {unavailable && <small className="settings-unavailable">{unavailable}</small>}
         <span className="settings-source">
-          {unavailable ? (row.unavailable_short || t("이 판에서는 못 씁니다")) : describeSource(row)}
+          {unavailable ? (row.unavailable_short || t("이 판에서는 못 씁니다")) : (row.source === "user" || !row.live || row.restart_required) && describeSource(row)}
           {row.source === "user" && !unavailable && (
             <button type="button" className="settings-reset" onClick={onReset} disabled={busy}><Undo2 size={12} /> {t("기본값으로")}</button>
           )}
@@ -624,73 +588,40 @@ function reasonLabel(reason: string): string {
 function AppSection({ client, onClose }: { client: JarvisClient; onClose: () => void }) {
   const [message, setMessage] = useState("");
   const [diagnostic, setDiagnostic] = useState("");
-  const [startup, setStartup] = useState<string>("");
   const [build, setBuild] = useState("");
 
   useEffect(() => {
     client.getHealth().then((health) => setBuild(health.build ?? "")).catch(() => setBuild(""));
   }, [client]);
 
-  useEffect(() => {
-    if (!isTauri()) {
-      setStartup("unpackaged");
-      return;
-    }
-    invoke<{ state: string }>("startup_task", { enable: null }).then((next) => setStartup(next.state)).catch(() => setStartup("error"));
-  }, []);
-
   return (
     <div className="settings-block">
-      <h3>{t("진단 내보내기")}</h3>
-      <p className="settings-note">{t("문제를 알릴 때 쓸 파일을 이 PC 에 만듭니다. 어디로도 보내지 않습니다. 대화·파일·토큰은 담지 않고 사용자 폴더 이름은 가립니다.")}</p>
-      <div className="settings-actions">
-        <button type="button" className="setup-btn-go" onClick={() => void client.exportDiagnostics()
-          .then((made) => setDiagnostic(made.path)).catch((reason) => setMessage(String(reason)))}>
-          {t("진단 파일 만들기")}
-        </button>
-        {diagnostic && <button type="button" className="setup-btn-quiet" onClick={() => void client.openFolder("diagnostics")}>{t("폴더 열기")}</button>}
-      </div>
+      <h3>{t("진단·다시 시작")}</h3>
+      <ul className="settings-rows">
+        <LocalRow id="diagnostics" label={t("진단 내보내기")} description={t("문제를 알릴 때 쓸 파일을 이 PC 에 만듭니다. 어디로도 보내지 않습니다. 대화·파일·토큰은 담지 않고 사용자 폴더 이름은 가립니다.")}>
+          <button type="button" className="setup-btn-go" onClick={() => void client.exportDiagnostics()
+            .then((made) => setDiagnostic(made.path)).catch((reason) => setMessage(String(reason)))}>
+            {t("진단 파일 만들기")}
+          </button>
+          {diagnostic && <button type="button" className="setup-btn-quiet" onClick={() => void client.openFolder("diagnostics")}>{t("폴더 열기")}</button>}
+        </LocalRow>
+        <LocalRow id="setup" label={t("첫 실행 다시 하기")} description={t("PC 확인 · 모델 · 쓰임 · 연결을 처음부터 다시 봅니다. 대화·기억·설정은 지우지 않습니다.")}>
+          <button type="button" className="setup-btn-quiet" onClick={() => void client.resetSetupState().then(async () => {
+            if (isTauri()) {
+              await invoke("open_setup");
+              onClose();
+            } else {
+              window.location.search = "?mode=setup";
+            }
+          }).catch((reason) => setMessage(String(reason)))}>
+            {t("첫 실행 다시 하기")}
+          </button>
+        </LocalRow>
+      </ul>
       {diagnostic && <p className="settings-path"><code>{diagnostic}</code></p>}
 
-      <h3>{t("첫 실행 다시 하기")}</h3>
-      <p className="settings-note">{t("PC 확인 · 모델 · 쓰임 · 연결을 처음부터 다시 봅니다. 대화·기억·설정은 지우지 않습니다.")}</p>
-      <div className="settings-actions">
-        <button type="button" className="setup-btn-quiet" onClick={() => void client.resetSetupState().then(async () => {
-          if (isTauri()) {
-            await invoke("open_setup");
-            onClose();
-          } else {
-            window.location.search = "?mode=setup";
-          }
-        }).catch((reason) => setMessage(String(reason)))}>
-          {t("첫 실행 다시 하기")}
-        </button>
-      </div>
-
-      {/* F2 · G4 — 제거가 제품 흐름의 마지막 칸이다. 무엇이 남는지 말하지 않으면 수 GB 가 조용히 남는다. */}
-      <h3>{t("앱을 지우면")}</h3>
-      <ul className="settings-note settings-list">
-        <li>{t("스토어가 앱 안의 데이터(대화·설정·Sonjari가 설치한 Ollama)를 지웁니다.")}</li>
-        <li>{t("남는 것 ①")} <strong>{t("기억 복제본")}</strong> {t("— 사용자 폴더에 둡니다. 「데이터」에서 지울 수 있습니다.")}</li>
-        <li>{t("남는 것 ②")} <strong>{t("받은 AI 모델 파일")}</strong> {t("— Ollama 모델 폴더(보통")} <code>%USERPROFILE%\.ollama\models</code>{t("), 모델마다 수 GB 입니다. 다른 앱과 같이 쓰는 폴더라 Sonjari가 지우지 않습니다.")}</li>
-        <li>{t("따로 설치해 쓰던 Ollama 는 그대로입니다.")}</li>
-      </ul>
-
-      <h3>{t("Windows 시작 시 켜기")}</h3>
-      {startup === "unpackaged" && <p className="settings-note">{t("이 설치는 스토어 패키지가 아니라서 시작 프로그램을 여기서 바꾸지 않습니다.")}</p>}
-      {startup && startup !== "unpackaged" && (
-        <div className="settings-actions">
-          <span className="settings-note">{startupLabel(startup)}</span>
-          {(startup === "disabled" || startup === "enabled") && (
-            <button type="button" className="setup-btn-quiet" onClick={() => void invoke<{ state: string }>("startup_task", { enable: startup !== "enabled" })
-              .then((next) => setStartup(next.state)).catch(() => setStartup("error"))}>
-              {startup === "enabled" ? t("끄기") : t("켜기")}
-            </button>
-          )}
-        </div>
-      )}
       {/* F2 · G7 — 앱 정보. 목록은 packaging/THIRD_PARTY_NOTICES.md 와 같은 순서·같은 라이선스로 둔다. */}
-      <h3>{t("정보")}</h3>
+      <h3 id="info">{t("정보")}</h3>
       <dl className="settings-about">
         <div><dt>{t("앱")}</dt><dd>Sonjari · RoboMetaFit</dd></div>
         <div><dt>{t("빌드")}</dt><dd><code>{build || t("확인 중")}</code></dd></div>
@@ -716,44 +647,50 @@ export function startupLabel(state: string): string {
 }
 
 
-/** 화면 언어 — 고르면 화면을 다시 띄운다(모듈이 읽힐 때 만든 문구까지 새 언어로). 처음 값은 윈도우 언어를 따른다. */
-function LanguageBlock() {
-  const current = lang();
-  const choose = (next: Lang) => {
-    if (next !== current) setLang(next);
-  };
-  return <div className="settings-block">
-    <h3>{t("화면 언어")}</h3>
-    <p className="settings-note">{t("바꾸면 화면을 다시 엽니다. 처음에는 윈도우 언어를 따릅니다.")}</p>
-    <div className="settings-lang" role="radiogroup" aria-label={t("화면 언어")}>
-      {(["ko", "en"] as const).map((code) => (
-        <button key={code} type="button" role="radio" aria-checked={current === code}
-          className={`settings-lang-option${current === code ? " active" : ""}`} onClick={() => choose(code)}>
-          {code === "ko" ? "한국어" : "English"}
-        </button>
-      ))}
-    </div>
-  </div>;
+function LocalRow({ id, label, description, children, changed }: {
+  id: string; label: string; description: string; children?: ReactNode; changed?: boolean;
+}) {
+  return <li id={id} className="settings-row">
+    <div className="settings-row-text"><span>{label}{changed && <em className="settings-pill">{t("바꿈")}</em>}</span><small>{description}</small></div>
+    {children && <div className="settings-row-control">{children}</div>}
+  </li>;
 }
 
-/** 윈도우 알림 받기(2026-10-27) — 끝났을 때 · 사람을 기다릴 때 · 막혔을 때 오른쪽 아래에 알림. 이 PC 의 화면 값이라 화면 언어와 같은 자리에 둔다(켬이 기본). */
+function StartupRow() {
+  const [startup, setStartup] = useState("");
+  useEffect(() => {
+    if (!isTauri()) {
+      setStartup("unpackaged");
+      return;
+    }
+    invoke<{ state: string }>("startup_task", { enable: null }).then((next) => setStartup(next.state)).catch(() => setStartup("error"));
+  }, []);
+
+  const label = t("Windows 시작 시 켜기");
+  return <LocalRow id="startup" label={label} description={startup === "unpackaged"
+    ? t("이 설치는 스토어 패키지가 아니라서 시작 프로그램을 여기서 바꾸지 않습니다.")
+    : startupLabel(startup) || t("확인 중")}>
+    {(startup === "disabled" || startup === "enabled") && <button type="button" role="switch" aria-label={label}
+      aria-checked={startup === "enabled"} className={`settings-switch${startup === "enabled" ? " is-on" : ""}`}
+      onClick={() => void invoke<{ state: string }>("startup_task", { enable: startup !== "enabled" })
+        .then(next => setStartup(next.state)).catch(() => setStartup("error"))}><span /></button>}
+  </LocalRow>;
+}
+
+function LanguageBlock() {
+  return <LocalRow id="language" label={t("화면 언어")} description={t("바꾸면 화면을 다시 엽니다. 처음에는 윈도우 언어를 따릅니다.")}>
+    <select aria-label={t("화면 언어")} value={lang()} onChange={event => setLang(event.target.value as Lang)}>
+      <option value="ko">한국어</option>
+      <option value="en">English</option>
+    </select>
+  </LocalRow>;
+}
+
 function NotifyBlock() {
   const [on, setOn] = useState(readNotifyEnabled);
-  const toggle = () => {
-    writeNotifyEnabled(!on);
-    setOn(!on);
-  };
-  return <div className="settings-block">
-    <h3>{t("알림 받기")}</h3>
-    <p className="settings-note">{t("일이 끝났을 때, 손자리가 사람을 기다릴 때(승인 · 질문 · 로그인), 막혔을 때 윈도우 오른쪽 아래에 알림을 띄웁니다. 손자리 창이 앞에서 보이는 중에는 띄우지 않습니다. 클로드 같은 바깥 AI 가 맡긴 일은 막혔을 때만 알립니다.")}</p>
-    <ul className="settings-rows">
-      <li className="settings-row">
-        <div className="settings-row-text"><label htmlFor="setting-notify-enabled">{t("윈도우 알림 받기")}</label></div>
-        <div className="settings-row-control">
-          <button id="setting-notify-enabled" type="button" role="switch" aria-checked={on}
-            className={`settings-switch${on ? " is-on" : ""}`} onClick={toggle}><span /></button>
-        </div>
-      </li>
-    </ul>
-  </div>;
+  return <LocalRow id="notification" label={t("윈도우 알림 받기")} changed={!on}
+    description={t("창을 내려 둔 동안 일이 끝나거나 사람의 확인이 필요하면 알립니다.")}>
+    <button id="setting-notify-enabled" type="button" role="switch" aria-label={t("윈도우 알림 받기")} aria-checked={on}
+      className={`settings-switch${on ? " is-on" : ""}`} onClick={() => { writeNotifyEnabled(!on); setOn(!on); }}><span /></button>
+  </LocalRow>;
 }

@@ -106,7 +106,7 @@ def test_a_first_rung_that_never_loaded_is_not_called_too_big(tmp_path: Path) ->
 
 
 class _SpillCard:
-    """첫 칸을 올리면 절반이 CPU 로 샌다 — 이건 정말 카드가 작은 것이다."""
+    """모든 창에서 절반이 CPU 램에 올라가고 생성은 된다."""
 
     def __init__(self) -> None:
         self.loaded = 0
@@ -127,10 +127,11 @@ class _SpillCard:
         return {"models": []}
 
 
-def test_a_first_rung_that_spilled_to_cpu_is_still_too_big(tmp_path: Path) -> None:
+def test_a_first_rung_that_spilled_to_cpu_can_pass(tmp_path: Path) -> None:
     result = _service(tmp_path, _SpillCard()).measure_context_ceiling()
-    assert not result["ok"] and result["stopped"] == "not_fully_on_gpu", result
-    assert result["error"] == "no_context_fits"
+    assert result["ok"] and result["ceiling"] == 262144 and result["stopped"] == "ladder_end", result
+    assert all(step["passed"] and step["gpu_share"] == .5 and step["tokens_per_sec"] == 16
+               for step in result["steps"])
 
 
 def test_the_router_note_keeps_why_the_draft_was_dropped() -> None:
@@ -174,9 +175,9 @@ def test_a_worktree_room_sees_the_main_folders_last_talk(tmp_path: Path, monkeyp
 
 
 class _GapCard:
-    """KV 가 1K 당 `kv` GB · 카드 `vram` GB — 그 사이 어딘가가 진짜 상한이다."""
+    """VRAM을 넘쳐도 생성되며, 합산 가용 메모리 20GiB에서 로딩이 실패한다."""
 
-    def __init__(self, vram: float = 20.0, weights: float = 12.0, kv: float = 0.04) -> None:
+    def __init__(self, vram: float = 14.0, weights: float = 12.0, kv: float = 0.04) -> None:
         self.vram, self.weights, self.kv, self.loaded, self.loads = vram, weights, kv, 0, []
 
     def post(self, url, body, timeout):
@@ -187,7 +188,11 @@ class _GapCard:
             return {}
         self.loaded = int(body["options"]["num_ctx"])
         self.loads.append(self.loaded)
-        share = min(1.0, self.vram / (self.weights + self.kv * self.loaded / 1024))
+        size = self.weights + self.kv * self.loaded / 1024
+        if size > 20.0:
+            self.loaded = 0
+            raise RuntimeError("model requires more system memory than is available")
+        share = min(1.0, self.vram / size)
         tps = 100.0 if share >= 1.0 else 15.0
         return {"response": "1, 2, 3", "eval_count": 64, "eval_duration": int(64 / tps * 1e9), "load_duration": 1}
 
@@ -207,11 +212,15 @@ def test_squeeze_tries_two_sizes_in_the_gap_and_keeps_the_applied_size(tmp_path:
     service.config.ollama_num_ctx = 131072
     first = service.measure_context_ceiling()
     assert first["ceiling"] == 131072 and squeeze_gap(first) == (131072, 262144)
+    assert first["steps"][-1]["why"] == "model_out_of_memory"
     card.loads.clear()
     out = service.squeeze_context_ceiling()
     # 196608(합격) → 229376(불합격) 두 번만 올리고, 끝에는 적용된 128K 로 다시 올려 둔다.
     assert card.loads == [196608, 229376, 131072], card.loads
     assert out["ok"] and out["ceiling"] == 196608 and out["squeezed"]["to"] == 196608
+    assert out["steps"][-2]["passed"] and out["steps"][-2]["gpu_share"] < 1.0
+    assert out["steps"][-1]["why"] == "model_out_of_memory"
+    assert service.config.ollama_num_ctx == 131072
     saved = read_ceilings(tmp_path / "data")["qwen3.6:35b-a3b"]
     assert saved["ceiling"] == 196608 and len(saved["steps"]) == 7
 

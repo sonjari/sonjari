@@ -23,7 +23,8 @@
     "anim_blender_block",
     "anim_blender_setup",
     "anim_balance_check",
-    "anim_key_align"
+    "anim_key_align",
+    "anim_overlay_check"
   ],
   "skills": [],
   "guide": "guide/SKILL.md",

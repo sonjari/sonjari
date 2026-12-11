@@ -138,13 +138,7 @@ def test_the_card_before_the_model_has_a_shorter_cap_than_the_tool(tmp_path: Pat
 
     budgets: list[float | None] = []
 
-    class _Index:
-        CARD_BUDGET_SEC = CodeIndex.CARD_BUDGET_SEC
-        REFRESH_BUDGET_SEC = CodeIndex.REFRESH_BUDGET_SEC
-
-        def _reused_backlog(self, root):
-            return None
-
+    class _Index(CodeIndex):
         def refresh(self, root, *, on_progress=None, budget_sec=None, **_):
             budgets.append(budget_sec)
 
@@ -152,7 +146,7 @@ def test_the_card_before_the_model_has_a_shorter_cap_than_the_tool(tmp_path: Pat
             return "[저장소 지도]"
 
     class _Fake:
-        code_index = _Index()
+        code_index = _Index(tmp_path / "indexes")
 
         def _resolve(self, root, must_exist=True):
             return tmp_path

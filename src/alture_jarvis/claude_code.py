@@ -473,7 +473,7 @@ class ClaudeCodeTools:
             raw = _WINDOWS_PATH_START.search(compact)
             if raw:
                 # 따옴표 없는 경로 뒤에 자연어가 이어질 수 있다. 존재하는 가장 긴
-                # 접두사를 찾으면 "E:\repo에서 고쳐"의 조사까지 삼키지 않는다.
+                # 접두사를 찾으면 "E:\<repo>에서 고쳐"의 조사까지 삼키지 않는다.
                 value = raw.group("path").strip()
                 candidates.extend(value[:cut].rstrip(" ,.;:)]}에서를은는") for cut in range(len(value), 2, -1))
         for candidate in candidates:

@@ -22,7 +22,7 @@
 
 from __future__ import annotations
 
-from . import winapi  # 11-03: 윈도우 API 크기는 winapi.py 한 곳에서(백엔드 0xc0000005 사고)
+from . import engine_http, winapi  # 11-03: 윈도우 API 크기는 winapi.py 한 곳에서(백엔드 0xc0000005 사고)
 
 import hashlib
 import json
@@ -35,6 +35,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 import zipfile
 from pathlib import Path
 from typing import Any, Callable
@@ -219,7 +220,7 @@ class OllamaInstaller:
     # ── 상태 ───────────────────────────────────────────────────────────────
     def running_version(self) -> str:
         try:
-            with urllib.request.urlopen(f"{self.base_url}/api/version", timeout=2.5) as response:
+            with engine_http.urlopen(f"{self.base_url}/api/version", timeout=2.5) as response:
                 return str(json.loads(response.read().decode("utf-8")).get("version") or "")
         except (urllib.error.URLError, OSError, ValueError):
             return ""
@@ -268,6 +269,7 @@ class OllamaInstaller:
         if not broken and version and bundled is None and self.legacy_roots:
             broken = self._legacy_server_running()
         busy = state.get("phase") in {"resolving", "downloading", "verifying", "extracting", "starting"}
+        managed = self._process is not None and self._process.poll() is None
         return {
             "running": bool(version),
             "version": version,
@@ -276,13 +278,22 @@ class OllamaInstaller:
             # 포장 합격 시험이 **실제 패키지 안에서** 이 값을 확인한다.
             "install_root": str(self.install_root),
             "runner_missing": broken,
-            "managed": self._process is not None and self._process.poll() is None,
+            "managed": managed,
+            "manual_reinstall": os.name == "nt" and not managed and not busy
+            and urlsplit(self.base_url).hostname in {"127.0.0.1", "localhost", "::1"}
+            and ((bool(version) and not self._legacy_server_running())
+                 or (not version and bundled is None and self.system_app() is not None)),
             "install": state,
             # 이미 돌면 설치 버튼을 안 보인다 — 쓰는 Ollama 를 바꾸지 않는다. 다만 우리 설치가 반쪽이면 고칠 길을 연다.
             "can_install": (not version or broken) and not busy,
             "source": "https://github.com/ollama/ollama/releases",
             "license": "MIT (Ollama) — 고지: packaging/THIRD_PARTY_NOTICES.md",
         }
+
+    def install_state(self) -> dict[str, Any]:
+        """설치 · 고치기의 진행 칸만(`status()["install"]` 과 같다) — 서버 판 묻기 · 프로세스 목록 없이 싸게(12-10 진행 표시)."""
+        with self._lock:
+            return dict(self._state)
 
     def _legacy_server_running(self) -> bool:
         now = time.monotonic()
@@ -355,10 +366,10 @@ class OllamaInstaller:
             self._thread.start()
         return {"ok": True, "phase": "resolving"}
 
-    def _install_safely(self) -> None:
+    def _install_safely(self, *, replace_runtime: bool = False) -> None:
         try:
             # 새 자리에 이미 멀쩡한 설치가 있으면 켜기만 한다(고치기를 두 번 눌렀을 때 다시 받지 않게).
-            if self.bundled_exe() is not None and self.runner_exe() is not None:
+            if not replace_runtime and self.bundled_exe() is not None and self.runner_exe() is not None:
                 started = self.serve()
                 self._set(phase="ready" if started.get("ok") else "error", error=started.get("error", ""))
                 return
@@ -366,7 +377,7 @@ class OllamaInstaller:
             if sys.platform == "darwin":
                 self.install_mac()
                 return
-            if self.adopt_legacy_install().get("ok"):
+            if not replace_runtime and self.adopt_legacy_install().get("ok"):
                 started = self.serve()
                 self._set(phase="ready" if started.get("ok") else "error", error=started.get("error", ""))
                 return
@@ -394,6 +405,15 @@ class OllamaInstaller:
                 if row.get("name", "").lower() == "ollama.exe"
                 and any(str(row.get("path") or "").lower().startswith(prefix) for prefix in prefixes)]
 
+    def repair_action(self) -> str:
+        if urlsplit(self.base_url).hostname not in {"127.0.0.1", "localhost", "::1"}:
+            return ""
+        if self.our_running_servers():
+            return "repair_ollama"
+        if self.running_version() or (self.bundled_exe() is None and self.system_app() is not None):
+            return "reinstall_external_ollama" if os.name == "nt" else ""
+        return "repair_ollama"
+
     def repair(self, *, find: Callable[[], list[dict[str, str]]] | None = None,
                kill: Callable[[int], None] | None = None) -> dict[str, Any]:
         """고장난 우리 Ollama 를 **끄고 → 새 자리로 옮기고(없으면 받고) → 새 자리에서 켠다.**
@@ -403,11 +423,12 @@ class OllamaInstaller:
           「적용하기」도 그 고장난 서버에 물어 같은 오류가 나 화면이 그대로였다 — 사람 눈엔 「아무것도 안 된다」.
         사람이 따로 깐 Ollama 가 돌고 있으면 **건드리지 않는다**(`not_ours`) — 그건 사람의 것이다.
         """
-        ours = self.our_running_servers(find)
-        if self.running_version() and not ours:
-            if self.bundled_exe() is not None and self.runner_exe() is not None:
-                return {"ok": True, "phase": "ready", "note": "already_healthy"}
+        if urlsplit(self.base_url).hostname not in {"127.0.0.1", "localhost", "::1"}:
             return {"ok": False, "error": "not_ours"}
+        ours = self.our_running_servers(find)
+        if not ours and (self.running_version() or (self.bundled_exe() is None and self.system_app() is not None)):
+            return {"ok": False, "error": "manual_reinstall" if os.name == "nt" else "not_ours"}
+        replace_runtime = self.bundled_exe() is not None and self.runner_exe() is not None
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return {"ok": False, "error": "in_progress"}
@@ -424,9 +445,56 @@ class OllamaInstaller:
             return {"ok": False, "error": "old_server_still_answering", "stopped": len(ours)}
         with self._lock:
             self._state = {"phase": "starting", "started_at": time.time(), "repair": True}
-            self._thread = threading.Thread(target=self._install_safely, name="jarvis-ollama-repair", daemon=True)
+            self._thread = threading.Thread(target=self._install_safely, kwargs={"replace_runtime": replace_runtime},
+                                            name="jarvis-ollama-repair", daemon=True)
             self._thread.start()
         return {"ok": True, "phase": "starting", "stopped": len(ours)}
+
+    def _legacy_adoptable(self) -> bool:
+        """예전 자리에 **러너까지 갖춘** 설치가 있나 — `adopt_legacy_install` 이 옮길 수 있는 것(옮기지는 않는다)."""
+        for legacy in self.legacy_roots:
+            try:
+                if legacy.resolve() == self.install_root.resolve():
+                    continue
+                folder = str(json.loads((legacy / "current.json").read_text(encoding="utf-8")).get("folder") or "")
+            except (OSError, ValueError):
+                continue
+            source = legacy / folder
+            if folder and (source / "ollama.exe").is_file() and next(source.rglob(self.RUNNER_NAME), None) is not None:
+                return True
+        return False
+
+    def repair_plan(self) -> dict[str, Any]:
+        """「Ollama 고치기」를 누르기 **전에** 사람에게 보일 것 — 다시 받는지 · 얼마나 받는지 · 판이 바뀌는지 (12-10 노트북).
+
+        ★ 2026-12-10 RTX 3050 노트북: 버튼 한 번이 아무 안내 없이 1.5GB 넘게 받기 시작했다(0.35.0 → 0.40.21, 몇 분).
+          `repair` 와 **같은 갈래**로 가른다 — 멀쩡한 설치를 갈아 끼우거나, 옛 자리에서 옮길 것이 없으면 받는다.
+          크기는 GitHub 가 알려 준 자산 크기만 쓴다(API 가 막혀 다른 길로 판을 알아내면 크기는 모른다 → 0).
+          판 이름 알아내기가 실패해도 고치기는 막지 않는다 — 모르는 칸은 비워 보낸다.
+        """
+        current = self.running_version()
+        try:
+            marker = json.loads((self.install_root / "current.json").read_text(encoding="utf-8"))
+            installed = str(marker.get("version") or "")
+        except (OSError, ValueError, AttributeError):
+            installed = ""
+        replace_runtime = self.bundled_exe() is not None and self.runner_exe() is not None
+        downloads = sys.platform == "darwin" or replace_runtime or not self._legacy_adoptable()
+        plan: dict[str, Any] = {
+            "downloads": downloads,
+            "current_version": current or installed,
+            "next_version": "",
+            "download_bytes": 0,
+        }
+        if not downloads:
+            return plan
+        try:
+            release = self.resolve()
+            plan["next_version"] = str(release.get("version") or "")
+            plan["download_bytes"] = int(release.get("size") or 0)
+        except Exception as exc:  # noqa: BLE001 — 판을 몰라도 고치기는 할 수 있다(누르면 그때 다시 알아낸다)
+            plan["resolve_error"] = f"{type(exc).__name__}: {exc}"[:160]
+        return plan
 
     def resolve(self) -> dict[str, str]:
         """받을 판·주소·해시. GitHub API 가 막히면 **API 없는 길**로 같은 것을 알아낸다.
@@ -798,7 +866,9 @@ class OllamaInstaller:
         env = self._launch_env()
         if needs_gpu_only():
             env["OLLAMA_VULKAN"] = "0"
-        flags = (CREATE_NO_WINDOW | 0x00000008) if os.name == "nt" else 0  # DETACHED_PROCESS
+        # ★ 12-08: DETACHED_PROCESS 를 같이 주면 CREATE_NO_WINDOW 가 무시돼 서버에 콘솔이 아예 없고, 서버가 띄우는 자식(러너 llama-server ·
+        #   gpu-discover)마다 새 터미널 창이 번쩍 떴다(재시작 한 번에 창 십여 개 실측). 숨은 콘솔(CREATE_NO_WINDOW)을 주면 자식이 그걸 물려받는다.
+        flags = (CREATE_NO_WINDOW | 0x00000200) if os.name == "nt" else 0  # + CREATE_NEW_PROCESS_GROUP
         # ★ 11-08 대표: 트레이 앱(`ollama app.exe`)은 켜질 때 제 창을 앞으로 띄운다. 같은 폴더의 서버(`ollama.exe serve`)만
         #   창 없이 켠다 — 공식 설치 파일은 둘을 늘 같이 깐다(이 PC `%LOCALAPPDATA%\Programs\Ollama` 확인). 없으면 예전대로 앱.
         server = app.with_name("ollama.exe")
@@ -918,7 +988,9 @@ class OllamaInstaller:
         #   3090 + 3060(화면 카드) 두 장에 모델을 나눠 올렸고, 적재율을 못 읽어 다음 적용이 거절됐다.
         #   Ollama 를 켜는 다른 두 자리(`serve`·시스템 앱)는 이미 이 함수를 쓴다 — 세 번째 자리만 빠져 있었다.
         env = {**self._launch_env(), **env_updates}
-        flags = (CREATE_NO_WINDOW | 0x00000008) if os.name == "nt" else 0  # DETACHED_PROCESS
+        # ★ 12-08: DETACHED_PROCESS 를 같이 주면 CREATE_NO_WINDOW 가 무시돼 서버에 콘솔이 아예 없고, 서버가 띄우는 자식(러너 llama-server ·
+        #   gpu-discover)마다 새 터미널 창이 번쩍 떴다(재시작 한 번에 창 십여 개 실측). 숨은 콘솔(CREATE_NO_WINDOW)을 주면 자식이 그걸 물려받는다.
+        flags = (CREATE_NO_WINDOW | 0x00000200) if os.name == "nt" else 0  # + CREATE_NEW_PROCESS_GROUP
         command = [app] if app else [exe, "serve"]
         self.popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL, creationflags=flags)
@@ -990,6 +1062,14 @@ class OllamaKeeper:
         self._failures = 0
         self._last_error = ""
 
+    def pause_for_engine(self) -> bool:
+        """Reject handoff while a scheduled serve is starting, including before Thread.start()."""
+        with self._lock:
+            if self._thread and (self._thread.ident is None or self._thread.is_alive()):
+                return False
+            self.enabled = False
+            return True
+
     def _serve_once(self) -> None:
         try:
             result = self.installer.serve()
@@ -1024,6 +1104,8 @@ class OllamaKeeper:
         if not installed:
             return False
         with self._lock:
+            if not self.enabled:
+                return False
             if self._thread is not None and self._thread.is_alive():
                 return True
             if self._failures >= self.give_up_after:

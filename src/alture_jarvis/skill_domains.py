@@ -53,7 +53,7 @@ DOMAINS: tuple[Domain, ...] = (
         "subagent-driven-development", "dispatching-parallel-agents",
         "fastapi-python", "python", "python-testing", "testing", "typescript", "react", "playwright",
         "git-workflow", "ci-cd-best-practices", "security-best-practices", "performance-optimization",
-        "logging-best-practices", "webapp-testing", "mcp-builder", "claude-api", "frontend-design",
+        "logging-best-practices", "webapp-testing", "mcp-builder", "claude-api", "frontend-design", "threejs-motion",
         "diagnosing-bugs", "codebase-design",
     )),
     Domain("marketing", "마케팅·영업", "카피·광고·SEO·가격·출시·상담 자료", (

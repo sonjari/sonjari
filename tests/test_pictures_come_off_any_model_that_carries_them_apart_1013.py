@@ -144,6 +144,7 @@ def test_an_unlisted_model_is_applied_without_its_pictures_part(tmp_path: Path) 
     assert service.apply_tag(PICKED, 49152, eyes=False) == {"ok": True}
 
     assert rig.created[0]["model"] == PICKED_PLAIN and rig.created[0]["files"] == {"model.gguf": "sha256:" + MODEL_BLOB}
+    # accept_spill · split_min_tps(12-05): 카드보다 큰 MoE 만 램과 나눠 받는다 — 이 시험의 모델은 아니다.
     assert seen == [{"tag": PICKED_PLAIN, "ctx": 49152, "catalog_key": "", "vision": False, "status": "unlisted",
                      "remembered_first": False}]
     assert read_text_only_sources(tmp_path / "data") == {PICKED_PLAIN: PICKED}, "돌아갈 길을 적어 둔다"
@@ -222,8 +223,12 @@ def test_a_picked_model_can_be_fetched_and_applied_without_pictures(tmp_path: Pa
 # ── 목록 모델 — 받아 보니 부속이 따로 붙어 온 것 ───────────────────────────────
 
 def _plain_listed():
-    """그림을 읽지만 우리가 부속을 붙이지는 않는 목록 모델 하나."""
-    return next(model for model in CATALOG if model.vision and not model.projector_tag)
+    """그림을 읽지만 우리가 부속을 붙이지는 않는 **Ollama** 목록 모델 하나.
+
+    12-05: llama.cpp 전용 카드(Qwen4 · ollama_tag 없음 · vram_gb 비어 있음)가 목록 맨 앞에 와서 잡혔다 —
+    이 시험들은 Ollama 태그를 받아 「글만 읽기」로 바꾸는 길이라 Ollama 태그가 있는 모델만 대상이다.
+    """
+    return next(model for model in CATALOG if model.ollama_tag and model.vision and not model.projector_tag)
 
 
 def test_a_listed_model_drops_its_pictures_part_when_this_pc_has_it_apart(tmp_path: Path) -> None:

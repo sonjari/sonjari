@@ -1,0 +1,24 @@
+{
+  "ko": {
+    "changes": "이번에 고친 것\n- 0.4.66 으로 업데이트한 뒤 손자리가 켜지지 않던 문제를 고쳤습니다(꾸러미에 필요한 부품 하나가 빠졌습니다). 불편을 드려 죄송합니다.\n- 파일을 실제로 만들었는데도 답이 「요청하신 파일을 모두 만들지 못했습니다」 한 줄로 지워지던 것을 고쳤습니다(상대 경로 · 같은 이름이 있어 새 이름으로 저장한 경우).\n- 손자리가 띄운 이 PC 미리보기 주소(127.0.0.1)를 열면 검색 사이트로 새던 것을 고쳤습니다. 이제 만든 화면을 직접 열어 확인합니다.\n- 지운 임시 파일이 「만든 파일」 목록에 남던 것을 고쳤습니다.\n- llama.cpp 엔진이 느린 상태로 굳으면, 쉬는 동안 저장하고 다시 띄웁니다.\n- 24GB 그래픽카드에서 엔진의 기억 칸을 줄여 카드 여유를 늘렸습니다(읽기 속도는 그대로).",
+    "tour": "새로 생긴 것\n- 클로드 · 코덱스 · 헤르메스가 맡긴 코드 일에서, 작업 폴더 안의 python · node 스크립트도 돌릴 수 있습니다. 데이터 계산 · 검사 스크립트가 더는 막히지 않습니다(코드 문자열 바로 실행 · 폴더 밖 파일은 그대로 막음).\n- 답 속 `python -m http.server` 에 「▶ 실행」 — 한 번 확인한 뒤 미리보기 주소를 보여 줍니다.\n- three.js 스킬 기본 탑재 — 웹 페이지에 3D · 움직임을 넣을 때 디자인 스킬과 짝을 이룹니다.",
+    "slides": [
+      {
+        "title": "맡긴 코드 일, 스크립트까지 돌립니다",
+        "body": "클로드나 코덱스가 저장소 일을 맡기면 손자리는 새 브랜치에서만 고칩니다. 이제 확인 명령 말고도 작업 폴더 안의 python · node 스크립트를 돌릴 수 있어, 장부를 계산하거나 검사 스크립트를 돌리는 일이 막히지 않습니다. 코드 문자열을 바로 실행하거나 폴더 밖 파일을 돌리는 것은 그대로 막습니다.",
+        "try": "클로드 코드에서 「이 저장소 일을 손자리에게 맡겨 줘」"
+      }
+    ]
+  },
+  "en": {
+    "changes": "Fixed in this update\n- After updating to 0.4.66 Sonjari could fail to start (one required component was missing from the package). Sorry for the trouble.\n- An answer was sometimes replaced by \"Couldn't make all the requested files\" even though the file was made (relative paths, or a file saved under a new name because the name was taken).\n- Opening the preview address Sonjari started on this PC (127.0.0.1) no longer drifts to a search site. Sonjari now opens and checks the page it made.\n- Deleted temporary files no longer stay in the \"files made\" list.\n- If the llama.cpp engine gets stuck in a slow state, Sonjari saves and restarts it while idle.\n- On 24 GB graphics cards the engine's memory cache is smaller, leaving more room on the card (reading speed unchanged).",
+    "tour": "New\n- In code work handed over by Claude, Codex or Hermes, Sonjari can now run python and node scripts inside the work folder, so data and check scripts are no longer blocked (inline code and files outside the folder stay blocked).\n- \"Run now\" for `python -m http.server` in answers: confirm once and Sonjari shows the preview address.\n- three.js skills built in, paired with the design skill when a web page needs 3D or motion.",
+    "slides": [
+      {
+        "title": "Handed-over code work can run scripts now",
+        "body": "When Claude or Codex hands Sonjari repository work, Sonjari edits only on a new branch. Besides the check command, it can now run python and node scripts inside the work folder, so calculating data or running a check script is no longer blocked. Running inline code or files outside the folder stays blocked.",
+        "try": "In Claude Code: \"Hand this repository task to Sonjari\""
+      }
+    ]
+  }
+}

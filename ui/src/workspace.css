@@ -1677,6 +1677,8 @@ button.output-name { color: rgb(var(--brand)); cursor: pointer; text-decoration:
 .health-bar > span { flex: 1 1 12rem; min-width: 0; }
 .health-bar-actions { display: flex; gap: .4rem; margin-left: auto; flex-wrap: wrap; }
 .health-bar-actions button { margin-left: 0; }
+/* 고치는 동안 받은 정도(12-10) — 색은 띠 글자색을 따른다(새 색 없음). */
+.health-bar-progress { flex: 1 1 8rem; max-width: 14rem; height: 6px; accent-color: currentColor; }
 .health-bar-note {
   flex-basis: 100%; margin: 0; padding-left: calc(14px + .55rem);
   color: rgb(var(--text-2)); font-size: var(--fs-2); line-height: 1.45;
@@ -1984,6 +1986,62 @@ button.code-think-raw:disabled { cursor: default; opacity: .6; }
   .settings-nav-item { width: auto; white-space: nowrap; }
   .settings-body { padding: 16px; }
   .settings-head { top: -16px; margin: -16px -16px 14px; padding: 16px 16px 10px; }
+}
+
+
+/* Settings typography stays local to this dialog, including the shared setup panels. */
+.settings-screen { --fs-3: 14px; --fs-4: 14px; --fs-5: 20px; font: 14px/1.55 var(--font-ui); }
+.settings-screen .settings-head h2 { font-size: 20px; font-weight: 600; }
+.settings-content { max-width: 760px; margin-inline: auto; }
+.settings-content :is(h2, h3) { font-size: 14px; font-weight: 600; color: rgb(var(--text-1)); }
+.settings-content h3 { margin: 22px 2px 8px; }
+.settings-content > h3:first-child { margin-top: 0; }
+.settings-content [id] { scroll-margin-top: 65px; }
+.settings-content .settings-note, .settings-product small { font-size: 13px; line-height: 1.45; color: rgb(var(--text-4)); }
+.settings-content .settings-rows, .settings-tool-list {
+  border: 1px solid rgb(var(--line)); border-radius: 12px; background: rgb(var(--surface-3));
+}
+.settings-content .settings-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px 24px; padding: 13px 16px; }
+.settings-row-text > span:first-child { color: rgb(var(--text-1)); }
+.settings-content .settings-row-control { max-width: 256px; }
+.settings-content .settings-row-control:has(.settings-save) { width: clamp(130px, 24vw, 256px); }
+.settings-content .settings-row-control :is(input, textarea) { flex: 1; min-width: 0; width: min(165px, 100%); box-sizing: border-box; }
+.settings-content .settings-source:empty { display: none; }
+.settings-content .settings-row-control :is(input, select, textarea) { background: rgb(var(--surface-4)); font-size: 14px; }
+.settings-content .settings-advanced { margin: 12px 0; }
+.settings-content .settings-advanced > summary { padding: 6px 2px; color: rgb(var(--text-4)); cursor: pointer; font-size: 13px; }
+.settings-search { display: flex; align-items: center; gap: 8px; padding: 7px 10px; margin-bottom: 10px; border: 1px solid rgb(var(--line)); border-radius: 8px; background: rgb(var(--surface-4)); color: rgb(var(--text-4)); }
+.settings-search:focus-within { outline: 2px solid rgb(var(--brand)); }
+.settings-search input { min-width: 0; width: 100%; border: 0; outline: 0; background: transparent; color: rgb(var(--text-1)); font: inherit; font-size: 13px; }
+.settings-search kbd { flex: none; padding: 0 4px; border: 1px solid rgb(var(--line-strong)); border-radius: 4px; font-size: 11px; }
+
+.settings-tabs { display: flex; gap: 18px; border-bottom: 1px solid rgb(var(--line)); }
+.settings-tabs button, .settings-back, .settings-more, .settings-tool-list button {
+  padding: 9px 4px; cursor: pointer; color: rgb(var(--text-3)); background: transparent; border: 0; font: inherit; text-align: start;
+}
+.settings-tabs button { border-bottom: 2px solid transparent; }
+.settings-tabs button[aria-selected="true"] { color: rgb(var(--text-1)); border-color: rgb(var(--brand)); }
+.settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 10px; }
+.settings-product { display: flex; gap: 12px; align-items: start; min-width: 0; padding: 13px 14px; background: rgb(var(--surface-3)); border: 1px solid rgb(var(--line)); border-radius: 12px; font: inherit; color: rgb(var(--text-1)); text-align: start; cursor: pointer; }
+.settings-product:hover, .settings-tool-list button:hover, .settings-more:hover { background: rgb(var(--surface-4)); }
+.settings-product strong { font-weight: 600; }
+.settings-product small { display: block; margin-top: 3px; }
+.settings-monogram { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid rgb(var(--line-strong)); border-radius: 9px; background: rgb(var(--surface-4)); font-weight: 600; }
+.settings-pill { display: inline-block; margin-inline-start: 7px; padding: 0 6px; border: 1px solid rgb(var(--line-strong)); border-radius: 999px; font: 500 11px/1.6 var(--font-ui); color: rgb(var(--text-4)); vertical-align: 1px; }
+.settings-pill[data-tone="ok"] { color: rgb(var(--ok)); border-color: rgb(var(--ok-dim)); }
+.settings-pill[data-tone="signal"] { color: rgb(var(--signal)); border-color: rgb(var(--signal-dim)); }
+.settings-more { width: 100%; margin: 10px 0; border: 1px dashed rgb(var(--line-strong)); border-radius: 10px; text-align: center; }
+.settings-back, .settings-more { font-size: 13px; }
+.settings-tool-list { margin-top: 16px; overflow: hidden; }
+.settings-tool-list button { display: flex; width: 100%; justify-content: space-between; padding: 13px 16px; }
+.settings-tool-list button + button { border-top: 1px solid rgb(var(--line)); }
+.settings-content .settings-detail-title { margin-top: 4px; font-size: 20px; }
+@media (max-width: 760px) {
+  .settings-screen .settings-search { flex: 0 0 156px; margin: 0 6px 0 0; }
+}
+@media (max-width: 540px) {
+  .settings-content .settings-row { column-gap: 10px; }
+  .settings-content .settings-row-control { max-width: 132px; }
 }
 
 /* F2 · G2 — 부탁하기 전 준비 상태. ★ 11-08 노란 배너는 없앴고 모델 창 맨 위 한 줄(`.readiness-status`)의 단추만 남았다. */
@@ -2521,3 +2579,74 @@ button.code-think-raw:disabled { cursor: default; opacity: .6; }
 .plus-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .plus-text b { font-weight: 600; font-size: 13px; }
 .plus-text small { font-size: 11.5px; color: rgb(var(--text-4)); }
+
+/* ── 폴더 칸 (12-07 · FolderTab.tsx) — 시안 `ux_files_run_1207/files_tab.html` 을 토큰으로 옮겼다 ─────────────── */
+.fold { container-type: inline-size; height: 100%; min-height: 320px; color: rgb(var(--m-text-2)); font-family: var(--font-ui); font-size: var(--fs-2); }
+.fold-grid { display: grid; grid-template-columns: minmax(170px, 34%) minmax(0, 1fr); height: 100%; min-height: 320px; }
+.fold-tree { border-right: 1px solid rgb(var(--machine-line)); padding: 10px 8px; overflow: auto; min-width: 0; }
+.fold-view { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+@container (max-width: 520px) {
+  .fold-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(120px, 34%) minmax(0, 1fr); }
+  .fold-tree { border-right: 0; border-bottom: 1px solid rgb(var(--machine-line)); }
+}
+.fold-search { display: flex; align-items: center; gap: 6px; background: rgb(var(--machine-2)); border: 1px solid rgb(var(--machine-line)); border-radius: var(--r-1); padding: 5px 9px; color: rgb(var(--m-text-3)); margin-bottom: 8px; }
+.fold-search:focus-within { border-color: rgb(var(--brand) / .6); }
+.fold-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: rgb(var(--m-text-1)); font: inherit; font-size: var(--fs-2); }
+.fold-search input::placeholder { color: rgb(var(--m-text-3)); }
+.fold-root { margin: 4px 6px 6px; color: rgb(var(--m-text-3)); font-size: var(--fs-1); letter-spacing: .02em; text-transform: uppercase; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fold-list { list-style: none; margin: 0; padding: 0; }
+.fold-row { display: flex; align-items: center; gap: 6px; width: 100%; padding: 3px 6px; border: 0; border-radius: 6px; background: transparent; color: rgb(var(--m-text-2)); font: inherit; text-align: left; white-space: nowrap; cursor: pointer; transition: background var(--t-tap) var(--ease); }
+.fold-row:hover:not(:disabled) { background: rgb(var(--machine-2)); }
+.fold-row.sel { background: rgb(var(--brand) / .16); color: rgb(var(--m-text-1)); }
+.fold-row.dim { color: rgb(var(--m-text-3)); }
+.fold-row.dim .fold-name { opacity: .7; }
+.fold-row:disabled { cursor: default; }
+.fold-row:focus-visible { outline: 2px solid rgb(var(--signal) / .6); outline-offset: -2px; }
+.fold-chev { flex: 0 0 12px; display: inline-flex; color: rgb(var(--m-text-3)); }
+.fold-ic { flex: 0 0 16px; display: inline-flex; align-items: center; justify-content: center; color: rgb(var(--m-text-3)); }
+.fold-ic em { font-style: normal; font-size: 10px; color: rgb(var(--signal)); }
+.fold-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.fold-where { color: rgb(var(--m-text-3)); font-size: var(--fs-1); overflow: hidden; text-overflow: ellipsis; }
+.fold-badge { margin-left: auto; flex: none; padding: 0 6px; border-radius: var(--r-pill); font-size: 10.5px; line-height: 17px; }
+.fold-mod { color: rgb(var(--signal)); background: rgb(var(--signal) / .13); }
+.fold-new { color: rgb(var(--ok)); background: rgb(var(--ok) / .14); }
+.fold-lock { color: rgb(var(--m-text-3)); }
+.fold-note { margin: 6px 6px; color: rgb(var(--m-text-3)); font-size: var(--fs-1); line-height: 1.5; }
+.fold-bad { color: rgb(var(--stop-bright)); }
+.fold-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 8px 14px; border-bottom: 1px solid rgb(var(--machine-line)); color: rgb(var(--m-text-2)); }
+.fold-head b { color: rgb(var(--m-text-1)); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.fold-meta { color: rgb(var(--m-text-3)); font-size: var(--fs-1); white-space: nowrap; }
+.fold-spacer { margin-left: auto; }
+.fold-btn { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: 1px solid rgb(var(--machine-line-strong)); border-radius: 7px; background: transparent; color: rgb(var(--m-text-2)); font: inherit; font-size: 12px; cursor: pointer; transition: background var(--t-tap) var(--ease), color var(--t-tap) var(--ease); }
+.fold-btn:hover:not(:disabled) { background: rgb(var(--machine-2)); color: rgb(var(--m-text-1)); }
+.fold-btn:disabled { opacity: .4; cursor: default; }
+.fold-btn:focus-visible, .fold-seg button:focus-visible { outline: 2px solid rgb(var(--signal) / .6); outline-offset: 1px; }
+.fold-seg { display: flex; border: 1px solid rgb(var(--machine-line-strong)); border-radius: 7px; overflow: hidden; font-size: var(--fs-1); }
+.fold-seg button { padding: 3px 9px; border: 0; background: transparent; color: rgb(var(--m-text-3)); font: inherit; cursor: pointer; }
+.fold-seg button.on { background: rgb(var(--machine-3)); color: rgb(var(--m-text-1)); }
+.fold-body { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: rgb(var(--machine-line-strong)) transparent; }
+.fold-md { padding: 16px 22px; color: rgb(var(--m-text-2)); font-size: var(--fs-2); line-height: 1.65; }
+.fold-md h1, .fold-md h2 { font-size: var(--fs-4); color: rgb(var(--m-text-1)); margin: 0 0 8px; }
+.fold-md h3 { font-size: var(--fs-2); color: rgb(var(--m-text-1)); margin: 16px 0 6px; }
+.fold-md code { background: rgb(var(--machine-3)); padding: 1px 5px; border-radius: 5px; font-family: var(--font-mono); font-size: 12px; }
+.fold-md table { border-collapse: collapse; margin-top: 6px; }
+.fold-md td, .fold-md th { border-bottom: 1px solid rgb(var(--machine-line)); padding: 5px 12px 5px 0; text-align: left; }
+.fold-doc { margin: 0; padding: 16px 22px; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-ui); font-size: var(--fs-2); line-height: 1.65; color: rgb(var(--m-text-1)); }
+.fold-code { border-radius: 0; }
+.fold-image { padding: 16px; display: flex; justify-content: center; }
+.fold-image img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: var(--r-1); background: rgb(var(--machine-2)); }
+.fold-pane-empty, .fold-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 28px 24px; height: 100%; color: rgb(var(--m-text-3)); }
+.fold-pane-empty strong, .fold-empty strong { color: rgb(var(--m-text-2)); font-weight: 600; }
+.fold-pane-empty p, .fold-empty p { margin: 0; max-width: 34ch; line-height: 1.55; font-size: var(--fs-1); }
+.fold-diff { font-family: var(--font-mono); font-size: 12.5px; line-height: 1.65; min-width: 100%; }
+.fold-diff-cap { position: sticky; top: 0; z-index: 1; display: grid; grid-template-columns: 1fr 1fr; background: rgb(var(--machine-1)); border-bottom: 1px solid rgb(var(--machine-line)); font: 600 11px/1 var(--font-ui); color: rgb(var(--m-text-3)); }
+.fold-diff-cap span { padding: 8px 12px; }
+.fold-diff-cap span + span, .fold-cell + .fold-cell { border-left: 1px solid rgb(var(--machine-line)); }
+.fold-diff-row { display: grid; grid-template-columns: 1fr 1fr; }
+.fold-cell { display: flex; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fold-cell i { flex: 0 0 38px; text-align: right; padding-right: 10px; color: rgb(var(--m-text-3)); font-style: normal; user-select: none; font-variant-numeric: tabular-nums; }
+.fold-cell span { color: rgb(var(--m-text-1)); min-width: 0; }
+.fold-cell em { font-style: normal; }
+.fold-cell.del { background: rgb(var(--stop) / .12); }
+.fold-cell.add { background: rgb(var(--ok) / .13); }
+.fold-gap { padding: 2px 12px; text-align: center; color: rgb(var(--m-text-3)); font: 11px/1.6 var(--font-ui); background: rgb(var(--machine-2)); border-block: 1px solid rgb(var(--machine-line)); }

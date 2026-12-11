@@ -1,0 +1,10 @@
+{
+  "ko": {
+    "changes": "이번에 고친 것\n- 24GB 그래픽카드의 llama.cpp 엔진을 다시 짰습니다. 긴 일에서 글을 쓰는 속도가 크게 빨라졌습니다(같은 조사 과제 한 판이 약 12분에서 4분 남짓으로 · 개발 PC 3090 기준).\n- 생각을 켰다 껐다 할 때 앞의 대화를 처음부터 다시 읽던 것을 없앴습니다.\n- 문서를 한 번에 길게 쓰다 출력 한도에 걸리면 그 글을 통째로 버리던 것을 고쳤습니다. 이제 써 둔 앞부분을 저장하고 이어 씁니다.\n- 주소를 직접 적어 준 조사에서 「읽은 글 수」와 「만든 파일」을 잘못 세어 같은 일을 되풀이하던 것을 고쳤습니다.\n- 쉬는 동안 엔진이 앞부분 둘을 번갈아 데우며 그래픽카드를 계속 쓰던 것을 멈췄습니다.",
+    "tour": "새로 생긴 것\n- 24GB 그래픽카드: 엔진이 대화 하나를 10만 토큰까지 한 칸에서 다룹니다. 그래픽카드 여유도 이전보다 큽니다.\n- 16GB 그래픽카드: 엔진의 기억 칸을 더 정밀하게 바꾸고 일부를 CPU 로 옮겨, 그래픽카드는 조금 덜 쓰면서 긴 대화의 글 쓰기가 빨라졌습니다(개발 PC 흉내 측정 약 2할)."
+  },
+  "en": {
+    "changes": "Fixed in this update\n- The llama.cpp engine on 24 GB graphics cards was reworked. Writing in long tasks is much faster (one run of the same research task went from about 12 minutes to a little over 4, on the developer PC's RTX 3090).\n- Switching thinking on and off no longer re-reads the whole conversation from the start.\n- When a long document hit the output limit, the text was thrown away. Sonjari now saves the part already written and continues from there.\n- In research with addresses you listed, the count of pages read and files made was wrong, so the same work was repeated. Fixed.\n- While idle, the engine no longer keeps the graphics card busy by warming two prompts in turn.",
+    "tour": "New\n- 24 GB graphics cards: the engine handles one conversation up to 100K tokens in a single slot, with more room left on the card.\n- 16 GB graphics cards: the engine keeps a more precise memory cache and moves a little more work to the CPU, using slightly less of the card while writing faster in long conversations (about 20% in a simulated run on the developer PC)."
+  }
+}

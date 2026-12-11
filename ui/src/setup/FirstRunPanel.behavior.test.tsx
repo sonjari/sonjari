@@ -70,6 +70,14 @@ it("on the model step, a PC where Ollama is running shows nothing", async () => 
   expect(view.innerHTML).toBe("");
 });
 
+it("a broken external Windows install gets the official installer instead of bundled install", async () => {
+  const api = fakeApi({ ...MISSING, manual_reinstall: true });
+  const view = await render(api, true);
+  const labels = [...view.querySelectorAll('[data-testid="ollama-row"] button')].map(item => item.textContent);
+  expect(labels).toEqual(["공식 Ollama 설치 파일 받기"]);
+  expect(api.ollamaInstall).not.toHaveBeenCalled();
+});
+
 it("on the first step nothing changed: the Ollama line and the old-memory question both show", async () => {
   const view = await render(fakeApi(RUNNING), false);
   expect(view.querySelector('[data-testid="ollama-row"]')).not.toBeNull();

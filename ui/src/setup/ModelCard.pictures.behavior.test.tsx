@@ -7,7 +7,7 @@
  * - 기본은 「그림도 읽기」다 — 말하지 않으면 예전처럼 그림을 읽게 올린다.
  * - 「글만 읽기」를 고르면 창마다의 메모리가 백엔드가 잰 만큼 줄어, 안 들어가던 긴 창이 들어갈 수 있다.
  *   고른 뜻은 바깥(마법사)으로 셋째 인자로 나간다 — 적용 호출이 그 값을 싣는다.
- * - 다시 켜서 고른 창이 안 들어가게 되면, 들어가는 가장 긴 창으로 맞춘다.
+ * - 그림을 다시 켜도 고른 창을 유지하고 CPU 램 사용을 안내한다.
  */
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -77,13 +77,14 @@ it("그림을 끌 수 없는 모델 · 옛 백엔드에는 줄이 없다", async
   expect(mount(<Held sample={old} onPick={() => {}} />).querySelector(".model-eyes")).toBeNull();
 });
 
-it("처음에는 그림도 읽기 — 긴 창은 안 들어간다고 보인다", async () => {
+it("처음에는 그림도 읽기 — 긴 창은 램과 나눠 쓸 수 있다고 보인다", async () => {
   const root = mount(<Held sample={await model()} onPick={() => {}} />);
   const [reading, textOnly] = eyes(root);
   expect(reading.getAttribute("aria-checked")).toBe("true");
   expect(textOnly.getAttribute("aria-checked")).toBe("false");
   expect(textOnly.textContent).toContain("1.1GB");
-  expect(windowOf(root, "64K").disabled).toBe(true);
+  expect(windowOf(root, "64K").disabled).toBe(false);
+  expect(windowOf(root, "64K").title).toContain("CPU 램");
   expect(windowOf(root, "48K").disabled).toBe(false);
   expect(root.querySelector(".model-eyes-note")?.textContent).toContain("그림까지 읽습니다");
 });
@@ -104,15 +105,15 @@ it("글만 읽기를 고르면 긴 창이 들어가고, 그 뜻이 바깥으로 
   expect(onPick).toHaveBeenLastCalledWith(49152, sample.key, true);
 });
 
-it("다시 켜서 고른 창이 안 들어가면 들어가는 가장 긴 창으로 맞춘다", async () => {
+it("그림을 다시 켜도 고른 창을 유지한다", async () => {
   const onPick = vi.fn();
   const sample = await model();
   const root = mount(<Held sample={sample} onPick={onPick} />);
   click(eyes(root)[1]);
   click(eyes(root)[0]);
-  expect(onPick).toHaveBeenLastCalledWith(49152, sample.key, false);
-  expect(windowOf(root, "64K").disabled).toBe(true);
-  expect(windowOf(root, "48K").getAttribute("aria-checked")).toBe("true");
+  expect(onPick).toHaveBeenLastCalledWith(65536, sample.key, false);
+  expect(windowOf(root, "64K").disabled).toBe(false);
+  expect(windowOf(root, "64K").getAttribute("aria-checked")).toBe("true");
 });
 
 it("고른 창이 그대로 들어가면 창은 바꾸지 않는다", async () => {

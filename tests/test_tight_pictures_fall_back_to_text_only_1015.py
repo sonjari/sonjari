@@ -9,8 +9,8 @@
   마법사는 같은 카드에서 이 모델을 글만 읽기로 올린다(`_TEXT_ONLY_RUNGS`) — 설정 화면만 달랐다.
 
 지키는 약속:
-- 그림을 켠 값이 빠듯하고(남는 자리 < `TIGHT_FIT_SPARE_GB`) 글만 읽기는 들어가면, 목록은 「글만 읽기」 칸으로 보이고(`text_only`)
-  적용도 말하지 않았을 때(`eyes=None`) 글만 읽기로 올린다.
+- 그림을 켠 값이 빠듯하고(남는 자리 < `TIGHT_FIT_SPARE_GB`) 글만 읽기는 들어가면, 목록에서 「글만 읽기」를 안내한다(`text_only`).
+- 적용은 사용자가 보낸 그림 설정을 따른다. 설정을 보내지 않으면 모델의 그림 기능을 그대로 둔다.
 - 큰 카드(그림을 켜도 넉넉)는 지금 그대로 그림을 읽는다. 사람이 그림을 켜라고 하면(`eyes=True`) 그대로 따른다.
 """
 
@@ -62,9 +62,13 @@ def _service(tmp_path: Path, profile: dict) -> tuple[SetupService, list[dict]]:
     return service, seen
 
 
-def test_applying_without_saying_on_six_gb_goes_text_only(tmp_path: Path) -> None:
+def test_applying_without_saying_on_six_gb_keeps_pictures(tmp_path: Path) -> None:
     service, seen = _service(tmp_path, SIX)
     assert service.apply("qwen3.5-4b-q3", 49152)["ok"]
+    assert seen[-1]["vision"] is True
+    assert seen[-1]["tag"] == by_key("qwen3.5-4b-q3").ollama_tag
+
+    assert service.apply("qwen3.5-4b-q3", 49152, eyes=False)["ok"]
     assert seen[-1]["vision"] is False
     assert seen[-1]["tag"].startswith("sonjari-text-")
 

@@ -337,7 +337,10 @@ def test_runtime_attaches_after_the_owner_turn_is_saved(tmp_path: Path) -> None:
         events=SimpleNamespace(publish=lambda event, payload: (published.append((event, payload)), done.set())),
         _session_id=lambda payload: payload["session_id"],
     )
-    JarvisRuntime._attach_pack_result(fake, "job_abc", "g3_x", MAC_DONE, "")
+    output = tmp_path / "cat.glb"
+    output.touch()
+    found = {**MAC_DONE, "receipt": {**MAC_DONE["receipt"], "files": {"glb": str(output)}}}
+    JarvisRuntime._attach_pack_result(fake, "job_abc", "g3_x", found, "")
     assert done.wait(10), "붙이지 않았다"
     assert len(added) == 1
     session_id, role, content, kind, metadata = added[0]

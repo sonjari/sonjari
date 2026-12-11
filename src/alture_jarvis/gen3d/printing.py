@@ -387,7 +387,7 @@ class _Steps:
                 pass
 
 
-#: 자동 바닥 자르기 문턱(11-24 · 설계 §5 · 탁이 6판 비교 `D:\takhi_3d\split\sweep\sweep.json`).
+#: 자동 바닥 자르기 문턱(11-24 · 설계 §5 · 6판 비교).
 AUTO_CUT_CONTACT_MM2 = 150.0      # 판 닿는 넓이(0.2mm 높이 단면)가 이보다 작고
 AUTO_CUT_PROBE_SHARE = 0.03       # 키의 3% 높이 단면이
 AUTO_CUT_GROWTH = 10.0            # 그 10배 넘게 넓어지면(넓은 바닥이 살짝 뜬 꼴) 자른다

@@ -1,0 +1,8 @@
+{
+  "ko": {
+    "changes": "이번 업데이트에서 고친 것\n- PC 안 엔진(Qwen4)이 스토어판에서 아예 뜨지 못하던 것을 고쳤습니다. 엔진이 쓰는 변환 부품이 설치 꾸러미에 빠져 있어, 엔진을 켜도 원래 모델로 물러났습니다."
+  },
+  "en": {
+    "changes": "Fixed in this update\n- The on-PC engine (Qwen4) could not start in the Store version at all. A part the engine uses was missing from the installer, so turning the engine on fell back to the previous model."
+  }
+}

@@ -19,8 +19,10 @@ import importlib
 import subprocess
 import importlib.util
 import os
+import re
 import sys
-from pathlib import Path
+import zipfile
+from pathlib import Path, PurePosixPath
 
 # 빌드 콘솔이 cp949 라 한글·em dash 에서 죽었다(2026-09-16) — 검사기가 인코딩 때문에 실패하면
 # 「무엇이 없는지」가 아니라 엉뚱한 오류만 남는다.
@@ -82,6 +84,9 @@ REQUIRED = {
     # 2026-11-14 대표 허락으로 필수 — 3D 팩의 프린트 파일 면 줄이기(gen3d/simplify.py · ADR-3D-2). 없어도 돌지만
     #   205만 면 그대로 나가 뱀부가 느리고 경고한다. 11-04 tree_sitter 처럼 「운영에만 깔고 굽는 파이썬엔 없음」을 굽기에서 막는다.
     "pyfqmr": "3D 프린트 파일의 면 줄이기",
+    # ★ 2026-12-08 0.4.66 스토어판이 켜지지 않았다(팀원 회사 노트북) — engine_runtime 이 맨 위에서 psutil 을 부르는데(12-05~)
+    #   여기는 「선택」이었고 굽는 venv 에 없어 조용히 빠졌다. 백엔드가 import 에서 죽어 판 전체가 못 쓰는 판이 나갔다.
+    "psutil": "엔진 · 프로세스 관리 — engine_runtime 이 맨 위에서 부른다. 없으면 백엔드가 아예 안 뜬다(0.4.66)",
 }
 
 #: 없어도 제품은 돈다(그 기능만 꺼진다). 빌드는 알려만 준다.
@@ -90,7 +95,6 @@ OPTIONAL = {
     "yaml": "Prettier의 YAML 설정 읽기",
     "ultralytics": "사람 인식",
     "bleak": "블루투스",
-    "psutil": "프로세스 목록(없으면 PowerShell 로 대신 본다)",
     # 2026-10-26 「막히면 내 API 키로 클로드에게 묻기」(api_escalation.py). 없으면 그 설정만 켤 수 없다(「부품 없음」).
     #   포장본에 넣는 것은 부품 판 올림이라 대표 허락 뒤 — 그 전까지는 빠진 채로 나가는 것이 맞다.
     "anthropic": "막히면 내 API 키로 클로드에게 묻기(없으면 그 설정만 꺼짐)",
@@ -146,6 +150,47 @@ def data_root() -> Path:
     import alture_jarvis.config as config_module
 
     return Path(config_module.__file__).resolve().parents[2]
+
+
+_DEVELOPMENT_PATH = re.compile(
+    r"(?i)(?<![a-z0-9])(?:[de]:[\\/]+|[a-z]:[\\/]+(?:users|robometafit)[\\/]+)"
+    r"(?!\.{3}(?=[\\/\s`\"'\])·]|$))"
+    r"(?=[^\\/\x00-\x20`\"'<>\{\}\])·…\ufffd])"
+)
+_PRODUCT_DIRS = {"alture_jarvis", "recipes", "skills", "packs", "capabilities", "Assets"}
+_PRODUCT_TEXT = {".py", ".js", ".ts", ".tsx", ".json", ".jsonl", ".xml", ".md", ".txt", ".yaml", ".yml",
+                 ".ini", ".cfg", ".toml", ".html", ".css", ".ps1", ".cs", ".cmd", ".bat"}
+
+
+def check_msix_development_paths(package: Path) -> int:
+    """최종 ZIP의 제품 코드·자료·실행 파일과 로컬 설치 출처를 검사한다. 경로 값은 로그에 찍지 않는다."""
+    hits: list[str] = []
+    try:
+        with zipfile.ZipFile(package) as bundle:
+            for entry in bundle.infolist():
+                path = PurePosixPath(entry.filename)
+                suffix = path.suffix.lower()
+                product_file = bool(_PRODUCT_DIRS.intersection(path.parts[:-1])) or len(path.parts) == 1
+                if entry.is_dir() or not (
+                    path.name == "direct_url.json" or
+                    (product_file and suffix in _PRODUCT_TEXT | {".exe", ".dll", ".pyd", ".pdb", ".pri"})
+                ):
+                    continue
+                data = bundle.read(entry)
+                text = data.decode("utf-8", "replace")
+                if _DEVELOPMENT_PATH.search(text) or (b"\0" in data and any(
+                    _DEVELOPMENT_PATH.search(data[offset:].decode(encoding, "replace"))
+                    for encoding in ("utf-16-le", "utf-16-be") for offset in (0, 1)
+                )):
+                    hits.append(entry.filename)
+    except (OSError, RuntimeError, zipfile.BadZipFile) as error:
+        print(f"MSIX 경로 검사 실패 ({type(error).__name__})")
+        return 1
+    if hits:
+        print("MSIX에 개발 PC 절대 경로가 든 파일:\n" + "\n".join(sorted(hits)))
+        return 1
+    print("MSIX 개발 경로 검사 통과")
+    return 0
 
 
 def main() -> int:
@@ -256,4 +301,6 @@ def _importable(name: str) -> bool:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--scan-msix":
+        sys.exit(check_msix_development_paths(Path(sys.argv[2])))
     sys.exit(main())

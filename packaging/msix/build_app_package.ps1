@@ -17,6 +17,7 @@ param(
     [string]$VenvPython = "",
     [switch]$Store,
     [switch]$SkipTauri,
+    [switch]$SkipStoreUploadCleanup,
     # The .appinstaller URL this build is published to (publish_update_channel.ps1 passes it). Written into the
     # package so an install made from the bare .msix (no App Installer URI in Windows) can still find its updates.
     [string]$UpdateChannel = ""
@@ -58,6 +59,7 @@ $Ui = Join-Path $Root "ui"
 # 굽는 자리(약 9GB · 파일 수만 개)를 다른 디스크에 둘 수 있다 — 비우면 예전 자리 그대로다.
 # 2026-10-07: 작업 폴더가 외장 USB 에 있어 굽기가 그 디스크에서 돈다. 내장 SSD 를 단 날의 밑작업(아직 그쪽으로 구워 재 보지 않았다).
 $TargetDir = if ($env:SONJARI_MSIX_TARGET_DIR) { $env:SONJARI_MSIX_TARGET_DIR } else { Join-Path $Ui "src-tauri\target-msix" }
+$PublicPdb = [IO.Path]::GetFullPath((Join-Path $TargetDir "release\Sonjari-public.pdb"))
 $Log = Join-Path $Stage "build.log"
 New-Item -ItemType Directory -Force $Stage | Out-Null
 
@@ -69,7 +71,29 @@ if (-not $SkipTauri) {
     #   안 풀린다. 이날 빌드는 13:06 에 컴파일이 끝났는데 13:20 까지 「도는 중」으로 보였고,
     #   로그는 통째로 비어 있었다 — 어젯밤에도 같은 자리에서 판 하나를 날렸다.
     #   `WaitForExit()` 는 **그 cmd 하나만** 기다린다. 손자가 남아 있어도 안 붙잡힌다.
-    $p = Start-Process -FilePath "cmd.exe" -ArgumentList "/d", "/c", "$cmd > `"$Log`" 2>&1" -WorkingDirectory $Ui -NoNewWindow -PassThru
+    $previousRustFlags = $env:CARGO_ENCODED_RUSTFLAGS
+    $previousReleaseDebug = $env:CARGO_PROFILE_RELEASE_DEBUG
+    $previousReleaseStrip = $env:CARGO_PROFILE_RELEASE_STRIP
+    $previousPublicPdb = $env:SONJARI_STORE_PUBLIC_PDB
+    $previousStoreBuild = $env:SONJARI_STORE_BUILD
+    try {
+        if ($Store) {
+            . (Join-Path $Here 'store_rust_flags.ps1')
+            $env:CARGO_ENCODED_RUSTFLAGS = Get-StoreRustFlags -RepoRoot $Root -TargetDir $TargetDir
+            $env:SONJARI_STORE_BUILD = '1'
+            # The regular release profile strips symbols. Keep a full local PDB and a public PDB from this link.
+            $env:CARGO_PROFILE_RELEASE_DEBUG = '1'
+            $env:CARGO_PROFILE_RELEASE_STRIP = 'none'
+            $env:SONJARI_STORE_PUBLIC_PDB = $PublicPdb
+        }
+        $p = Start-Process -FilePath "cmd.exe" -ArgumentList "/d", "/c", "$cmd > `"$Log`" 2>&1" -WorkingDirectory $Ui -NoNewWindow -PassThru -ErrorAction Stop
+    } finally {
+        $env:CARGO_ENCODED_RUSTFLAGS = $previousRustFlags
+        $env:CARGO_PROFILE_RELEASE_DEBUG = $previousReleaseDebug
+        $env:CARGO_PROFILE_RELEASE_STRIP = $previousReleaseStrip
+        $env:SONJARI_STORE_PUBLIC_PDB = $previousPublicPdb
+        $env:SONJARI_STORE_BUILD = $previousStoreBuild
+    }
     # 2026-09-16 (2): -PassThru 로 받은 객체는 **핸들을 먼저 잡아야** ExitCode 가 산다.
     # 안 잡으면 WaitForExit() 뒤에도 $p.ExitCode 가 비어 오고, 그러면 아래 -ne 0 이 참이 되어
     # **성공한 빌드를 실패로 단정한다.** 이날 실제로 그랬다: 로그에 "Built application at ...
@@ -82,6 +106,7 @@ if (-not $SkipTauri) {
     # 「끝났다」는 증거가 아니고 **산출물**이 증거다(사고 J-2). 바로 아래 세 줄이 exe 의 존재와
     # 그 안에 구워진 포트를 직접 확인하므로, 판정은 그쪽에 맡긴다.
     if ($null -ne $code -and $code -ne 0) { throw "tauri build failed (exit $code)" }
+    if ($Store -and $null -eq $code) { throw "Store build exit status is unavailable; do not reuse earlier symbols" }
     if ($null -eq $code) { Write-Host "exit code unreadable - judging by the artifact below" }
 }
 $exe = Join-Path $TargetDir "release\$ExeName"
@@ -127,6 +152,13 @@ $site = Join-Path $py "Lib\site-packages"
 # 2026-09-26: pip is shipped now. It was excluded, so pip-audit (an allowed code tool) and the project-declared install
 # path (`python -m pip install -r requirements.txt`) both failed in the packaged app; the strengthened gate caught it.
 & robocopy (Join-Path $venvRoot "Lib\site-packages") $site /E /XD nvidia setuptools _distutils_hack __pycache__ /XF "__editable__*" "distutils-precedence.pth" "*.pyc" /NFL /NDL /NJH /NJS /NP | Out-Null
+# PEP 610 provenance can contain absolute local checkout paths. Keep runtime metadata such as METADATA and RECORD.
+Get-ChildItem -LiteralPath $site -Filter "*.dist-info" -Directory | ForEach-Object {
+    $provenance = Join-Path $_.FullName "direct_url.json"
+    if (Test-Path -LiteralPath $provenance -PathType Leaf) {
+        Remove-Item -LiteralPath $provenance -Force -ErrorAction Stop
+    }
+}
 Get-ChildItem $site -Filter "alture_jarvis-*.dist-info" -Directory | Remove-Item -Recurse -Force
 # 2026-09-26 fresh-laptop code-mode E2E: ruff ships as a native binary in the venv's Scripts\ (ruff.exe), which this
 # build never copied - the packaged app answered "RuffNotFound: Could not find the ruff binary". ruff looks for
@@ -185,12 +217,16 @@ $lib = Join-Path $py "Lib"
 & robocopy (Join-Path $Root "capabilities") (Join-Path $lib "capabilities") /E /XD __pycache__ /XF "*.pyc" /NFL /NDL /NJH /NJS /NP | Out-Null
 # 2026-11-16 (founder): packs marked "store": false in pack.json (gen3d for now) stay out of the STORE package only -
 # dev, the C: runtime sync and the mac install keep them. Their capability cards go too (they would tell Claude to turn on a pack that is not there).
-$storeEx = & $VenvPython (Join-Path $Here "store_exclusions.py") $lib 2>&1 | Out-String
+$storeExArgs = @($lib)
+if ($Store) { $storeExArgs += "--store-paths" }
+$storeEx = & $VenvPython (Join-Path $Here "store_exclusions.py") @storeExArgs 2>&1 | Out-String
 Write-Host $storeEx
 if ($LASTEXITCODE -ne 0) { throw "store exclusions failed - see above" }
 # NOT alture_jarvis.api: importing it builds a runtime and writes a token/db under %LOCALAPPDATA% (seen 2026-09-15).
-$check = & (Join-Path $py "python.exe") -c "import alture_jarvis, alture_jarvis.runtime, alture_jarvis.mcp_server; print(alture_jarvis.__file__)" 2>&1 | Out-String
+# 2026-12-08: engine_api is imported by api.py at backend start; 0.4.66 died on its psutil import and this line did not look.
+$check = & (Join-Path $py "python.exe") -c "import alture_jarvis, alture_jarvis.runtime, alture_jarvis.mcp_server, alture_jarvis.engine_api, alture_jarvis.engine_runtime; print(alture_jarvis.__file__)" 2>&1 | Out-String
 Write-Host "bundled python import: $check"
+if ($LASTEXITCODE -ne 0) { throw "bundled python cannot import the backend modules - see above" }
 # 2026-09-16: the build only checked "does our own code import" and playwright was silently excluded - the shipped
 # app answered "No module named 'playwright'" on the first web task. Now the bundled python imports EVERYTHING the
 # product needs; a missing required module fails the build here instead of in the user's hands.
@@ -239,10 +275,37 @@ Write-Host "resources.pri written"
 $msix = Join-Path $Stage "$Identity.msix"
 # 2026-10-01: a manifest error made makeappx fail, but the script went on, printed the OLD msix size and exited 0 -
 # a failed build read as a fresh package. Remove the old file first and stop on failure.
-if (Test-Path $msix) { Remove-Item $msix -Force }
+if (Test-Path $msix) { Remove-Item $msix -Force -ErrorAction Stop }
+if ($Store) {
+    foreach ($extension in @('.appxsym', '.msixupload')) {
+        $oldOutput = [IO.Path]::ChangeExtension($msix, $extension)
+        if (Test-Path -LiteralPath $oldOutput) { Remove-Item -LiteralPath $oldOutput -Force -ErrorAction Stop }
+    }
+}
 $packLog = & $makeappx pack /d $App /p $msix /o 2>&1 | Out-String
 $packExit = $LASTEXITCODE
 Write-Host "makeappx exit=$packExit"
 if ($packExit -ne 0 -or -not (Test-Path $msix)) { Write-Host $packLog; throw "makeappx pack failed (exit $packExit) - no package was written" }
+if ($Store) {
+    $paths = & $VenvPython (Join-Path $Here "check_bundle.py") --scan-msix $msix 2>&1 | Out-String
+    Write-Host $paths
+    if ($LASTEXITCODE -ne 0) { throw "Store MSIX development path check failed - package will not be copied to the upload folder" }
+    # Partner Center accepts a ZIP with the MSIX and a public-symbol .appxsym as a .msixupload.
+    $symbolArchive = Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($Stage))) 'SonjariStoreSymbols'
+    $symbols = & $VenvPython (Join-Path $Here 'store_symbols.py') $msix $exe $PublicPdb $symbolArchive $Version 2>&1 | Out-String
+    Write-Host $symbols
+    if ($LASTEXITCODE -ne 0) { throw "Store symbol archive or upload package failed" }
+}
 $size = (Get-ChildItem $App -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
 Write-Host ("layout {0:N0} MB, msix {1:N0} MB" -f $size, ((Get-Item $msix -ErrorAction SilentlyContinue).Length / 1MB))
+# 2026-12-05: store_upload kept every old package and filled the C: drive. After a successful -Store build keep only the
+# 3 most recently modified *.msix there and delete the rest (skipped when the folder is missing).
+if ($Store -and -not $SkipStoreUploadCleanup) {
+    $uploadDir = "C:\RoboMetaFit\tools\store_upload"
+    if (Test-Path $uploadDir) {
+        Get-ChildItem $uploadDir -Filter *.msix -File | Sort-Object LastWriteTime -Descending | Select-Object -Skip 3 | ForEach-Object {
+            Write-Host "store_upload: removing old package $($_.Name)"
+            Remove-Item $_.FullName -Force
+        }
+    }
+}

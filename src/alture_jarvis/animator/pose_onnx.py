@@ -103,7 +103,7 @@ class Pose2D:
 
 
 class Pose3D:
-    """RTMW3D(133점, 앞 17점이 COCO 몸). 결과: (17, 4) = x, y, z(같은 눈금 — 자른 칸 픽셀), 믿음 점수.
+    """RTMW3D 결과는 x, y, z(자른 칸 픽셀), 믿음 점수. 기본 COCO 몸 17점, whole_body면 133점.
 
     11-03 시험: rtmlib 이 첫 값으로 주는 것은 x · y 가 픽셀이고 z 만 정규화라 옆에서 보면 눌린다 → simcc 눈금을 쓴다.
     """
@@ -112,14 +112,14 @@ class Pose3D:
         self.session = _session(path)
         self.size = size
 
-    def __call__(self, img: np.ndarray, bbox: np.ndarray) -> np.ndarray:
+    def __call__(self, img: np.ndarray, bbox: np.ndarray, *, whole_body: bool = False) -> np.ndarray:
         center, scale = _bbox_cs(bbox)
         crop, _ = _affine(self.size, scale, center, img)
         sx, sy, sz = _run(self.session, (crop - MEAN) / STD)
         sx, sy, sz = (a.reshape(a.shape[1], -1) for a in (sx, sy, sz))
         locs = np.stack([sx.argmax(1), sy.argmax(1), sz.argmax(1)], -1).astype(np.float32) / 2.0
         vals = np.minimum(sx.max(1), sy.max(1))
-        return np.concatenate([locs, vals[:, None]], 1)[:17]
+        return np.concatenate([locs, vals[:, None]], 1)[:133 if whole_body else 17]
 
 
 def biggest(boxes: np.ndarray) -> np.ndarray | None:

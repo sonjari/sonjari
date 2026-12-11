@@ -1,0 +1,8 @@
+{
+  "ko": {
+    "changes": "이번 업데이트에서 고친 것\n- PC 안 엔진(Qwen4)으로 긴 일을 하면 중간에 「engine request failed」로 끊기던 것을 고쳤습니다. 엔진이 대화 크기를 실제보다 작게 알려 손자리가 지난 대화를 접지 않고 계속 쌓았고, 결국 엔진의 창을 넘었습니다. 이제 실제 크기로 재서 제때 접고, 그래도 넘치면 한 번 접어서 다시 부릅니다.\n- PC 안 엔진이 스토어판에서 아예 뜨지 못하던 것도 같이 고쳤습니다(0.4.71 고침 포함)."
+  },
+  "en": {
+    "changes": "Fixed in this update\n- Long tasks on the on-PC engine (Qwen4) stopped partway with \"engine request failed\". The engine reported the conversation as smaller than it was, so Sonjari never folded older steps and the engine's window overflowed. Sonjari now measures the real size and folds in time, and if the window still overflows it folds once and asks again.\n- Also includes the fix that lets the on-PC engine start in the Store version (from 0.4.71)."
+  }
+}

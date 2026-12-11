@@ -14,6 +14,7 @@ from typing import Any
 from . import english as _english
 from .plan import all_met as plan_all_met
 from .plan import own_words as _own_words
+from .plan import request_source_text
 
 # ── 어디에 물었는가 ──────────────────────────────────────────────────────────
 #
@@ -117,7 +118,7 @@ _LOCAL_DISK = re.compile(r"(?i)(?<![A-Za-z])[A-Z]\s?:?\s?\\?\s?드라이브|(?:�
 _CLOUD_DRIVE = re.compile(r"(?i)구글\s*드라이브|google\s*drive|원\s*드라이브|onedrive")
 
 
-def named_sources(prompt: str) -> list[str]:
+def named_sources(prompt: str, *, include_background: bool = False) -> list[str]:
     """이 요청이 **어디에** 물어본 것인지. 출처를 안 댔으면 빈 목록.
 
     라우터(갈지 말지)와 정직성 검사(갔다고 말해도 되는지)가 이 함수 하나를
@@ -128,7 +129,8 @@ def named_sources(prompt: str) -> list[str]:
       생각을 물었는데 문서 속 「노션에서 …」가 출처가 되어 브라우저를 노션으로 돌리려 했다. 계획과 같은 기준으로 사람 말만 본다.
     """
     prompt = _own_words(prompt) or prompt
-    compact = " ".join(prompt.split())
+    source_text = prompt if include_background else request_source_text(prompt)
+    compact = " ".join(source_text.split())
     if _english.english_dominant(compact):
         # 영어는 조사 대신 전치사로 댄다(「on Saramin」·「go to naver.com」) — `english.named_sources`.
         return _english.named_sources(compact)

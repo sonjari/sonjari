@@ -74,6 +74,12 @@ describe("unfinished turn note", () => {
 });
 
 describe("delegated message", () => {
+  it("renders Run on the unlabeled HTTP preview command in a delegated answer", () => {
+    const message = answer({ job_id: "j1", origin: "mcp", grounding: { basis: "observed" } });
+    const out = html({ ...message, content: "```\npython -m http.server 8000\n```" });
+    expect(out).toContain("▶ 실행");
+  });
+
   const asked = (content: string, caller?: string): ConversationMessage => ({
     id: 2, session_id: "mcp-1", role: "user", content, kind: "chat",
     metadata: caller ? { caller } : {}, created_at: 0,

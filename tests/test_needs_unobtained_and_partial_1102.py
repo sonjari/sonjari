@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """2026-11-02: 「못 얻었다」는 말과 일부만 찬 칸을 「채웠다(met=True)」로 세던 것.
 
-대표 PC 판 둘이 근거다 — 유튜브 쇼츠 조사(7356c221) · 11-07 행사 조사(31f78a75).
+개발 PC 판 둘이 근거다 — 유튜브 쇼츠 조사(7356c221) · 11-07 행사 조사(31f78a75).
 """
 from alture_jarvis.outbound import check_needs
 from alture_jarvis import delegation

@@ -4,18 +4,18 @@
 import { expect, it } from "vitest";
 import { outOfMemoryReason } from "./SetupWizard";
 
-it("names the memory, the users and that reinstalling does not help", () => {
+it("names GPU and system memory, the users and manual options", () => {
   const text = outOfMemoryReason({ used_gb: 3.1, total_gb: 6, apps: ["ollama"] });
-  expect(text).toContain("메모리가 모자라");
+  expect(text).toContain("그래픽카드와 시스템 램");
   expect(text).toContain("3.1GB / 6GB");
   expect(text).toContain("ollama");
   expect(text).toContain("다른 Ollama");
-  expect(text).toContain("다시 설치해도 풀리지 않습니다");
+  expect(text).toContain("더 작은 모델 또는 대화 길이");
 });
 
 it("still says something useful when the card cannot be read", () => {
   const text = outOfMemoryReason(undefined);
-  expect(text).toContain("메모리가 모자라");
+  expect(text).toContain("그래픽카드와 시스템 램");
   expect(text).not.toContain("undefined");
 });
 

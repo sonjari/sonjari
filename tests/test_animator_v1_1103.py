@@ -22,7 +22,7 @@ from alture_jarvis.packs import PackRegistry
 PACKS_DIR = Path(__file__).resolve().parents[1] / "packs"
 V1 = ["anim_library_add", "anim_library_find", "anim_library_tag", "anim_library_apply", "anim_habit", "anim_parts", "anim_pose_sheet", "anim_video_to_biped",
       "anim_fit_check", "anim_fit_fix", "anim_blender_check", "anim_blender_fix", "anim_blender_block", "anim_blender_setup",
-      "anim_balance_check", "anim_key_align"]
+      "anim_balance_check", "anim_key_align", "anim_overlay_check"]
 
 
 class _Packs:
@@ -61,8 +61,9 @@ def test_the_pack_lists_all_eight_tools_and_the_registry_agrees(tmp_path: Path) 
     assert {t["function"]["name"] for t in _tools(tmp_path).ollama_tools} == set(ANIMATOR_TOOL_NAMES)
 
 
-def test_sonjari_own_model_still_sees_none_of_them(tmp_path: Path) -> None:
-    assert _tools(tmp_path).active_ollama_tools == []
+def test_sonjari_model_catalog_follows_pack_setting(tmp_path: Path) -> None:
+    assert _tools(tmp_path, on=False).active_ollama_tools == []
+    assert {t["function"]["name"] for t in _tools(tmp_path).active_ollama_tools} == set(ANIMATOR_TOOL_NAMES)
 
 
 @pytest.mark.parametrize("method,args", [

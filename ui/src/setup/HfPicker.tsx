@@ -113,7 +113,7 @@ export function HfPicker({
       </form>
 
       {found === null ? (
-        <p className="setup-reason">{t("허깅페이스에서 이 카드에 들어가는 모델을 찾는 중…")}</p>
+        <p className="setup-reason">{t("허깅페이스에서 모델을 찾는 중…")}</p>
       ) : !found.ok ? (
         <p className="setup-warn" role="alert">
           {found.error === "hf_unreachable"
@@ -122,7 +122,7 @@ export function HfPicker({
         </p>
       ) : found.models.length === 0 ? (
         <p className="setup-reason">
-          {query ? t("「{0}」로 찾은 것 중 이 카드에 들어가고 도구 호출이 되는 모델이 없습니다. 이름을 짧게 줄여 보세요.", query) : t("이 카드에 들어가는 모델을 찾지 못했습니다.")}
+          {query ? t("「{0}」로 찾은 것 중 도구 호출이 되는 모델이 없습니다. 이름을 짧게 줄여 보세요.", query) : t("도구 호출이 되는 모델을 찾지 못했습니다.")}
         </p>
       ) : (
         <>
@@ -234,7 +234,7 @@ function HfRow({
           {model.architecture ? ` · ${model.architecture}` : ""}
           {model.vision ? t(" · 화면 읽기") : ""}
         </span>
-        <span className="hf-fit">≈{model.best_bits}{t("비트까지")}</span>
+        <span className="hf-fit">{model.best_bits ? `≈${model.best_bits}${t("비트까지")}` : t("램과 함께")}</span>
         <span className="hf-pop num" title={t("내려받기 {0}회 · 좋아요 {1}", model.downloads.toLocaleString(), model.likes.toLocaleString())}>
           ↓{compact(model.downloads)}
         </span>
@@ -283,8 +283,8 @@ function HfRow({
               <p className="setup-note">
                 {picked.bits > 0 && picked.bits < 2
                   ? t("1비트는 품질이 크게 떨어집니다. ")
-                  : picked.fit === "tight"
-                    ? t("빠듯합니다 — 올려 보고 그래픽카드에 다 안 들어가면 컨텍스트를 줄이거나 적용하지 않습니다. ")
+                  : picked.fit !== "fits"
+                    ? t("CPU 램과 나눠 쓸 수 있습니다.") + " "
                     : ""}
                 {t("받은 뒤 실제로 올려 보고 도구 호출이 되는지 확인해야 적용합니다. 안 맞으면 지금 모델을 그대로 둡니다.")}
               </p>
@@ -322,7 +322,7 @@ export function QuantLadder({
   const usableFiles = files.filter((f) => f.fit !== "over");
   const tooBig = files.filter((f) => f.fit === "over");
   const byBits = new Map<number, HfFile[]>();
-  for (const file of usableFiles) {
+  for (const file of files) {
     const key = Math.floor(file.bits) || 0;
     byBits.set(key, [...(byBits.get(key) ?? []), file]);
   }
@@ -388,7 +388,7 @@ export function QuantLadder({
         )}
         {tooBig.length > 0 && (
           <span className="quant-over">
-            {" · "}{t("더 큰")} {tooBig.length}{t("개(")}<span className="num">{tooBig[0].gb.toFixed(1)}~{tooBig[tooBig.length - 1].gb.toFixed(1)}GB</span>{t(")는 안 들어갑니다")}
+            {" · "}{t("더 큰")} {tooBig.length}{t("개(")}<span className="num">{tooBig[0].gb.toFixed(1)}~{tooBig[tooBig.length - 1].gb.toFixed(1)}GB</span>{t(")는 CPU 램을 함께 쓸 수 있습니다.")}
           </span>
         )}
       </figcaption>

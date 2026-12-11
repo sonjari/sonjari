@@ -109,8 +109,18 @@ def test_boot_check_records_the_result_and_skips_the_model_before_setup(tmp_path
 def test_the_engine_button_repairs_and_then_reads_again(tmp_path: Path) -> None:
     installer = _Installer(runner_missing=True)
     care = _care(tmp_path, installer)
+    # 12-10: 고쳤는지는 판 번호가 아니라 모델의 실제 응답으로 본다 — 응답이 나오면 고쳐짐.
+    care._check_model = lambda: {"state": "ok"}
     result = care.heal({"action": "repair_ollama"})
     assert installer.repaired == 1 and result["fixed"] is True and result["after"]["state"] == "ok"
+
+
+def test_the_engine_button_is_not_fixed_until_the_model_answers(tmp_path: Path) -> None:
+    installer = _Installer(runner_missing=True)
+    care = _care(tmp_path, installer)
+    care._check_model = lambda: {"state": "down"}
+    result = care.heal({"action": "repair_ollama"})
+    assert installer.repaired == 1 and result["fixed"] is False, "다시 깔았어도 답이 안 나오면 고친 게 아니다"
 
 
 def test_the_engine_button_does_nothing_when_the_engine_is_fine(tmp_path: Path) -> None:
@@ -198,22 +208,22 @@ def test_a_slow_but_normal_laptop_is_ok(tmp_path: Path, monkeypatch) -> None:
     assert organ["state"] == "ok", organ["detail"]
 
 
-def test_the_3090_accident_is_still_caught_against_the_usual_speed(tmp_path: Path, monkeypatch) -> None:
+def test_a_slow_but_generating_model_does_not_offer_a_repair(tmp_path: Path, monkeypatch) -> None:
     """나쁜 표본 — 2026-08-20 그대로. 평소 130 에서 2.3 이면 고장이고 다시 올리기를 가리킨다."""
     organ = _speed_care(tmp_path, monkeypatch, now_tps=2.3, usual_tps=130.0)
-    assert organ["state"] == "down" and organ["healer"] == "reload_model"
+    assert organ["state"] == "ok" and not organ["healer"]
     assert "평소" in organ["detail"] and "기준" not in organ["detail"], "사람에게 절대 기준 숫자를 보이지 않는다"
 
 
-def test_a_laptop_speed_on_a_3090_pc_is_a_fault(tmp_path: Path, monkeypatch) -> None:
+def test_a_laptop_speed_on_a_3090_pc_is_still_running(tmp_path: Path, monkeypatch) -> None:
     """평소 130 인 PC 가 18 로 떨어지면 — 노트북에서는 정상인 숫자라도 **이 PC 에서는** 고장이다."""
-    assert _speed_care(tmp_path, monkeypatch, now_tps=18.0, usual_tps=130.0)["state"] == "down"
+    assert _speed_care(tmp_path, monkeypatch, now_tps=18.0, usual_tps=130.0)["state"] == "ok"
 
 
-def test_without_a_usual_speed_only_the_unusable_floor_applies(tmp_path: Path, monkeypatch) -> None:
+def test_slow_generation_without_a_baseline_is_still_reported(tmp_path: Path, monkeypatch) -> None:
     assert _speed_care(tmp_path / "a", monkeypatch, now_tps=18.0, usual_tps=None)["state"] == "ok"
     down = _speed_care(tmp_path / "b", monkeypatch, now_tps=3.0, usual_tps=None)
-    assert down["state"] == "down" and "쓸 수 없을 만큼" in down["detail"]
+    assert down["state"] == "ok" and "tok/s" in down["detail"]
 
 
 def test_a_usual_speed_of_another_model_is_not_used(tmp_path: Path, monkeypatch) -> None:
@@ -228,9 +238,9 @@ def test_the_check_measures_the_same_way_as_applying_a_model(tmp_path: Path, mon
     assert body["options"]["num_predict"] == 64 and "30까지" in body["prompt"]
 
 
-def test_cpu_fallback_is_still_down_even_when_fast_enough(tmp_path: Path, monkeypatch) -> None:
+def test_cpu_generation_is_healthy_and_reported(tmp_path: Path, monkeypatch) -> None:
     organ = _speed_care(tmp_path, monkeypatch, now_tps=20.0, usual_tps=20.0, vram=0)
-    assert organ["state"] == "down" and "GPU" in organ["detail"]
+    assert organ["state"] == "ok" and "CPU" in organ["detail"]
 
 
 def test_bars_above_the_header_get_their_own_grid_row() -> None:

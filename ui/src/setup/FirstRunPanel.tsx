@@ -10,6 +10,7 @@
  * 화면은 계산하지 않는다 — 단계·해시 결과는 백엔드가 준다.
  */
 import { t } from "../i18n";
+import { OllamaReinstallLink } from "./OllamaReinstallLink";
 import { Cpu, History } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { BackupStatus, OllamaStatus, SetupApi } from "./setupApi";
@@ -30,7 +31,8 @@ export function ollamaLine(status: OllamaStatus | null): string {
   // ★ 2026-09-18 노트북: 서버는 켜져 있고 목록도 답하는데 모델을 돌리는 파일(llama-server)이 없어 **모델이 하나도
   //   안 올라갔다.** 그때 이 줄은 「돌고 있습니다」였다 — 멀쩡해 보이는 말이 고장을 덮었다.
   if (status.runner_missing) return t("Ollama 설치가 덜 됐습니다 — 모델을 돌리는 파일이 없습니다. 다시 설치해 주세요.");
-  if (status.running) return t("Ollama {0} 가 돌고 있습니다{1}.", status.version, status.managed ? t(" — Sonjari가 켰습니다") : t(" — 그대로 씁니다"));
+  if (status.running && status.managed) return t("Ollama {0} 서버를 Sonjari가 켰습니다. 모델을 적용할 때 실제 생성으로 확인합니다.", status.version);
+  if (status.running) return t("Ollama {0} 서버가 응답합니다. 모델을 적용할 때 실제 생성으로 확인합니다.", status.version);
   const phase = status.install.phase;
   if (phase === "downloading" && status.install.total) {
     const percent = Math.min(100, Math.round(((status.install.received ?? 0) / status.install.total) * 100));
@@ -47,7 +49,7 @@ export function ollamaLine(status: OllamaStatus | null): string {
  *   **앞 단계에만** 있었다 — 글이 화면에 없는 것을 가리켰다. 글이 뜰 수 있는 자리에는 그 단추도 같이 둔다.
  *   이 꼴은 Ollama 가 **돌고 있으면 아무것도 안 그리고**, 이전 기억 칸도 안 보인다.
  */
-export function FirstRunPanel({ api, onOllamaReady, ollamaOnly = false }: { api: SetupApi | null; onOllamaReady?: () => void; ollamaOnly?: boolean }) {
+export function FirstRunPanel({ api, onOllamaReady, ollamaOnly = false, hideOllama = false }: { api: SetupApi | null; onOllamaReady?: () => void; ollamaOnly?: boolean; hideOllama?: boolean }) {
   const [ollama, setOllama] = useState<OllamaStatus | null>(null);
   const [backup, setBackup] = useState<BackupStatus | null>(null);
   const [restore, setRestore] = useState<"ask" | "busy" | "done" | "skipped" | string>("ask");
@@ -73,7 +75,7 @@ export function FirstRunPanel({ api, onOllamaReady, ollamaOnly = false }: { api:
     };
   }, [api]);
 
-  const installing = ollama !== null && !ollama.running && !["idle", "ready", "error"].includes(ollama.install.phase);
+  const installing = ollama !== null && !["idle", "ready", "error"].includes(ollama.install.phase);
   useEffect(() => {
     if (!api || !installing) return;
     return pollUnlessBusy(() => api.ollamaStatus().then(setOllama), 800);
@@ -81,12 +83,14 @@ export function FirstRunPanel({ api, onOllamaReady, ollamaOnly = false }: { api:
 
   const install = async () => {
     if (!api) return;
-    const started = await api.ollamaInstall();
+    const started = await (ollama?.runner_missing ? api.ollamaRepair() : api.ollamaInstall())
+      .catch(() => ({ ok: false as const, error: t("Ollama 복구를 시작하지 못했습니다. Sonjari 연결을 확인하고 다시 시도하세요.") }));
     if (!started.ok) {
-      setOllama((current) => current && { ...current, install: { phase: "error", error: started.error } });
+      setOllama((current) => current && { ...current, manual_reinstall: started.error === "manual_reinstall" || current.manual_reinstall,
+        install: { phase: "error", error: started.error } });
       return;
     }
-    setOllama((current) => current && { ...current, can_install: false, install: { phase: started.phase ?? "resolving" } });
+    setOllama((current) => current && { ...current, can_install: false, install: { phase: ("phase" in started && started.phase) || "resolving" } });
   };
 
   const bringBack = async () => {
@@ -102,10 +106,12 @@ export function FirstRunPanel({ api, onOllamaReady, ollamaOnly = false }: { api:
   const showRestore = Boolean(!ollamaOnly && backup?.enabled && backup.latest && backup.memory_empty && backupHasSomething && restore !== "skipped");
 
   if (ollamaOnly && (!ollama || (ollama.running && !ollama.runner_missing))) return null;
+  const manualReinstall = ollama?.manual_reinstall && (!ollama.running || ollama.install.error === "manual_reinstall");
+  const canInstall = ollama?.can_install && !manualReinstall;
 
   return (
     <div className="firstrun">
-      <div className="firstrun-row" data-testid="ollama-row">
+      {!hideOllama && <><div className="firstrun-row" data-testid="ollama-row">
         <span className="firstrun-logo" data-logo-slot="ollama" aria-hidden="true">
           <Cpu size={18} strokeWidth={1.6} />
         </span>
@@ -113,15 +119,16 @@ export function FirstRunPanel({ api, onOllamaReady, ollamaOnly = false }: { api:
           <b>Ollama</b>
           <span>{ollamaLine(ollama)}</span>
         </span>
-        {ollama?.can_install && (
+        {manualReinstall && <OllamaReinstallLink />}
+        {canInstall && (
           <button type="button" className="setup-btn-go" onClick={() => void install()}>
-            {ollama.runner_missing ? t("Ollama 다시 설치") : t("Ollama 설치")}
+            {ollama?.runner_missing ? t("Ollama 다시 설치") : t("Ollama 설치")}
           </button>
         )}
       </div>
-      {ollama?.can_install && (
+      {canInstall && (
         <p className="firstrun-fine">{t("공식 GitHub 릴리스에서 받아 해시를 대조한 뒤에만 켭니다. 받은 모델은 사용자 폴더에 남습니다.")}</p>
-      )}
+      )}</>}
 
       {showRestore && backup?.latest && (
         <div className="firstrun-row" data-testid="restore-row">

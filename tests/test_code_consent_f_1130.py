@@ -1,12 +1,14 @@
 from contextlib import nullcontext
+import json
 from pathlib import Path
 import os
+import shutil
 import subprocess
 from types import SimpleNamespace
 
 import pytest
 
-from alture_jarvis import code_consent
+from alture_jarvis import code_consent, project_env
 from alture_jarvis.permissions import MODES
 from alture_jarvis.regression_vs_start import PytestSuite, RegressionGate
 from alture_jarvis.jobs import ApprovalRequired
@@ -55,7 +57,7 @@ def test_same_app_gateway_follows_live_mode_changes(tmp_path):
             assert (root/"result.py").read_text() == mode
 
 
-def delegated(tmp_path):
+def delegated(tmp_path, check="python -m compileall -q ."):
     root, local, gate = _stack(tmp_path)
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     (root/"main.py").write_text("flag = 1")
@@ -67,8 +69,192 @@ def delegated(tmp_path):
     run = SimpleNamespace(config=local.config, local_computer=local, store=gate.store, gateway=gate, events=gate.events)
     run.prepare_delegated_code = lambda *a, **k: JarvisRuntime.prepare_delegated_code(run, *a, **k)
     job = gate.store.create_job("chat", "job", dict(delegated_repo=str(root), origin="mcp",
-                                                    delegated_check="python -m compileall -q ."))
+                                                    delegated_check=check))
     return run, job
+
+
+_PYTHON_SCRIPT = "from pathlib import Path\nimport json, sys\nprint(json.dumps([str(Path.cwd()), *sys.argv[1:]]))"
+_NODE_SCRIPT = "console.log(JSON.stringify([process.cwd(), ...process.argv.slice(2)]))"
+
+
+@pytest.mark.parametrize("check, command, script, source, expected", [
+    ("python -m compileall -q .", ["python", "build_data.py"], "build_data.py", _PYTHON_SCRIPT, []),
+    ("python -m compileall -q .", ["python", "scripts/x.py", "--flag"], "scripts/x.py", _PYTHON_SCRIPT, ["--flag"]),
+    ("pytest -q", r"py scripts\x.py --flag" if os.name == "nt" else "py scripts/x.py --flag", "scripts/x.py",
+     _PYTHON_SCRIPT, ["--flag"]),
+    ("node --version", ["node", "check.mjs"], "check.mjs", _NODE_SCRIPT, []),
+    ("node --version", ["node", "check.js"], "check.js", _NODE_SCRIPT, []),
+    ("node --version", ["node", "check.cjs"], "check.cjs", _NODE_SCRIPT, []),
+], ids=["python", "python-subfolder", "py-with-pytest", "node-mjs", "node-js", "node-cjs"])
+def test_new_delegated_workspace_runs_matching_project_scripts(tmp_path, check, command, script, source, expected):
+    if check.startswith("node") and not shutil.which("node"):
+        pytest.skip("Node.js is unavailable")
+    run, job = delegated(tmp_path, check)
+    _use_mode(run.local_computer, run.gateway, "ask")
+    original_root = Path(job["payload"]["delegated_repo"])
+    with code_consent.delegated_job(run, job) as prepared:
+        root = run.local_computer.authorize_code_workspace(job["id"], prepared["payload"]["code_workspace"])
+        target = root / script
+        target.parent.mkdir(parents=True, exist_ok=True)
+        write = run.gateway.execute("local_write_file", {"path": script, "content": source}, job_id=job["id"])
+        assert write.ok, write
+        result = run.gateway.execute("local_run_project_command", {"command": command}, job_id=job["id"])
+        assert result.ok and result.result["verified"], result
+        cwd, *args = json.loads(result.result["stdout"])
+        assert Path(cwd) == root and args == expected
+        refused = run.gateway.execute("local_run_project_command", {
+            "path": str(original_root), "command": command,
+        }, job_id=job["id"])
+        assert refused.error == "outside_delegated_scope"
+    assert not run.store.list_approvals()
+
+
+def _link_directory(link, outside):
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(outside), str(link))
+    else:
+        link.symlink_to(outside, target_is_directory=True)
+
+
+def test_delegated_python_rejects_extra_options_shell_and_paths(tmp_path):
+    run, job = delegated(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "outside.py").touch()
+    with code_consent.delegated_job(run, job) as prepared:
+        root = run.local_computer.authorize_code_workspace(job["id"], prepared["payload"]["code_workspace"])
+        (root / "build_data.py").touch()
+        (root / "wrong.txt").touch()
+        (root / "check.mjs").touch()
+        _link_directory(root / "linked", outside)
+        refused = [
+            ["python", "-c", "print(1)"],
+            ["python", "-m", "pytest"], ["python", "-m", "unittest"], ["python", "-m", "http.server", "8000"],
+            ["python", os.path.relpath(outside / "outside.py", root)], ["python", r"..\..\evil.py"],
+            ["python", r"C:\Windows\x.py"], ["python", str(outside / "outside.py")],
+            ["python", "linked/outside.py"], ["python", "missing.py"], ["python", "wrong.txt"],
+            ["python", "check.mjs"], ["python3", "build_data.py"],
+            ["powershell", "Get-Date"], ["cmd", "/c", "echo", "hello"],
+            ["git", "push"], ["curl", "http://localhost/"], ["node", "check.mjs"],
+            "python build_data.py && del *", ["python", "build_data.py", "&&", "del", "*"],
+            "python build_data.py > redirected.txt",
+        ]
+        for command in refused:
+            result = run.gateway.execute("local_run_project_command", {"command": command}, job_id=job["id"])
+            assert result.error == "outside_delegated_scope", (command, result)
+        for extra in ({"intermediate": True}, {"__declared_check": True}):
+            result = run.gateway.execute("local_run_project_command", {
+                "command": ["python", "build_data.py"], **extra,
+            }, job_id=job["id"])
+            assert result.error == "outside_delegated_scope", result
+        assert not (root / "redirected.txt").exists()
+    assert not run.store.list_approvals()
+
+
+def test_delegated_node_rejects_inline_code_and_python(tmp_path):
+    if not shutil.which("node"):
+        pytest.skip("Node.js is unavailable")
+    run, job = delegated(tmp_path, "node --version")
+    with code_consent.delegated_job(run, job) as prepared:
+        root = run.local_computer.authorize_code_workspace(job["id"], prepared["payload"]["code_workspace"])
+        (root / "build_data.py").touch()
+        (root / "check.mjs").touch()
+        for command in (["node", "-e", "console.log(1)"], ["node", "-p", "1"],
+                        ["node", "--eval", "console.log(1)"], ["node", "--check", "check.mjs"],
+                        ["node", "build_data.py"], ["python", "build_data.py"]):
+            result = run.gateway.execute("local_run_project_command", {"command": command}, job_id=job["id"])
+            assert result.error == "outside_delegated_scope", (command, result)
+    assert not run.store.list_approvals()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows batch launchers")
+def test_delegated_script_rejects_node_resolved_to_batch_launcher(tmp_path, monkeypatch):
+    run, job = delegated(tmp_path, "node --version")
+    launcher = tmp_path / "node.cmd"
+    launcher.touch()
+    original_which = shutil.which
+    def resolve(program, *args, **kwargs):
+        return str(launcher) if program == "node" else original_which(program, *args, **kwargs)
+    monkeypatch.setattr(shutil, "which", resolve)
+    def no_spawn(*args, **kwargs):
+        pytest.fail("the script reached a Windows batch launcher")
+    monkeypatch.setattr(run.local_computer, "_run_for_model", no_spawn)
+    with code_consent.delegated_job(run, job) as prepared:
+        root = run.local_computer.authorize_code_workspace(job["id"], prepared["payload"]["code_workspace"])
+        (root / "check.mjs").touch()
+        result = run.gateway.execute("local_run_project_command", {"command": ["node", "check.mjs"]}, job_id=job["id"])
+        assert result.error == "outside_delegated_scope", result
+
+
+def test_persisted_old_scope_keeps_original_exact_check(tmp_path, monkeypatch):
+    run, job = delegated(tmp_path)
+    with code_consent.delegated_job(run, job):
+        state = run.store.delegated_workspace(job["id"])
+    state["scope"].pop("script_interpreter", None)
+    monkeypatch.setattr(run.store, "delegated_workspace", lambda _: state)
+    with code_consent.delegated_job(run, job) as prepared:
+        root = run.local_computer.authorize_code_workspace(job["id"], prepared["payload"]["code_workspace"])
+        (root / "build_data.py").touch()
+        def call(command):
+            return run.gateway.execute("local_run_project_command", {"command": command}, job_id=job["id"])
+        assert call(["python", "build_data.py"]).error == "outside_delegated_scope"
+        assert call(job["payload"]["delegated_check"]).ok
+    assert not run.store.list_approvals()
+
+
+def test_new_scope_with_non_interpreter_check_keeps_exact_check(tmp_path):
+    run, job = delegated(tmp_path, "git status")
+    with code_consent.delegated_job(run, job) as prepared:
+        root = run.local_computer.authorize_code_workspace(job["id"], prepared["payload"]["code_workspace"])
+        (root / "build_data.py").touch()
+        def call(command):
+            return run.gateway.execute("local_run_project_command", {"command": command}, job_id=job["id"])
+        assert call(["python", "build_data.py"]).error == "outside_delegated_scope"
+        assert call(job["payload"]["delegated_check"]).ok
+
+
+def test_delegated_script_path_is_rechecked_before_spawn(tmp_path, monkeypatch):
+    run, job = delegated(tmp_path)
+    with code_consent.delegated_job(run, job) as prepared:
+        root = run.local_computer.authorize_code_workspace(job["id"], prepared["payload"]["code_workspace"])
+        scripts = root / "scripts"
+        scripts.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (scripts / "check.py").touch()
+        (outside / "check.py").write_text("print('outside')", encoding="utf-8")
+        original = project_env.with_project_sources_first
+        def move_scripts(environment, cwd):
+            scripts.rename(root / "previous")
+            _link_directory(scripts, outside)
+            return original(environment, cwd)
+        monkeypatch.setattr(project_env, "with_project_sources_first", move_scripts)
+        def no_spawn(*args, **kwargs):
+            pytest.fail("the process reached spawn after its script path was redirected")
+        monkeypatch.setattr(run.local_computer, "_run_for_model", no_spawn)
+        result = run.gateway.execute("local_run_project_command", {"command": ["python", "scripts/check.py"]},
+                                     job_id=job["id"])
+        assert result.error == "outside_delegated_scope", result
+        assert scripts.resolve() == outside
+
+
+def test_delegated_script_uses_project_command_timeout(tmp_path, monkeypatch):
+    run, job = delegated(tmp_path)
+    timeouts = []
+    def captured(executable, *, root, environment, timeout_sec):
+        timeouts.append(timeout_sec)
+        return 0, "", "", False, {}
+    monkeypatch.setattr(run.local_computer, "_run_for_model", captured)
+    with code_consent.delegated_job(run, job) as prepared:
+        root = run.local_computer.authorize_code_workspace(job["id"], prepared["payload"]["code_workspace"])
+        (root / "build_data.py").touch()
+        for args in ({"command": ["python", "build_data.py"]},
+                     {"command": ["python", "build_data.py"], "timeout_sec": 900},
+                     {"command": job["payload"]["delegated_check"], "timeout_sec": 900, "__declared_check": True}):
+            result = run.gateway.execute("local_run_project_command", args, job_id=job["id"])
+            assert result.ok, result
+    assert timeouts == [120, 300, 900]
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -115,11 +301,7 @@ def test_junction_and_live_branch_change_cannot_write(tmp_path, mode):
     with code_consent.delegated_job(run, job) as prepared:
         root = run.local_computer.authorize_code_workspace(job["id"], prepared["payload"]["code_workspace"])
         link = root / "linked"
-        if os.name == "nt":
-            import _winapi
-            _winapi.CreateJunction(str(outside), str(link))
-        else:
-            link.symlink_to(outside, target_is_directory=True)
+        _link_directory(link, outside)
         def write(path):
             return run.gateway.execute("local_write_file", {"path": str(path), "content": "x"}, job_id=job["id"])
         assert not write(link/"escaped.py").ok

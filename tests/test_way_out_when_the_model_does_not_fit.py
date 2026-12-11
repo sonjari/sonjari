@@ -80,13 +80,13 @@ def test_the_installed_mark_ignores_the_latest_suffix() -> None:
 
 
 def test_the_failed_apply_carries_the_way_out() -> None:
-    """배선: 못 올린 두 끝(메모리 모자람 · 다 안 올라감)이 둘 다 이 재료를 싣는다."""
+    """실제 메모리 부족만 대안을 반환한다."""
     import inspect
 
     from alture_jarvis import model_setup
 
     source = inspect.getsource(model_setup.ModelSetup._measure_and_save) if hasattr(model_setup, "ModelSetup") else inspect.getsource(model_setup)
-    assert source.count("self._way_out(catalog_key)") == 2
+    assert source.count("self._way_out(catalog_key)") == 1
 
 
 def test_16gb_card_shared_with_another_app_falls_to_qwen36_2bit_text_only_before_9b() -> None:

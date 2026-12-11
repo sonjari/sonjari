@@ -1,3 +1,4 @@
+import { appliedModelSpeed, appliedModelSpill } from "../setup/setupApi";
 /**
  * 머리에 적힌 모델 이름 — **누르면 바꾸는 버튼** (2026-09-21 제품 요청).
  *
@@ -25,7 +26,7 @@
  * 눌렸나?」가 된다 — 화면이 뜰 때 한 번 미리 읽어 두고, 열면 바로 그린다.
  */
 import { t } from "../i18n";
-import { Check, ChevronDown, Loader2 } from "lucide-react";
+import { Check, ChevronDown, Cloud, Loader2 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import type { CodeUpgrade, ModelPickerView, ModelRole, PickerModel, SetupApi } from "../setup/setupApi";
 import { ContextCeilingPanel } from "./ContextCeilingPanel";
@@ -36,6 +37,9 @@ import { isMac } from "../platform";
 import { ctxShort, friendlyModelName } from "../setup/modelNames";
 import type { ClaudeAgentStatus } from "../types";
 import { CLAUDE_AGENT, CLAUDE_MODELS, claudeButtonLabel, isClaudeBrain, type Brain } from "../claudeAgent/brain";
+import { useByokActive } from "./useByokActive";
+import { ModelChipFace } from "./ModelChipFace";
+import "./modelChipFace.css";
 
 /**
  * 모델 칸의 두 번째 무리 — **Claude Agent · 내 API 키** (2026-10-26 · ADR 고침 3 「갈림은 모델 칸 하나」).
@@ -81,7 +85,7 @@ function order(row: PickerModel): number {
   return row.installed ? 3 : 4;
 }
 
-export function LocalModelPicker({ api, role, label, context, contextLength, onChanged, claude, readiness }: {
+export function LocalModelPicker({ api, role, label, context, contextLength, onChanged, claude, readiness, onOpenSettings }: {
   api: SetupApi | null;
   role: ModelRole;
   /** 칩에 적을 이름 — 이미 예쁘게 다듬은 것이 들어온다. */
@@ -94,14 +98,20 @@ export function LocalModelPicker({ api, role, label, context, contextLength, onC
   claude?: ClaudeChoice;
   /** 부탁 전 준비 상태(`useReadiness`) — 칩의 자리 그림과 창 맨 위 한 줄이 말한다(11-08 · 노란 카드 대신). */
   readiness?: ReadinessProblem | null;
+  /** 「설정 › 모델 열기」 — 클라우드 모델이 켜져 있을 때 팝업 맨 위 단추. 없으면 단추를 안 그린다. */
+  onOpenSettings?: () => void;
 }) {
   const claudeOn = Boolean(claude && isClaudeBrain(claude.brain));
+  // 「내 API 키로 빠르게」(12-07): 켜져 있으면 일은 그 클라우드 모델로 돈다 — 칩이 내 PC 모델 이름을 적으면 거짓이다.
+  const byok = useByokActive(api);
+  const cloudOn = byok.on && !claudeOn;
   const [keyBusy, setKeyBusy] = useState(false);
   const [keyError, setKeyError] = useState("");
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<ModelPickerView | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [applyNotice, setApplyNotice] = useState("");
   // 30분 감시(백엔드)가 「잴 때와 카드 사정이 바뀌었다」고 하면 칩에 작은 점 — 깜빡이지 않는다(제품 결정).
   const [cardChanged, setCardChanged] = useState(false);
   const shell = useRef<HTMLDivElement>(null);
@@ -168,13 +178,16 @@ export function LocalModelPicker({ api, role, label, context, contextLength, onC
     if (!api || row.blocked || row.current) return;
     setBusy(row.tag);
     setError("");
+    setApplyNotice("");
     try {
       const done = await api.selectModel(row.tag, role, row.num_ctx ?? 0);
       if (!done.ok) throw new Error(reasonText(done.error, row));
       await load();
       onChanged?.();
       claude?.onPick("local");
-      setOpen(false);
+      const notice = [appliedModelSpeed(done), appliedModelSpill(done)].filter(Boolean).join(" · ");
+      setApplyNotice(notice);
+      if (!notice) setOpen(false);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -186,7 +199,8 @@ export function LocalModelPicker({ api, role, label, context, contextLength, onC
   //   읽었다. 이제 모델 · 자리가 바뀌면 다시 읽고, Satellite 여도 칩은 단추다.
   // ★ 같은 날 대표 설계: 칩엔 이름만(「9B · 128K」 숫자는 창 안으로) · 앞에 자리 표시 ● / ●━● / ●┄○ · 「이 맥」 대신 Mac.
   // Claude Agent 가 일하는 대화는 로컬 모델 상태와 상관없다 — 그때는 그림을 바꾸지 않는다.
-  const problem = claudeOn ? null : readiness ?? null;
+  // 클라우드로 도는 동안 내 PC 모델 준비 상태(「모델이 안 떠 있음」 등)는 이 일과 상관없다 — 칩에 걱정을 달지 않는다.
+  const problem = claudeOn || cloudOn ? null : readiness ?? null;
   const kind = statusKind(placeKind(place.view), problem?.kind);
   const satellite = Boolean(view?.satellite) || kind !== "here";
   // 이 기기 목록 · 창 크기 재기 · 「그래픽카드에 다 올라갔을 때만」 안내는 Satellite(짝짓는 중 포함)에선 숨긴다 — 이 기기 이야기다.
@@ -198,6 +212,20 @@ export function LocalModelPicker({ api, role, label, context, contextLength, onC
   const chipName = claudeOn && claude && isClaudeBrain(claude.brain) ? claudeButtonLabel(claude.brain) : name || t("모델 확인 중");
   const ctx = satellite ? ctxShort(place.view?.num_ctx ?? 0) : ctxShort(contextLength ?? 0);
   const facts = [ctx && t("창 {0}", ctx), !satellite && view && view.budget_gb > 0 ? t("{0}GB 가용", view.budget_gb.toFixed(1)) : ""].filter(Boolean);
+
+  // 칩의 얼굴 — 일하는 곳(내 PC · 클라우드 · Claude Agent)이 바뀔 때만 연출이 돈다(ModelChipFace).
+  const cloudName = cloudOn ? t(byok.name) : "";
+  const cloudTag = cloudOn ? byok.tag : "";
+  const faceKey = claudeOn ? "claude" : cloudOn ? "cloud" : "local";
+  const faceMark = claudeOn ? <i className="brain-dot claude" aria-hidden />
+    : cloudOn ? <Cloud size={13} className="chip-cloud-mark" aria-hidden />
+    : <PlaceMark kind={kind} />;
+  const faceText = cloudOn ? cloudName : chipName;
+  const chipTitle = cloudOn
+    ? (byok.kind === "free"
+      ? t("작업은 이 클라우드 모델로 돕니다(설정 › 모델 › 내 API 키로 빠르게). 무료 모델은 공급자가 기록 · 학습할 수 있습니다.")
+      : t("작업은 이 API 모델로 돕니다(설정 › 모델 › 내 API 키로 빠르게)."))
+    : readinessTitle(problem) || context;
 
   if (!api) {
     return <span className="model-chip" title={context}>{chipName}</span>;
@@ -213,16 +241,15 @@ export function LocalModelPicker({ api, role, label, context, contextLength, onC
     <div className="pilot-model-picker local-model-picker" ref={shell}>
       <button
         type="button"
-        className={`model-chip pilot-model-trigger ${open ? "open" : ""}${problem ? " has-attention" : ""}`}
+        className={`model-chip pilot-model-trigger ${open ? "open" : ""}${problem ? " has-attention" : ""}${cloudOn ? " is-cloud" : ""}`}
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
         aria-haspopup="listbox"
         aria-label={problem ? `${chipName} · ${problem.title}` : undefined}
-        title={readinessTitle(problem) || context}
+        title={chipTitle}
       >
-        {claudeOn ? <i className="brain-dot claude" aria-hidden /> : <PlaceMark kind={kind} />}
-        <span>{chipName}</span>
-        {!claudeOn && cardChanged && <i className="model-chip-dot" title={t("잰 뒤로 그래픽카드 사정이 바뀌었습니다 — 눌러서 다시 재 보세요")} />}
+        <ModelChipFace faceKey={faceKey} mark={faceMark} text={faceText} tag={cloudTag} />
+        {!claudeOn && !cloudOn && cardChanged && <i className="model-chip-dot" title={t("잰 뒤로 그래픽카드 사정이 바뀌었습니다 — 눌러서 다시 재 보세요")} />}
         <ChevronDown size={12} aria-hidden />
       </button>
       {open && (
@@ -243,6 +270,17 @@ export function LocalModelPicker({ api, role, label, context, contextLength, onC
           </div>
           {problem && <ReadinessStatus problem={problem} />}
           <div className="local-model-body">
+          {cloudOn && (
+            <div className="chip-cloud-note" role="note">
+              <div>
+                <strong>{t("지금은 클라우드 모델로 일합니다")}</strong>
+                <small>{t("아래 로컬 모델은 「내 API 키로 빠르게」를 끄면 다시 쓰입니다.")}</small>
+              </div>
+              {onOpenSettings && (
+                <button type="button" onClick={() => { setOpen(false); onOpenSettings(); }}>{t("설정 › 모델 열기")}</button>
+              )}
+            </div>
+          )}
           {/* 모델 자리 [Mac | Satellite] — Satellite 면 연결 띠와 집 PC 모델이 여기 나오고 아래 Mac 목록은 숨는다. */}
           <ModelPlaceBar api={api} place={place} onSatellite={setPairing} onChanged={() => { void load(); onChanged?.(); }} />
           {role === "code" && view?.suggestion && !satellite && (
@@ -271,9 +309,9 @@ export function LocalModelPicker({ api, role, label, context, contextLength, onC
                   <button
                     type="button"
                     role="option"
-                    aria-selected={row.current && !claudeOn}
+                    aria-selected={row.current && !claudeOn && !cloudOn}
                     disabled={Boolean(row.blocked) || busy !== "" || (row.current && !claudeOn)}
-                    className={`${row.current && !claudeOn ? "selected" : ""} ${row.blocked ? "unavailable" : ""}`}
+                    className={`${row.current && !claudeOn && !cloudOn ? "selected" : ""} ${row.blocked ? "unavailable" : ""}`}
                     onClick={() => void choose(row)}
                     title={row.blocked || row.grade.detail || row.grade.label}
                   >
@@ -286,12 +324,14 @@ export function LocalModelPicker({ api, role, label, context, contextLength, onC
                         )}
                       </strong>
                       {row.blocked && <small>{row.blocked}</small>}
+                      {!row.blocked && row.note && <small>{row.note}</small>}
+                      {!row.blocked && row.spill_possible && <small>{t("CPU 램과 나눠 쓸 수 있습니다.")}</small>}
                     </span>
                     <span className="pilot-model-meta">
                       {busy === row.tag
                         ? <Loader2 size={14} className="spin" />
                         : <small>{row.installed ? sizeLabel(row.size_gb) : t("받기 {0}", sizeLabel(row.size_gb))}</small>}
-                      {row.current && !claudeOn && <Check size={15} aria-label={t("쓰는 중")} />}
+                      {row.current && !claudeOn && !cloudOn && <Check size={15} aria-label={t("쓰는 중")} />}
                     </span>
                   </button>
                 </Fragment>
@@ -330,6 +370,7 @@ export function LocalModelPicker({ api, role, label, context, contextLength, onC
               </div>
             </div>
           )}
+          {applyNotice && <p role="status">{applyNotice}</p>}
           {error && <p className="local-model-error">{error}</p>}
           {/* 머리의 「· 128K」를 누른 자리에서 그 숫자를 잰다(2026-09-23). Code 탭은 같은 모델이면 대화와 같은
               컨텍스트를 쓴다(`num_ctx_for`) — 두 곳에서 따로 재면 러너가 둘이 된다.
@@ -412,16 +453,20 @@ function reasonText(error: string | undefined, row: PickerModel): string {
       return t("{0} 이(가) 이 PC 에 없습니다", row.name);
     case "model_not_fully_on_gpu":
       return t("{0} 이(가) 그래픽카드에 다 올라가지 않아 바꾸지 않았습니다", row.name);
+    case "split_too_slow":
+      return t("{0} 을(를) 램과 나눠 돌려 봤는데 너무 느려 바꾸지 않았습니다", row.name);
     case "model_did_not_generate":
       return t("{0} 이(가) 글자를 만들지 못해 바꾸지 않았습니다", row.name);
     case "model_load_timeout":
       return t("{0} 을(를) 올리는 데 시간이 너무 오래 걸렸습니다", row.name);
     case "model_out_of_memory":
-      return t("그래픽카드 메모리가 모자라 {0} 을(를) 올리지 못했습니다 — 그래픽카드를 쓰는 다른 프로그램을 닫고 다시 시도해 주세요", row.name);
+      return t("그래픽카드 메모리와 시스템 램에 모델을 올리지 못했습니다. 메모리를 쓰는 앱을 닫고 다시 시도하거나 다른 모델을 고르세요.");
     case "model_load_failed":
       return t("{0} 을(를) 올리다 Ollama 가 멈췄습니다", row.name);
     case "ollama_runner_missing":
       return t("Ollama 가 반쪽만 깔려 있습니다 — 설정 › 모델에서 고칠 수 있습니다");
+    case "ollama_too_old":
+      return t("{0} 은(는) 더 새 Ollama 가 필요합니다 — Ollama 를 최신으로 올린 뒤 다시 받아 주세요", row.name);
     case "satellite_uses_brain_models":
       return t("지금은 집 PC 의 모델을 씁니다 — 설정 › 모델에서 「집 PC」 목록으로 고르거나 「이 맥 · 이 PC」로 바꿔 주세요");
     default:

@@ -1,0 +1,98 @@
+{
+  "ko": {
+    "changes": "이번에 고친 것\n- 스토어판에서 3D 만들기가 실패하던 것을 고쳤습니다(앱 폴더 경로 · 한글이 든 모델 폴더 경로).\n- 처음 보는 주소를 만나면 요청 문장을 통째로 검색하던 것을 막았습니다. 핵심 낱말로 줄여 찾습니다.\n- 그래픽카드를 다른 프로그램이 같이 써서 느려지면, 모델이 커서가 아니라 그 까닭이라고 바로 알려 줍니다. 손자리는 다른 프로그램을 끄지 않습니다.\n- 16GB 맥에서 혼자 쓸 때 첫 답과 긴 페이지 읽기가 덜 걸리게 했습니다.",
+    "tour": "새로 생긴 것\n- 무료로 시작 — 그래픽카드 · 키 없이 쓰는 무료 모델(Kilo) · 오픈라우터 로그인 한 번으로 키 받기(구글 계정 가능). 무료 모델을 쓰는 동안 화면 위 모델 칩이 「무료 자동 · Kilo」로 바뀝니다.\n- 클로드가 모델 자리를 고름 — 클로드 코드 · 클로드 데스크톱이 일을 맡길 때 model 로 「free(무료 모델)」 또는 「local(내 PC)」을 고르고, 결과에 어디서 했는지가 돌아옵니다. 코드 저장소 일은 늘 내 PC 에서 합니다.\n- Qwen4 엔진(llama.cpp) — 설정 › 모델 › 엔진에서 받고 켭니다. 읽은 앞부분을 기억해 같은 앞부분을 다시 읽지 않습니다. 윈도우 PC · NVIDIA RTX 30/40/50번대 · 그래픽카드 12GB 이상 · RAM 32GB 이상. 받는 크기 약 28GB.\n- 받아 둔 모델 정리 — 설정 › 모델 맨 아래에서 안 쓰는 모델을 지워 디스크를 비웁니다. 지금 쓰는 모델은 지울 수 없습니다.\n- 내 API 키로 빠르게 — OpenRouter 같은 OpenAI 호환 API 를 내 열쇠로 씁니다(기본 꺼짐 · 설정 › 모델).\n- 설정 화면 개편 — 메뉴를 8칸으로 줄이고, 맨 위 찾기(Ctrl+F)로 설정을 찾습니다.\n- 엔진을 다 쓴 뒤에는 「엔진 파일 삭제」로 받은 엔진 파일을 지울 수 있습니다.",
+    "slides": [
+      {
+        "title": "그래픽카드 없어도, 깔자마자 무료로",
+        "body": "키도 그래픽카드도 없이 첫 일을 시킬 수 있습니다. 위 화면은 12-07 에 실제로 돌린 기록을 다시 보여 줍니다. 무료 모델은 공급자가 기록 · 학습할 수 있으니 공개 웹 일에 쓰세요.",
+        "try": "설정 › 모델 › 「내 API 키로 빠르게」의 「무료로 시작」에서 고르세요",
+        "visual": { "kind": "show", "scene": "free-start" }
+      },
+      {
+        "title": "클로드가 고른다 — 무료로, 아니면 내 PC 로",
+        "body": "클로드 코드 · 클로드 데스크톱이 손자리에게 일을 맡길 때, 무료 모델로 할지 내 PC 모델로 할지 model 로 고릅니다. 끝나면 어디서 했는지도 돌아옵니다. 코드 저장소 일은 늘 내 PC 에서 합니다. 무료 자리는 설정에서 무료 모델을 켜 둔 때만 쓰이고, 꺼져 있으면 내 PC 모델로 합니다.",
+        "visual": { "kind": "show", "scene": "claude-picks-place" }
+      },
+      {
+        "title": "Qwen4 엔진 — 읽은 앞부분을 기억해 다시 읽지 않습니다",
+        "body": "llama.cpp 로 도는 Qwen4 35B-A3B 엔진이 들어왔습니다. 읽은 앞부분을 보관해 두었다가 같은 앞부분이 오면 다시 읽지 않고 바로 이어 갑니다. 윈도우 PC 에 NVIDIA RTX 30 · 40 · 50번대 그래픽카드(12GB 이상)와 RAM 32GB 이상이 있으면 쓸 수 있고, 받는 크기는 약 28GB 입니다.",
+        "try": "설정 › 모델에서 「Qwen4 35B-A3B」 줄의 「받기」 → 「llama.cpp 켜고 쓰기」",
+        "visual": {
+          "kind": "stat",
+          "label": "맥 첫 답 전 앞부분 읽기",
+          "before": 130,
+          "after": 6.2,
+          "unit": "초",
+          "basis": "12-07 실측 · 맥 위성 → PC Qwen4 엔진 · 같은 앞부분 두 번째 부르기"
+        }
+      },
+      {
+        "title": "디스크 33GB 돌려받기",
+        "body": "받아 둔 모델을 설정에서 바로 지울 수 있습니다. 같은 파일을 쓰는 이름은 한 줄로 묶어, 지우면 실제로 비는 크기를 보여 줍니다. 한 PC 에서는 모델 폴더 34.3GB 중 다른 모델과 같이 쓰는 0.86GB 만 남고 나머지를 돌려받았습니다. 지금 쓰는 모델 · 엔진을 끄면 돌아갈 모델 · 코드 찾기에 쓰는 모델은 지울 수 없게 막아 둡니다.",
+        "try": "설정 › 모델 맨 아래 「받아 둔 모델 정리」",
+        "visual": {
+          "kind": "stat",
+          "label": "받아 둔 모델 중 지우면 비는 공간",
+          "before": 34.3,
+          "after": 0.9,
+          "unit": "GB",
+          "basis": "12-07 개발 PC 한 대 실측 · 모델 폴더 34.3GB · 다른 모델과 같이 쓰는 0.86GB만 남음"
+        }
+      },
+      {
+        "title": "내 API 키로 더 빠르게",
+        "body": "OpenRouter 같은 OpenAI 호환 API 를 내 열쇠로 연결하면, 이 PC 의 모델 대신 그 모델로 일합니다. 기본은 꺼져 있고, 쓰는 만큼 그 서비스에 요금이 나갑니다.",
+        "try": "설정 › 모델 › 「내 API 키로 빠르게」에서 켤 수 있습니다"
+      }
+    ]
+  },
+  "en": {
+    "changes": "Fixed in this update\n- Fixed 3D generation failing in the Store version (app folder paths and model folders with Korean names).\n- When Sonjari meets an address it has not seen, it no longer searches your whole request sentence. It narrows it down to key words.\n- If another program shares your graphics card and slows things down, Sonjari now says so instead of blaming the model size. Sonjari does not close other programs.\n- On a 16 GB Mac used on its own, the first answer and reading long pages take less time.",
+    "tour": "New\n- Start for free — a free model with no graphics card and no key (Kilo), or get an OpenRouter key with one sign-in (Google works too). While a free model is in use, the model chip at the top of the screen reads \"Free auto · Kilo\".\n- Claude picks where the model runs — when Claude Code or Claude Desktop hands over a task, it chooses model free (free model) or local (this PC), and the result tells you where it ran. Work on a code repository always runs on this PC.\n- Qwen4 engine (llama.cpp) — download and turn it on in Settings › Model › Engine. It remembers the part it has already read, so the same opening is not read twice. Needs a Windows PC, an NVIDIA RTX 30/40/50 series card with 12 GB or more, and 32 GB of RAM or more. About a 28 GB download.\n- Manage downloaded models — free disk space by deleting models you no longer use, at the bottom of Settings › Model. Models in use cannot be deleted.\n- Faster with your own API key — use an OpenAI-compatible API such as OpenRouter with your own key (off by default, Settings › Model).\n- Redesigned settings — the menu is down to 8 sections, and the search box at the top (Ctrl+F) finds any setting.\n- When you are done with the engine, Delete engine files removes the files you downloaded.",
+    "slides": [
+      {
+        "title": "Free from the first minute, no graphics card needed",
+        "body": "You can give Sonjari its first task with no key and no graphics card. The screen above replays a real run from Dec 7. Free models may be logged and used for training by the provider, so use them for public web tasks.",
+        "try": "Pick one under Start for free in Settings › Model › Use my API key for faster work",
+        "visual": { "kind": "show", "scene": "free-start" }
+      },
+      {
+        "title": "Claude picks — free, or this PC",
+        "body": "When Claude Code or Claude Desktop hands Sonjari a task, it picks with model whether a free model or this PC's model does the work, and the result tells you where it ran. Work on a code repository always runs on this PC. The free option is used only when a free model is turned on in settings; otherwise this PC's model does it.",
+        "visual": { "kind": "show", "scene": "claude-picks-place" }
+      },
+      {
+        "title": "Qwen4 engine: it remembers what it read, so it does not read it again",
+        "body": "A Qwen4 35B-A3B engine running on llama.cpp is here. It keeps the opening it has already read, and when the same opening comes back it carries on instead of reading it again. You can use it on a Windows PC with an NVIDIA RTX 30, 40 or 50 series card (12 GB or more) and 32 GB of RAM or more. The download is about 28 GB.",
+        "try": "In Settings › Model, press Download on the Qwen4 35B-A3B row, then Enable llama.cpp to use",
+        "visual": {
+          "kind": "stat",
+          "label": "Reading the opening before the first answer on a Mac",
+          "before": 130,
+          "after": 6.2,
+          "unit": "s",
+          "basis": "Measured Dec 7 · Mac satellite to the PC's Qwen4 engine · second call with the same opening"
+        }
+      },
+      {
+        "title": "Get 33 GB of disk back",
+        "body": "You can now delete downloaded models right from Settings. Names that share the same file are grouped on one line, with the space you actually get back. On one PC, of a 34.3 GB model folder only 0.86 GB is shared with other models, and the rest came back. The model in use, the model used when the engine is off and the model used for code search are protected.",
+        "try": "Open Manage downloaded models at the bottom of Settings › Model",
+        "visual": {
+          "kind": "stat",
+          "label": "Space freed by deleting downloaded models",
+          "before": 34.3,
+          "after": 0.9,
+          "unit": "GB",
+          "basis": "Measured Dec 7 on one development PC · 34.3 GB model folder · only the 0.86 GB shared with other models stays"
+        }
+      },
+      {
+        "title": "Faster with your own API key",
+        "body": "Connect an OpenAI-compatible API such as OpenRouter with your own key, and Sonjari works with that model instead of the one on this PC. It is off by default, and that service bills you for what you use.",
+        "try": "Turn it on in Settings › Model › Faster with your own API key"
+      }
+    ]
+  }
+}

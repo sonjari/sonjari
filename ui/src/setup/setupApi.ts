@@ -114,6 +114,7 @@ export interface Recommendation {
 }
 
 export interface CatalogModel {
+  engine?: "ollama" | "llamacpp";
   agent_grade?: { model: string; measured: boolean; label: string; detail: string };
   memory_device?: string;
   minimum_vram_gb?: number;
@@ -150,6 +151,7 @@ export interface CatalogModel {
   checked_at: string;
   /** false 면 `vram_gb` 는 받는 크기로 **추정**한 값이다. */
   vram_measured: boolean;
+  ollama_vram_gb?: Record<string, number>;
   // ── 아래 여섯 칸은 2026-10-08 에 늘었다. 옛 백엔드는 안 준다 — 없으면 화면은 예전과 똑같이 그린다. ──
   /** true = 널리 알려진 자유 라이선스(Apache-2.0·MIT). false = 조건이 붙은 라이선스. 화면은 조건의 **내용**을 풀어 쓰지 않는다. */
   license_open?: boolean;
@@ -265,6 +267,9 @@ export interface PickerModel {
   current: boolean;
   /** 빈 문자열이면 고를 수 있다. 값이 있으면 **그 이유를 적어서** 못 누르게 한다. */
   blocked: string;
+  /** 고를 수는 있지만 알릴 것(예: 카드에 다 안 들어가 램과 나눠 돌림 · 2026-12-05). */
+  note?: string;
+  spill_possible?: boolean;
 }
 
 export interface ModelPickerView {
@@ -299,6 +304,35 @@ export interface SelectResult {
   num_ctx?: number;
   kept?: string;
   warnings?: string[];
+}
+
+/** 받아 둔 Ollama 모델 묶음 — 같은 가중치 파일을 쓰는 이름들(백엔드 ollama_storage.py · 2026-12-07). */
+export interface StoredModelGroup {
+  key: string;
+  label: string;
+  names: string[];
+  size_bytes: number;
+  /** 지우면 실제로 비는 크기 — 이 묶음만 쓰는 파일의 합. */
+  frees_bytes: number;
+  /** 지울 수 없는 까닭 — 비면 지울 수 있다. */
+  protected: "" | "in_use" | "fallback" | "embedding" | "loaded";
+  shared_only: boolean;
+}
+
+export interface ModelStorageView {
+  dir: string;
+  via: "ollama" | "files";
+  busy: boolean;
+  disk_free_bytes: number | null;
+  total_bytes: number;
+  groups: StoredModelGroup[];
+}
+
+export interface ModelRemoveResult {
+  ok: boolean;
+  error?: "busy" | "pulling" | "not_found" | "changed" | "protected" | "in_use" | "ollama_refused";
+  removed?: string[];
+  freed_bytes?: number;
 }
 
 export interface InstalledModel {
@@ -396,6 +430,7 @@ export interface ApplyResult {
   kept?: string;
   /** 올린 뒤 실제로 그래픽카드에 올라간 비율(`/api/ps`). 낮으면 CPU 로 돈다. */
   offload?: { gpu_share: number | null; /** 못 읽었을 때 그 순간 Ollama 에 떠 있던 모델들. */ seen?: string[] };
+  spill?: { cpu_gib: number; gpu_share: number } | null;
   warnings?: string[];
   capabilities?: string[];
   /** 적용된 선택 — 모델 태그와 컨텍스트(백엔드 `_measure_and_save`). */
@@ -404,6 +439,19 @@ export interface ApplyResult {
   gpu_users?: { used_gb?: number; total_gb?: number; apps?: string[] };
   /** 그래픽카드에 다 못 올렸을 때의 두 길. 재료를 못 만들었으면 빈 객체다 — 화면은 예전 글을 쓴다. */
   way_out?: WayOutInfo | Record<string, never>;
+}
+
+export function appliedModelSpeed(result: ApplyResult): string {
+  const speed = result.bench?.tokens_per_sec;
+  if (!result.ok || speed === undefined) return "";
+  return t("실측 초당 {0}토큰", Number(speed.toFixed(1)));
+}
+
+export function appliedModelSpill(result: ApplyResult): string {
+  if (!result.ok || !result.spill) return "";
+  return result.spill.cpu_gib > 0
+    ? t("일부({0}GiB)가 CPU 램으로 넘쳤습니다. 느려질 수 있습니다.", result.spill.cpu_gib.toFixed(1))
+    : t("일부가 CPU 램으로 넘쳤습니다. 느려질 수 있습니다.");
 }
 
 // ── 지침 가져오기 (P4) ──────────────────────────────────────────────────────
@@ -564,6 +612,7 @@ export interface OllamaStatus {
   bundled: string;
   /** 우리가 깐 Ollama 에 모델을 돌리는 `llama-server.exe` 가 없다 — 서버는 켜져도 모델은 하나도 못 올린다(2026-09-18 노트북). */
   runner_missing?: boolean;
+  manual_reinstall?: boolean;
   managed: boolean;
   can_install: boolean;
   source: string;
@@ -739,7 +788,155 @@ export interface AboutMeImportLines {
   allowed_count: number;
 }
 
+export interface EngineAssets {
+  status: "missing" | "downloading" | "retrying" | "verifying" | "unpacking" | "cancelling" | "cancelled" | "ready" | "failed";
+  completed: number;
+  total: number;
+  required_free: number;
+  delete_bytes?: number;
+  variant?: "cuda12" | "cuda13";
+  retry_in_sec?: number;
+  error?: string | null;
+}
+
+export interface EngineRequirements {
+  min_driver: string;
+  driver: string | null;
+  gpu_generations: string[];
+  gpu_mib: number;
+  physical_ram_gib: number;
+  min_ram_gib: number;
+  min_commit_gib: number;
+  free_ram_gib: number | null;
+  free_commit_gib: number | null;
+  disk_free: number;
+  blockers: string[];
+  /** 커밋 부족일 때만: 가상 메모리 꺼짐 · 크기 고정 · 시스템 관리 (12-10) */
+  pagefile?: "off" | "fixed" | "auto" | null;
+}
+
+export interface EngineTuning {
+  state: "disabled" | "waiting" | "measuring" | "default" | "saved";
+  reason: string | null;
+  selected: string | null;
+  completed?: number;
+  total?: number;
+  profile?: string | null;
+  tokens_per_sec?: number;
+}
+
+export interface EngineStatus {
+  eyes?: {reads_pictures: boolean; can_switch: boolean; source_tag: string} | null;
+  supported: boolean;
+  installed: boolean;
+  executable: boolean;
+  enabled: boolean;
+  running: boolean;
+  assets?: EngineAssets | null;
+  requirements?: EngineRequirements | null;
+  tuning?: EngineTuning | null;
+  fallback_error?: string | null;
+  ollama_recovery_pending?: boolean;
+  planned_window?: number | null;
+  min_free_ram_gib?: number | null;
+  state: "off" | "starting" | "running" | "paused" | "failed";
+  card: string | null;
+  total_mib: number | null;
+  used_mib: number | null;
+  threshold_mib: number | null;
+  profile: string | null;
+  slots: number | null;
+  window: number | null;
+  saved: number;
+  saved_bytes: number;
+  first_chunk_s: number | null;
+  cache_ratio: number | null;
+  paused_features: string[];
+  model: { key?: string; name: string; vendor: string; license: string; download_gb: number; ram_gb: number;
+    measurements: [string, string][]; caution: string; sources?: string[]; primary?: boolean; status?: string };
+}
+
+/** 엔진을 바꾸는 동안 지금 실제로 하고 있는 단계(`GET /v1/engine/progress` · 12-05). 바이트는 `verify_model` 에서만 온다. */
+export interface EngineProgress {
+  stage: string;
+  read_bytes?: number;
+  total_bytes?: number;
+}
+
+export interface ByokStatus {
+  enabled: boolean;
+  version: number;
+  selection: { endpoint: string; model: string; custom: boolean } | null;
+  recommendations: { id: string; name: string; input: string; cached: string; output: string }[];
+  /** 무료 모델(12-07) — 옛 백엔드엔 없다. `needs_key: false` 면 키 없이 부른다(Kilo). */
+  free_models?: { id: string; name: string; provider: "kilo" | "openrouter"; needs_key: boolean }[];
+  /** 오픈라우터 키가 보안 저장소에 있나(로그인으로 받았거나 붙여 넣은 것). */
+  has_openrouter_key?: boolean;
+  /** 켜진 무료 사슬 — 먼저 쓸 것부터(12-07). 옛 백엔드엔 없다. */
+  free_chain?: ByokProvider[];
+  /** 공급자별 한도가 풀리는 때(epoch 초) — 쉬는 중이 아니면 null. */
+  free_cooldowns?: Partial<Record<ByokProvider, number | null>>;
+  /** 오픈라우터 키의 한도 · 사용량(GET /api/v1/key · 5분 캐시) — 아직 모르면 null. */
+  openrouter_key_info?: OpenRouterKeyInfo | null;
+  /** 「로컬이 준비되는 동안만 무료로 메우기」(12-07) — 켜져 있으면 무료 모델은 그동안에만 쓴다. 기본 꺼짐 · 옛 백엔드엔 없다. */
+  warm_bridge?: boolean;
+  /** 「긴 페이지는 무료 모델이 필요한 부분만 골라 주기」(12-08) — 번호만 고르고 읽기는 이 PC. 기본 꺼짐 · 옛 백엔드엔 없다. */
+  section_helper?: boolean;
+}
+
+export type ByokProvider = "kilo" | "openrouter";
+
+export interface OpenRouterKeyInfo {
+  limit: number | null;
+  usage: number | null;
+  limit_remaining: number | null;
+  is_free_tier: boolean | null;
+  checked_at: number;
+  free_daily?: { used: number; limit: number; remaining: number };
+}
+
+/** 무료 사슬 켜기 — 한 번 누르면 동의 + 켜짐(12-07). */
+export interface ByokChainChoice {
+  chain: ByokProvider[];
+  consent: boolean;
+  version: number;
+  free_consent: boolean;
+}
+
+export interface ByokChoice {
+  consent: boolean;
+  version: number;
+  model: string;
+  custom: boolean;
+  endpoint?: string;
+  key?: string;
+  /** 무료 모델은 「공급자가 기록 · 학습에 쓸 수 있음」에 따로 동의해야 켜진다. */
+  free_consent?: boolean;
+}
+
+export interface OpenRouterLoginState {
+  state: "idle" | "waiting" | "exchanging" | "done" | "failed" | "expired";
+  url?: string;
+  error?: string;
+}
+
 export interface SetupApi {
+  byokStatus?(): Promise<ByokStatus>;
+  /** 오픈라우터 로그인으로 키 받기 — 백엔드가 브라우저를 연다. 옛 백엔드엔 없다. */
+  openrouterLogin?(): Promise<OpenRouterLoginState>;
+  openrouterLoginStatus?(): Promise<OpenRouterLoginState>;
+  /** 오픈라우터 키 정보를 새로 묻는다(5분 안엔 캐시) · 연결 끊기는 이 PC 의 키만 지운다(오픈라우터 쪽 키는 그대로). */
+  openrouterKeyInfo?(): Promise<ByokStatus>;
+  openrouterDisconnect?(): Promise<ByokStatus>;
+  byokSet?(choice: (ByokChoice & { enabled: true }) | (ByokChainChoice & { enabled: true }) | { enabled: false } | { warm_bridge: boolean } | { section_helper: boolean }): Promise<ByokStatus>;
+  byokTest?(choice: ByokChoice): Promise<{ text: boolean; tools: boolean }>;
+  engineStatus?(): Promise<EngineStatus>;
+  setEngine?(enabled: boolean, wizardTune?: boolean): Promise<EngineStatus>;
+  engineProgress?(): Promise<EngineProgress>;
+  engineAssets?(action: "start" | "cancel"): Promise<EngineAssets>;
+  engineDeleteAssets?(): Promise<EngineStatus>;
+  enginePagefileSettings?(): Promise<{opened: boolean}>;
+  engineSkipWizard?(modelKey: string): Promise<EngineTuning & {ok: boolean}>;
   connectionTargets(): Promise<{ targets: ConnectionTarget[] }>;
   connectionReceipts(): Promise<{ receipts: ConnectionReceipt[] }>;
   connectionPreview(profile: string): Promise<ConnectionPreview>;
@@ -779,10 +976,14 @@ export interface SetupApi {
   recommendation(): Promise<Recommendation>;
   models(): Promise<ModelsView>;
   /** `applyCtx` 를 주면 다 받은 뒤 **백엔드가** 적용한다 — 마법사를 닫아도 적용된다. */
-  pull(modelKey: string, applyCtx?: number, eyes?: boolean, ramBoost?: boolean): Promise<PullState & { ok: boolean; error?: string }>;
+  pull(modelKey: string, applyCtx?: number, eyes?: boolean, ramBoost?: boolean, wizardTune?: boolean): Promise<PullState & { ok: boolean; error?: string }>;
   /** `eyes: false` — 그림 부속을 뺀 「글만 읽기」로 올린다. 안 주면 예전 그대로 그림을 읽게 올린다. */
   apply(modelKey: string, numCtx: number, eyes?: boolean, ramBoost?: boolean): Promise<ApplyResult>;
   installedModels(): Promise<{ models: InstalledModel[] }>;
+  /** 받아 둔 모델 정리 — 옛 백엔드엔 없다(2026-12-07). */
+  modelStorage?(): Promise<ModelStorageView>;
+  /** 사람이 확인 창에서 누를 때만. `names` 는 화면이 본 묶음 — 그사이 바뀌었으면 백엔드가 `changed` 로 거절한다. */
+  removeStoredModel?(key: string, names: string[]): Promise<ModelRemoveResult>;
   /** 모델 자리 — 이 맥(이 PC) / 집 PC. 옛 백엔드엔 없다(2026-11-03 설계_짝짓기_모델자리 순서 1). */
   modelPlace?(): Promise<ModelPlaceView>;
   setModelPlace?(place: "this_pc" | "home_pc"): Promise<ModelPlaceResult>;
@@ -851,6 +1052,20 @@ export function createSetupApi(bootstrap: BackendBootstrap): SetupApi {
   }
   return {
     setupState: () => call("/v1/setup/state"),
+    byokStatus: () => call("/v1/settings/model-api"),
+    byokSet: body => call("/v1/settings/model-api", { method: "PUT", body: JSON.stringify(body) }),
+    byokTest: body => call("/v1/settings/model-api/test", { method: "POST", body: JSON.stringify(body) }),
+    openrouterLogin: () => call("/v1/settings/model-api/openrouter-login", { method: "POST", body: "{}" }),
+    openrouterLoginStatus: () => call("/v1/settings/model-api/openrouter-login"),
+    openrouterKeyInfo: () => call("/v1/settings/model-api/openrouter-key"),
+    openrouterDisconnect: () => call("/v1/settings/model-api/openrouter-key", { method: "DELETE" }),
+    engineStatus: () => call("/v1/engine"),
+    engineAssets: action => call("/v1/engine/assets", {method: "POST", body: JSON.stringify({action})}),
+    engineDeleteAssets: () => call("/v1/engine/assets", {method: "DELETE"}),
+    enginePagefileSettings: () => call("/v1/engine/pagefile-settings", {method: "POST"}),
+    engineSkipWizard: model_key => call("/v1/setup/benchmark", {method: "POST", body: JSON.stringify({model_key, skip_wizard:true})}),
+    setEngine: (enabled, wizard_tune) => call("/v1/engine", {method: "POST", body: JSON.stringify({enabled, wizard_tune})}),
+    engineProgress: () => call("/v1/engine/progress"),
     finishSetup: (steps) => call("/v1/setup/state", { method: "POST", body: JSON.stringify({ completed: true, steps }) }),
     ollamaStatus: () => call("/v1/setup/ollama"),
     ollamaInstall: () => call("/v1/setup/ollama/install", { method: "POST", body: "{}" }),
@@ -878,9 +1093,9 @@ export function createSetupApi(bootstrap: BackendBootstrap): SetupApi {
     pairForget: () => call("/v1/pair/forget", { method: "POST", body: "{}" }),
     outsideStatus: () => call("/v1/outside/status"),
     outsideStep: (step) => call(`/v1/outside/step/${step}`, { method: "POST", body: "{}" }),
-    pull: (modelKey, applyCtx, eyes, ramBoost) =>
+    pull: (modelKey, applyCtx, eyes, ramBoost, wizardTune) =>
       call("/v1/setup/models/pull", { method: "POST", body: JSON.stringify({ model_key: modelKey, apply_ctx: applyCtx ?? 0, ...(eyes === undefined ? {} : { eyes }),
-        ...(ramBoost ? { ram_boost: true } : {}) }) }),
+        ...(ramBoost ? { ram_boost: true } : {}), ...(wizardTune ? { wizard_tune: true } : {}) }) }),
     apply: (modelKey, numCtx, eyes, ramBoost) =>
       call("/v1/setup/models/apply", {
         method: "POST",
@@ -888,6 +1103,9 @@ export function createSetupApi(bootstrap: BackendBootstrap): SetupApi {
           ...(ramBoost ? { ram_boost: true } : {}) }),
       }),
     installedModels: () => call("/v1/setup/models/installed"),
+    modelStorage: () => call("/v1/setup/models/storage"),
+    removeStoredModel: (key, names) =>
+      call("/v1/setup/models/storage/remove", { method: "POST", body: JSON.stringify({ key, names }) }),
     modelPicker: (role) => call(`/v1/setup/models/picker?role=${encodeURIComponent(role)}`),
     gpuMode: () => call("/v1/setup/gpu-mode"),
     setGpuMode: (mode) => call("/v1/setup/gpu-mode", { method: "POST", body: JSON.stringify({ mode }) }),

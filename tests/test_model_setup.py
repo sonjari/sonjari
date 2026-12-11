@@ -223,10 +223,9 @@ def test_mostly_cpu_offload_is_warned_after_really_loading(tmp_path: Path) -> No
     service = SetupService(_config(tmp_path), post=fake.post, get=fake.get,
                            stream=lambda *_: iter([{"error": "시험에서 네트워크 받기는 하지 않음"}]))
     result = service.apply("qwen3.5-9b", 32768)
-    # 경고만 하고 CPU로 새는 모델을 저장하던 단언은 노트북 실측으로 반박됐다.
-    assert not result["ok"] and result["attempts"][0]["offload"]["gpu_share"] == 0.2
-    assert read_selection(service.config.data_dir) is None
-    assert any("GPU에" in w for w in result["warnings"])
+    assert result["ok"] and result["spill"]["gpu_share"] == 0.2
+    assert read_selection(service.config.data_dir)["chat_model"] == "qwen3.5:9b"
+    assert len(result["attempts"]) == 1
 
 
 def test_typed_tags_are_shape_checked(tmp_path: Path) -> None:

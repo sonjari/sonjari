@@ -31,16 +31,18 @@ def test_a_remembered_choice_loads_once_even_if_it_spills(tmp_path: Path) -> Non
     assert result["ok"], result
     assert _tried(rig) == [(TAG, 65536)]
     assert read_selection(setup.config.data_dir)["num_ctx"] == 65536
-    assert any("지난번에 고른 64K" in w for w in result["warnings"]), result["warnings"]
+    assert result["spill"]["gpu_share"] == 0.966
 
 
-def test_without_a_choice_it_starts_at_the_measured_ceiling(tmp_path: Path) -> None:
+def test_without_a_choice_it_keeps_the_requested_window_above_the_old_ceiling(tmp_path: Path) -> None:
     rig = Rig({131072: 0.9, 65536: 0.966})
     setup, _ = _service(tmp_path, rig)
     _remember_ceiling(setup.config.data_dir, MEASURED)
 
-    assert setup.apply_tag(TAG, 131072)["ok"]
-    assert _tried(rig) == [(TAG, 36864)]
+    result = setup.apply_tag(TAG, 131072)
+    assert result["ok"] and result["spill"]["gpu_share"] == 0.9
+    assert _tried(rig) == [(TAG, 131072)]
+    assert read_selection(setup.config.data_dir)["num_ctx"] == 131072
 
 
 def test_a_rung_measured_as_failing_is_not_tried_again(tmp_path: Path) -> None:

@@ -573,6 +573,7 @@ export interface BrowserFrame {
 
 /** 브라우저 무대의 한 장(`/v1/browser/live`). 새 장이 없으면 `blob` 이 null 이고 상태만 온다. */
 export interface LiveFrame {
+  generation?: string;
   blob: Blob | null;
   seq: number;
   /** 크롬 화면의 CSS 픽셀 크기 — 입력 좌표를 이 비율로 보낸다. */
@@ -597,6 +598,7 @@ export interface LiveTab {
 }
 
 export interface LiveState {
+  generation?: string;
   url: string;
   title: string;
   loading: boolean;
@@ -620,12 +622,12 @@ export interface LiveSelect {
 }
 
 /** 무대에서 사람이 한 입력 하나. 좌표는 크롬 화면 기준 0..1. */
-export type LiveInputEvent =
+export type LiveInputEvent = { generation?: string } & (
   | { kind: "mouse"; type: "down" | "up" | "move"; x: number; y: number; button: "left" | "right" | "middle" | "none"; clickCount?: number; ctrl?: boolean; shift?: boolean; alt?: boolean; meta?: boolean; fw?: number; fh?: number }
   | { kind: "wheel"; x: number; y: number; dx: number; dy: number; ctrl?: boolean; shift?: boolean; fw?: number; fh?: number }
   | { kind: "key"; type: "down" | "up"; key: string; code: string; keyCode: number; ctrl?: boolean; shift?: boolean; alt?: boolean; meta?: boolean }
   | { kind: "text"; text: string }
-  | { kind: "select"; index: number };
+  | { kind: "select"; index: number });
 
 export interface ScheduleList {
   action: string;
@@ -718,6 +720,27 @@ export interface SelfHealResult {
   fixed?: boolean;
   why?: string;
   error?: string;
+  healer?: string;
+  /** 「Ollama 고치기」가 한 일 — 고치기 전 · 뒤 판, 다시 받았나(12-10). */
+  detail?: { version_before?: string; version_after?: string; downloaded?: boolean; phase?: string; install_error?: string };
+}
+
+/** 「Ollama 고치기」를 누르기 전에 보일 것(12-10) — 다시 받나 · 크기(모르면 0) · 지금 판 → 받을 판(모르면 빈칸). */
+export interface SelfHealPlan {
+  action: string;
+  downloads?: boolean;
+  current_version?: string;
+  next_version?: string;
+  download_bytes?: number;
+}
+
+/** 고치는 동안의 진행(설치기 상태의 `install` 칸). */
+export interface SelfHealProgress {
+  phase?: string;
+  received?: number;
+  total?: number;
+  version?: string;
+  error?: string;
 }
 
 /** 「쓰는 법」 쇼 (2026-10-27 · 백엔드 `usage_show.status`). 마법사를 마친 사람 중 아직 안 본 사람에게만 `show: true`. */
@@ -765,7 +788,7 @@ export interface WhatsNewImage {
 /** 영상 대신 앱의 진짜 화면 조각을 예시 데이터로 움직이는 장면(2026-10-26). 이름은 백엔드 `whats_new.SHOW_SCENES` 와 같다. */
 export interface WhatsNewShow {
   kind: "show";
-  scene: "claude-hands" | "deck-build" | "pptx-fonts" | "recipe-learn" | "smart-fast" | "notify";
+  scene: "claude-hands" | "deck-build" | "pptx-fonts" | "recipe-learn" | "smart-fast" | "notify" | "free-start" | "claude-picks-place";
 }
 
 /** 「쓰는 법」 쇼의 장면(2026-10-27). 글은 화면(`UsageShow.tsx`)이 갖고 있어 백엔드의 `SHOW_SCENES` 에는 없다. */

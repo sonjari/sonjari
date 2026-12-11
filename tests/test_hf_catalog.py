@@ -41,11 +41,12 @@ def _catalog(fail: bool = False) -> HfCatalog:
     return HfCatalog(fetch=fetch)
 
 
-def test_search_keeps_only_models_that_can_work_and_fit() -> None:
+def test_search_keeps_models_with_tools_even_when_vram_is_small() -> None:
     found = _catalog().search("qwen", 14.9)
     assert found["ok"]
-    assert [m["repo"] for m in found["models"]] == ["unsloth/Qwen3.8-27B-GGUF"]
-    assert found["hidden"] == {"no_tools": 1, "too_big": 1}
+    assert [m["repo"] for m in found["models"]] == ["unsloth/Qwen3.8-27B-GGUF", "big/Huge-235B-GGUF"]
+    assert found["hidden"] == {"no_tools": 1, "too_big": 0}
+    assert found["models"][1]["best_bits"] == 0
     model = found["models"][0]
     assert model["best_bits"] == 3 and model["params_b"] == 27.3 and model["vision"] is True
 

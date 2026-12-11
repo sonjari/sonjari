@@ -93,6 +93,17 @@ def current(config: Any) -> str:
     return place if place in PLACES else "home_pc"
 
 
+def runs_elsewhere(config: Any) -> bool:
+    """모델이 **이 기기가 아니라 짝지은 집 PC 에서** 도는가 (12-07 대표 「서버가 원격이냐 자기 PC 냐를 따져서」).
+
+    그러면 이 기기의 그래픽카드 · 메모리로 모델 사정을 말하면 틀린다 — 판정은 집 PC 가 알려 준 것(`/api/ps`)으로 한다.
+    역할과 자리를 둘 다 본다(`current` 는 파일이 없으면 home_pc 라, 자리만 보면 PC 본체도 「원격」이 된다).
+    """
+    if str(getattr(config, "jarvis_role", "")).lower() != "satellite":
+        return False
+    return current(config) == "home_pc"
+
+
 def apply(config: Any) -> str:
     """지금 자리를 설정에 얹는다(기동 때와 바꿀 때 같은 함수). 얹은 자리를 돌려준다."""
     remember_home(config)

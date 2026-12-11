@@ -1,20 +1,4 @@
-"""창이 새면 같은 모델을 **한 칸 줄여** 다시 잰다 — 3.6 교체 거절 (2026-09-29 밤).
-
-## 무슨 일이 있었나
-
-대표가 모델 고르개에서 3.8 27B → 3.6 35B 로 바꾸자 「그래픽카드에 다 올라가지 않아 바꾸지 않았습니다」.
-Ollama 로그: 3.6 을 `-c 131072`(128K)로 올려 40초 → 0.08초짜리 요청(keep_alive 0)으로 내림 → 아무 모델도 없음.
-대표는 「손자리가 모델을 올렸다 내렸다 난리」로 봤다.
-
-고르개는 카탈로그의 `largest_fitting_ctx`(VRAM 표 **추정**으로 128K)를 보냈다. 이 PC 에서 3.6·128K 는
-7.5% 가 CPU 로 샌다(09-23 실측). `_measure_and_save` 는 새면 **작은 모델**로만 넘어갔고, 3.6 엔 작은 모델
-목록이 없어 곧장 거절했다. 64K 면 다 올라가는데 재 보지도 않았다.
-
-## 규칙 (대표 09-29: 「새면 그 전 단계로」)
-
-32K 보다 큰 창이 새면 같은 모델을 128K → 64K → 32K 로 한 칸씩 내려 잰다.
-32K 이하에서 새면 예전 그대로 — 창을 더 깎기 전에 작은 모델을 32K 에서 잰다(8GB 노트북 규칙).
-"""
+"""Keep the selected window when Ollama can generate with a CPU spill."""
 from pathlib import Path
 
 from alture_jarvis.config import JarvisConfig
@@ -61,22 +45,22 @@ def _tried(rig):
     return [(c["model"], c["options"]["num_ctx"]) for c in rig.calls if c.get("prompt") and c.get("keep_alive") != 0]
 
 
-def test_128k_spills_so_the_same_model_is_tried_at_64k(tmp_path: Path) -> None:
+def test_128k_spills_and_keeps_the_selected_window(tmp_path: Path) -> None:
     rig = Rig({131072: 0.925, 65536: 1.0})
     setup, _ = _service(tmp_path, rig)
     result = setup.apply_tag("qwen3.6:35b-a3b", 131072)
     assert result["ok"], result
     saved = read_selection(setup.config.data_dir)
-    assert (saved["chat_model"], saved["num_ctx"]) == ("qwen3.6:35b-a3b", 65536)
-    assert _tried(rig) == [("qwen3.6:35b-a3b", 131072), ("qwen3.6:35b-a3b", 65536)]
-    assert any("64K" in w for w in result.get("warnings") or []), result.get("warnings")
+    assert (saved["chat_model"], saved["num_ctx"]) == ("qwen3.6:35b-a3b", 131072)
+    assert _tried(rig) == [("qwen3.6:35b-a3b", 131072)]
+    assert result["spill"]["gpu_share"] == 0.925
 
 
-def test_it_keeps_stepping_down_to_32k(tmp_path: Path) -> None:
+def test_fully_offloaded_smaller_windows_do_not_replace_the_requested_window(tmp_path: Path) -> None:
     rig = Rig({131072: 0.8, 65536: 0.95, 32768: 1.0})
     setup, _ = _service(tmp_path, rig)
     assert setup.apply_tag("qwen3.6:35b-a3b", 131072)["ok"]
-    assert read_selection(setup.config.data_dir)["num_ctx"] == 32768
+    assert read_selection(setup.config.data_dir)["num_ctx"] == 131072
 
 
 def test_a_fitting_window_is_not_touched(tmp_path: Path) -> None:
@@ -86,13 +70,13 @@ def test_a_fitting_window_is_not_touched(tmp_path: Path) -> None:
     assert _tried(rig) == [("qwen3.6:35b-a3b", 65536)]
 
 
-def test_nothing_fits_keeps_the_previous_model(tmp_path: Path) -> None:
+def test_heavy_cpu_spill_still_applies_the_requested_model(tmp_path: Path) -> None:
     rig = Rig({131072: 0.5, 65536: 0.6, 32768: 0.7})
     setup, events = _service(tmp_path, rig)
     result = setup.apply_tag("qwen3.6:35b-a3b", 131072)
-    assert not result["ok"] and result["error"] == "model_not_fully_on_gpu"
-    assert read_selection(setup.config.data_dir) is None
-    assert not any(e == "setup_model_applied" for e, _ in events)
+    assert result["ok"] and result["spill"]["gpu_share"] == 0.5
+    assert read_selection(setup.config.data_dir)["chat_model"] == "qwen3.6:35b-a3b"
+    assert any(e == "setup_model_applied" for e, _ in events)
 
 
 def test_a_failed_switch_warms_the_previous_model_back(tmp_path: Path) -> None:
@@ -101,7 +85,14 @@ def test_a_failed_switch_warms_the_previous_model_back(tmp_path: Path) -> None:
 
     rig = Rig({131072: 0.5, 65536: 0.6, 32768: 0.7})
     setup, _ = _service(tmp_path, rig)
-    assert not setup.apply_tag("qwen3.6:35b-a3b", 131072)["ok"]
+    def no_memory(url, body, timeout):
+        if body.get("prompt"):
+            raise RuntimeError("model requires more system memory than is available")
+        return rig.post(url, body, timeout)
+
+    setup._post = no_memory
+    assert setup.apply_tag("qwen3.6:35b-a3b", 131072)["error"] == "model_out_of_memory"
+
     for thread in threading.enumerate():
         if thread.name == "setup-rewarm-previous":
             thread.join(5)

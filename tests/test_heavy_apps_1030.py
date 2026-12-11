@@ -1,7 +1,7 @@
 """그래픽카드를 같이 쓰는 무거운 작업 프로그램을 알아본다 (2026-10-30 대표).
 
 윈도우는 다른 프로그램이 쥔 카드 메모리를 잘 안 보여 준다(`nvidia-smi` 프로그램별 사용량 `[N/A]`). 그래서 숫자 대신
-「켜져 있음」(판 시작 → 빠른 모델로)과 「깔려 있음」(마법사 → 같이 받아 두기)을 본다. 16GB 이하 카드에서만.
+「켜져 있음」(판 시작 → 프로그램 이름을 알림)과 「깔려 있음」(마법사 → 함께 받을 모델 안내)을 본다. 16GB 이하 카드에서만.
 """
 from __future__ import annotations
 
@@ -69,36 +69,47 @@ def _agent(tmp_path: Path, *, card_gb: float, busy: list[str], outcome: dict | N
     return agent, calls
 
 
-def _audits(agent: BrowserAgent) -> list:
-    return [row for row in agent.store.list_audit(limit=50) if row.get("event") == "agent_model_spill"] \
-        if hasattr(agent.store, "list_audit") else []
+def _spill_events(agent: BrowserAgent) -> list[dict[str, Any]]:
+    return [event.payload for event in agent.events.get_since(0, 100) if event.event == "agent_model_spill"]
 
 
-def test_a_heavy_app_on_a_16gb_card_switches_even_when_the_numbers_look_fine(tmp_path: Path) -> None:
+def test_a_heavy_app_on_a_16gb_card_is_named_without_switching(tmp_path: Path) -> None:
     agent, calls = _agent(tmp_path, card_gb=16.0, busy=["3ds Max"],
                           outcome={"action": "switched", "from": "swift", "to": "qwen3.6"})
     agent._warn_if_model_spills(agent.__dict__["_job"], "chat")
-    assert len(calls) == 1 and calls[0]["heavy_running"] == ["3ds Max"]
+    assert calls == []
+    assert [payload["heavy_running"] for payload in _spill_events(agent)] == [["3ds Max"]]
 
 
 def test_no_heavy_app_and_fine_numbers_means_nothing_happens(tmp_path: Path) -> None:
     agent, calls = _agent(tmp_path, card_gb=16.0, busy=[], outcome={"action": "switched"})
     agent._warn_if_model_spills(agent.__dict__["_job"], "chat")
     assert calls == []
+    assert _spill_events(agent) == []
 
 
 def test_a_24gb_card_is_left_alone_with_a_heavy_app_open(tmp_path: Path) -> None:
     agent, calls = _agent(tmp_path, card_gb=24.0, busy=["3ds Max"], outcome={"action": "switched"})
     agent._warn_if_model_spills(agent.__dict__["_job"], "chat")
     assert calls == []
+    assert _spill_events(agent) == []
 
 
-def test_already_on_the_fast_model_does_not_warn_every_job(tmp_path: Path) -> None:
+def test_the_same_open_app_does_not_warn_every_job_without_measured_pressure(tmp_path: Path) -> None:
     agent, calls = _agent(tmp_path, card_gb=16.0, busy=["Unity"], outcome={"action": "none", "why": "already_fast"})
-    seen: list = []
-    agent.events.publish = lambda name, payload: seen.append(name)  # type: ignore[method-assign]
     agent._warn_if_model_spills(agent.__dict__["_job"], "chat")
-    assert len(calls) == 1 and "agent_model_spill" not in seen
+    next_job = agent.store.create_job("chat", "일", {"prompt": "y", "origin": "workspace"})["id"]
+    agent._warn_if_model_spills(next_job, "chat")
+    assert [payload["job_id"] for payload in _spill_events(agent)] == [agent.__dict__["_job"]]
+    assert agent._model_spill[next_job]["heavy_running"] == ["Unity"]
+
+    # 실제 넘침이 새로 보이면 같은 앱을 앞에서 알렸어도 경고한다.
+    facts = agent._gpu_facts()
+    agent._gpu_facts = lambda role="chat": {**facts, "gpu_share": .6}
+    agent._warn_if_model_spills(next_job, "chat")
+    assert _spill_events(agent)[-1]["gpu_share"] == .6
+    assert len(_spill_events(agent)) == 2
+    assert calls == []
 
 
 def test_the_warning_names_the_app() -> None:

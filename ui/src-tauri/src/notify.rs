@@ -155,7 +155,7 @@ pub fn hero_name(tone: Tone, english: bool) -> String {
 pub fn art_for(tone: Tone, english: bool) -> (Option<String>, Option<String>) {
     let packaged = crate::package::status().packaged;
     let exe_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
-    let manifest = option_env!("CARGO_MANIFEST_DIR").map(PathBuf::from);
+    let manifest = option_env!("SONJARI_NOTIFY_SOURCE_DIR").map(PathBuf::from);
     let exists = |path: &Path| path.is_file();
     let hero_rel = hero_name(tone, english);
     let hero = resolve_art(packaged, &hero_rel, &hero_rel, exe_dir.as_deref(), manifest.as_deref(), &exists);
@@ -193,7 +193,7 @@ mod imp {
             use std::os::windows::process::CommandExt;
             let key = format!(r"HKCU\Software\Classes\AppUserModelId\{BRANDED_AUMID}");
             let exe_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
-            let manifest = option_env!("CARGO_MANIFEST_DIR").map(PathBuf::from);
+            let manifest = option_env!("SONJARI_NOTIFY_SOURCE_DIR").map(PathBuf::from);
             let icon = find_dev_file("128x128.png", exe_dir.as_deref(), manifest.as_deref(), &|path: &Path| path.is_file());
             let add = |name: &str, value: &str| -> bool {
                 std::process::Command::new("reg")

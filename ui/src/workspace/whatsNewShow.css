@@ -200,3 +200,81 @@
 .wns-toast-buttons { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; margin-top: 2px; }
 .wns-toast-buttons span { padding: 5px 0; border-radius: 4px; background: #2d2d2d; color: #f3f3f3; font-size: 12px; text-align: center; }
 @media (prefers-reduced-motion: reduce) { .wns-toast { animation: none; } }
+
+/* ── ⑦ 무료로 시작 (12-07) — 모델 칩이 바뀌고, 일 하나가 흘러 표가 나온다. 새 색 없음 ───────────── */
+.wns-free { height: 100%; display: flex; flex-direction: column; background: rgb(var(--surface-2)); }
+.wns-free-bar { display: flex; align-items: center; gap: 10px; padding: 12px 20px; border-bottom: 1px solid rgb(var(--line)); color: rgb(var(--text-4)); font-size: var(--fs-1); }
+/* 칩 — 두 모습을 한 칸에 겹쳐 둔다(너비 고정). 무료가 되면 손자리의 색이 번진다. */
+.wns-modelchip { display: inline-grid; align-items: center; border: 1px solid rgb(var(--line)); border-radius: var(--r-pill); background: rgb(var(--surface-3));
+  font-size: var(--fs-2); transition: border-color var(--t-stage) var(--ease), box-shadow var(--t-stage) var(--ease), background var(--t-stage) var(--ease); }
+.wns-modelchip > span { grid-area: 1 / 1; display: inline-flex; align-items: center; gap: 7px; padding: 4px 13px; white-space: nowrap;
+  transition: opacity var(--t-move) var(--ease), transform var(--t-move) var(--ease); }
+.wns-modelchip-a { color: rgb(var(--text-2)); font-family: var(--font-mono); }
+.wns-modelchip-b { color: rgb(var(--text-1)); opacity: 0; transform: translateY(5px); }
+.wns-modelchip.is-free { border-color: rgb(var(--brand) / .7); background: rgb(var(--brand-dim) / .28); box-shadow: 0 0 0 4px rgb(var(--brand) / .10); }
+.wns-modelchip.is-free .wns-modelchip-a { opacity: 0; transform: translateY(-5px); }
+.wns-modelchip.is-free .wns-modelchip-b { opacity: 1; transform: none; }
+.wns-modelchip-b svg { color: rgb(var(--brand-bright)); }
+
+.wns-free-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 32px; padding: 14px 28px 6px; align-items: center; }
+.wns-free-chat { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.wns-free-task { align-self: stretch; max-width: none; padding: 12px 16px; font-size: 15px; font-weight: var(--fw-mid); }
+.wns-free .wns-steps { gap: 8px; }
+.wns-free .wns-steps li { font-size: 15px; padding: 7px 12px; }
+.wns-word { display: inline; }
+.wns-word.is-typing { animation: wns-word 260ms var(--ease) both; }
+@keyframes wns-word { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+.wns-free .wns-steps li.is-wait { visibility: hidden; }  /* 걸음은 시작될 때 한 줄씩 나타난다 */
+.wns-free .wns-steps li.is-on { animation: wns-step-in 300ms var(--ease) both; }
+@keyframes wns-step-in { from { opacity: 0; transform: translateX(-6px); } to { opacity: 1; transform: none; } }
+
+.wns-free-result { align-self: center; min-width: 0; padding: 16px 20px 8px; border: 1px solid rgb(var(--line)); border-radius: var(--r-2); background: rgb(var(--surface-3));
+  border-style: dashed; opacity: .4; transition: opacity var(--t-enter) var(--ease), border-color var(--t-enter) var(--ease); }  /* 자리만 흐리게 — 표가 서면 찬다 */
+.wns-free-result.is-on { opacity: 1; border-style: solid; }
+.wns-free-result-head { margin: 0 0 6px; display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.wns-free-result-head b { color: rgb(var(--text-1)); font-size: 18px; font-weight: var(--fw-mid); }
+.wns-free-result-head span { display: inline-flex; align-items: center; gap: 5px; color: rgb(var(--text-4)); font-size: var(--fs-1); }
+.wns-free-result dl { margin: 0; }
+.wns-free-result dl > div { display: flex; justify-content: space-between; gap: 14px; padding: 12px 0; border-top: 1px solid rgb(var(--line));
+  opacity: 0; transform: translateY(4px); transition: opacity var(--t-enter) var(--ease), transform var(--t-enter) var(--ease); }
+.wns-free-result.is-on dl > div { opacity: 1; transform: none; }
+.wns-free-result dt { color: rgb(var(--text-4)); font-size: 15px; }
+.wns-free-result dd { margin: 0; color: rgb(var(--text-1)); font-size: 15px; font-weight: var(--fw-mid); font-variant-numeric: tabular-nums; text-align: right; }
+
+.wns-free-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 24px 12px; }
+.wns-free-foot small { color: rgb(var(--text-5)); font-size: var(--fs-1); }
+.wns-free-cost { margin: 0; display: inline-flex; align-items: center; gap: 8px; color: rgb(var(--ok-bright)); font-size: 18px;
+  font-weight: var(--fw-bold); font-variant-numeric: tabular-nums; opacity: 0; transform: translateY(6px); transition: opacity var(--t-enter) var(--ease), transform var(--t-enter) var(--ease); }
+.wns-free-cost.is-on { opacity: 1; transform: none; }
+
+/* ── ⑧ 클로드가 자리를 고른다 (12-07) — ①의 두 칸을 그대로 쓰고, 맡기는 줄에 model 선택이 보인다 ─────── */
+.wns-call { margin-top: 6px; padding: 14px 16px; display: flex; flex-direction: column; gap: 11px; border: 1px solid rgb(var(--origin-claude) / .45); border-radius: var(--r-2);
+  background: rgb(var(--origin-claude) / .07); font-size: var(--fs-2); opacity: 0; transform: translateY(6px); transition: opacity var(--t-enter) var(--ease), transform var(--t-enter) var(--ease); }
+.wns-call.is-on { opacity: 1; transform: none; }
+.wns-call p { margin: 0; }
+.wns-call-name { display: flex; align-items: center; gap: 6px; color: rgb(var(--origin-claude)); font-family: var(--font-mono); font-size: var(--fs-2); }
+.wns-call-row { display: flex; align-items: center; gap: 10px; color: rgb(var(--text-2)); line-height: 1.4; }
+.wns-call-row code { flex: none; width: 3.2em; color: rgb(var(--text-4)); font-family: var(--font-mono); }
+.wns-call-model { opacity: 0; transition: opacity var(--t-enter) var(--ease); }
+.wns-call-model.is-on { opacity: 1; }
+.wns-opts { display: inline-flex; gap: 8px; }
+.wns-opt { display: inline-flex; align-items: baseline; gap: 6px; padding: 3px 9px; border: 1px solid rgb(var(--line)); border-radius: var(--r-1); font-family: var(--font-mono); font-weight: var(--fw-mid);
+  color: rgb(var(--text-3)); transition: opacity var(--t-move) var(--ease), border-color var(--t-move) var(--ease), background var(--t-move) var(--ease), color var(--t-move) var(--ease), box-shadow var(--t-stage) var(--ease); }
+.wns-opt small { font-family: inherit; font-size: var(--fs-1); font-weight: normal; color: rgb(var(--text-4)); }
+.wns-call-model.is-chosen .wns-opt.is-local { opacity: .35; }
+.wns-call-model.is-chosen .wns-opt.is-free { color: rgb(var(--text-1)); border-color: rgb(var(--brand) / .75); background: rgb(var(--brand-dim) / .3); box-shadow: 0 0 0 4px rgb(var(--brand) / .10); }
+.wns-call-model.is-chosen .wns-opt.is-free small { color: rgb(var(--brand-bright)); }
+.wns-back { margin: auto 0 0; padding-top: 10px; display: flex; align-items: flex-start; gap: 8px; border-top: 1px dashed rgb(var(--line-strong)); color: rgb(var(--text-2)); font-size: var(--fs-2);
+  opacity: 0; transform: translateY(6px); transition: opacity var(--t-enter) var(--ease), transform var(--t-enter) var(--ease); }
+.wns-back.is-on { opacity: 1; transform: none; }
+.wns-back svg { margin-top: 2px; color: rgb(var(--ok)); }
+.wns-back small { display: block; margin-top: 2px; color: rgb(var(--ok-bright)); font-size: var(--fs-2); font-weight: var(--fw-mid); }
+.wns-pick-model { margin: 0; opacity: 0; transition: opacity var(--t-enter) var(--ease); }
+.wns-pick-model.is-on { opacity: 1; }
+.wns-pick .wns-modelchip { background: rgb(var(--machine-3)); }
+.wns-pick .wns-modelchip-b { color: rgb(var(--m-text-1)); }
+
+@media (prefers-reduced-motion: reduce) {
+  .wns-word.is-typing, .wns-free .wns-steps li.is-on { animation: none; }
+}
+@media (max-width: 720px) { .wns-free-body { grid-template-columns: minmax(0, 1fr); gap: 12px; } .wns-free-foot small { display: none; } }

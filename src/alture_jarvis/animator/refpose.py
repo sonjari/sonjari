@@ -133,13 +133,19 @@ def pick(speed: np.ndarray, n: int, kp: np.ndarray | None = None, w: int = 8, ga
             right = np.nanmax(speed[t + 1:t + 1 + w])
         cand.append((min(left, right) - b, t))
     picks: list[int] = []
-    for _d, t in sorted(cand, reverse=True):
-        if not all(abs(t - p) >= gap for p in picks):
-            continue
-        if kp is not None and any(np.nanmean(np.abs(pose_vec(kp[t + 1]) - pose_vec(kp[p + 1]))) < same for p in picks):
-            continue
-        picks.append(t)
-        if len(picks) >= n:
+    # 12-09: 흐르는 동작(봉술 영상)에선 「앞에 뽑은 것과 닮음」이 멈춘 순간 28개 중 21개를 뺐다 — 0.5초 떨어진 두 자세의
+    # 거리(중앙값 0.277)가 문턱 0.35 보다 작았다. 문턱을 그냥 낮추면 예전에 다 뽑히던 영상의 결과가 바뀐다 →
+    # 먼저 원래 문턱으로 뽑고, 모자랄 때만 문턱을 낮춰 「더 얹는다」(앞서 뽑힌 것은 그대로 · 바닥 = 원래의 절반).
+    for level in (same, same * 0.7, same * 0.5):
+        for _d, t in sorted(cand, reverse=True):
+            if len(picks) >= n:
+                break
+            if t in picks or not all(abs(t - p) >= gap for p in picks):
+                continue
+            if kp is not None and any(np.nanmean(np.abs(pose_vec(kp[t + 1]) - pose_vec(kp[p + 1]))) < level for p in picks):
+                continue
+            picks.append(t)
+        if len(picks) >= n or kp is None:
             break
     return sorted(picks)
 
@@ -268,9 +274,176 @@ def lift(sheet: dict[str, Any], parts: dict[str, Path], use: list[int] | None = 
         if box is None:
             poses.append({"no": p["no"], "missing": True})
             continue
-        k = p3(img, box)
+        k = p3(img, box, whole_body=True)
         poses.append({"no": p["no"], "joints": to_max(k[:, :3]).round(3).tolist(), "score": k[:, 3].round(3).tolist()})
     return poses
+
+
+def lift_range(source: Path, parts: dict[str, Path], start_sec: float, end_sec: float, stride: int = 1,
+               progress: Callable[[str], None] | None = None) -> dict[str, Any]:
+    """12-09: 구간의 **매 프레임** 3D 관절(키포즈 몇 장만으로는 사이가 비어 엉성했다 · 무기 · 발 · 몸 방향도 못 다뤘다).
+    돌려주는 것: 프레임마다 {sec, joints(맥스 눈금), score} · 사람을 못 찾은 프레임은 joints=None(뒤 단계가 앞뒤로 메운다)."""
+    det, p3 = pose_onnx.Detector(parts["det"]), pose_onnx.Pose3D(parts["pose3d"])
+    rows: list[dict[str, Any]] = []
+    t0 = time.time()
+    for count, (_i, sec, img) in enumerate(iter_frames(source, start_sec, end_sec, stride)):
+        if count >= MAX_FRAMES:
+            raise ValueError(f"too_long: 프레임이 {MAX_FRAMES} 장을 넘는다 — 동작 한 번 구간만 자르거나 stride=2")
+        box = pose_onnx.biggest(det(img))
+        if box is None:
+            rows.append({"sec": round(sec, 4), "joints": None, "score": None})
+        else:
+            k = p3(img, box, whole_body=True)
+            rows.append({"sec": round(sec, 4), "joints": to_max(k[:, :3]).round(4).tolist(), "score": k[:, 3].round(3).tolist()})
+        if progress and count % 30 == 0:
+            progress(f"3D 관절 읽는 중 {count}장")
+    return {"frames": rows, "seconds": round(time.time() - t0, 1)}
+
+
+#: (시작 관절, 끝 관절, 짝 마디) — 골반 · 어깨에서 바깥으로 이어 붙이는 순서(COCO 17점)
+LIMBS = [(11, 13, (12, 14)), (13, 15, (14, 16)), (12, 14, (11, 13)), (14, 16, (13, 15)),
+         (5, 7, (6, 8)), (7, 9, (8, 10)), (6, 8, (5, 7)), (8, 10, (7, 9))]
+
+
+def limb_depth(J: np.ndarray, *, pct: float = 90.0) -> np.ndarray:
+    """12-09 뼈 길이로 팔 · 다리 깊이 되살리기(현업 진단 「깊이감 구분이 힘들다」 · 실측 골반 폭 30~50 대 깊이 ±4).
+    화면 위치(x 가로 · z 위)는 믿고 깊이(y)만 다시 만든다: 뼈 길이는 변하지 않으므로 깊이 = √(L² − 화면 길이²).
+    L = 그 뼈의 (화면 길이 / 사람 크기) 상위 pct% × 그 프레임 크기(화면과 나란할 때가 실제 길이에 가장 가깝다 · 좌우 짝 중 긴 쪽).
+    앞 · 뒤 부호는 관절 모델 깊이의 부호, 그게 0 에 가까우면 앞 프레임 부호를 잇는다."""
+    J = J.copy()
+    n = len(J)
+    scr = lambda a, b: np.linalg.norm(J[:, b][:, [0, 2]] - J[:, a][:, [0, 2]], axis=1)
+    # 카메라가 다가가고 물러나 사람 크기가 프레임마다 바뀐다(봉술: 몸통 화면 길이 중앙 98 · 상위 5% 113) — 길이를 고정하면
+    # 작게 찍힌 프레임마다 다리가 카메라 쪽으로 꺾인 것으로 계산됐다. → 몸통 화면 길이를 ±15 프레임 중앙값으로 편 「크기」로 나눈 비율로.
+    torso = np.linalg.norm(((J[:, 5] + J[:, 6]) / 2 - (J[:, 11] + J[:, 12]) / 2)[:, [0, 2]], axis=1)
+    size = np.array([np.nanmedian(torso[max(0, i - 15):i + 16]) for i in range(n)])
+    size = np.maximum(size, 1e-6)
+    out = J.copy()
+    for a, b, (pa, pb) in LIMBS:
+        ratio = max(float(np.nanpercentile(scr(a, b) / size, pct)), float(np.nanpercentile(scr(pa, pb) / size, pct)))
+        L = ratio * size
+        d2 = scr(a, b)
+        dz = np.sqrt(np.maximum(L * L - d2 * d2, 0.0))
+        model = J[:, b, 1] - J[:, a, 1]
+        tiny = 0.15 * np.median(L)
+        sign = np.sign(model)
+        for i in range(n):
+            if abs(model[i]) < tiny or sign[i] == 0:
+                sign[i] = sign[i - 1] if i and sign[i - 1] != 0 else (np.sign(model[i]) or 1.0)
+        out[:, b, 1] = out[:, a, 1] + sign * dz
+    # 다리 부호는 해부학 규칙으로: 무릎은 뒤로 꺾이지 않는다. 관절 모델 깊이가 0 근처라 부호가 거의 무작위였다
+    # (봉술: 20° 넘게 굽은 무릎 245 중 27% 가 몸 뒤로). 허벅지 · 정강이 부호 네 조합 중 무릎이 몸 앞(위 × (오른 − 왼))에
+    # 오는 것만 남기고, 그중 관절 모델 부호와 가장 많이 맞는 것. 거의 펴진 다리(20° 아래)는 그대로.
+    up = np.array([0.0, 0.0, 1.0])
+    for h, kn, an in ((11, 13, 15), (12, 14, 16)):
+        for i in range(n):
+            k = out[i]
+            fwd = np.cross(up, k[12] - k[11])
+            nf = np.linalg.norm(fwd)
+            if nf < 1e-9:
+                continue
+            fwd /= nf
+            t_dz, s_dz = k[kn, 1] - k[h, 1], k[an, 1] - k[kn, 1]
+            m1, m2 = np.sign(J[i, kn, 1] - J[i, h, 1]), np.sign(J[i, an, 1] - J[i, kn, 1])
+            best = None
+            for s1 in (1.0, -1.0):
+                for s2 in (1.0, -1.0):
+                    knee = k[h].copy(); knee[1] = k[h, 1] + s1 * abs(t_dz); knee[[0, 2]] = k[kn, [0, 2]]
+                    ank = knee.copy(); ank[1] = knee[1] + s2 * abs(s_dz); ank[[0, 2]] = k[an, [0, 2]]
+                    tv, sv = knee - k[h], ank - knee
+                    c = np.dot(tv, sv) / (np.linalg.norm(tv) * np.linalg.norm(sv) + 1e-9)
+                    bent = np.degrees(np.arccos(np.clip(c, -1, 1))) >= 20
+                    ok = (not bent) or np.dot(knee - (k[h] + ank) / 2, fwd) >= 0
+                    score = (ok, (s1 == m1) + (s2 == m2))
+                    if best is None or score > best[0]:
+                        best = (score, knee[1], ank[1])
+            out[i, kn, 1], out[i, an, 1] = best[1], best[2]
+    return out
+
+
+def clean_track(frames: list[dict[str, Any]], *, sigma: float = 1.5, depth_from_length: bool = False) -> dict[str, Any]:
+    """12-09 매 프레임 관절 다듬기 — 봉술 영상 141프레임 실측: 몸 방향이 한 프레임에 160° · 178° 뒤집힘(관절 모델이 왼 · 오른 이름을
+    바꿔 붙임 · 사람은 1/30초에 180° 못 돈다) · 뼈 길이가 프레임마다 16~42% 흔들림(아래팔이 가장 심함).
+    ① 못 찾은 프레임은 앞뒤로 메우고 ② 시간 방향 가우스(sigma 프레임)로 펴고 ③ 몸 방향은 옆모습을 건너 잇는다(body_yaw).
+    방향만 쓰므로 크기는 맞추지 않는다."""
+    n = len(frames)
+    have = [f.get("joints") is not None for f in frames]
+    if sum(have) < 2:
+        raise ValueError("사람을 찾은 프레임이 둘도 안 된다 — 구간을 바꿔 달라")
+    joint_count = len(frames[have.index(True)]["joints"])
+    J = np.full((n, joint_count, 3), np.nan)
+    for i, f in enumerate(frames):
+        if have[i]:
+            joints = np.asarray(f["joints"], float)
+            if joints.shape != (joint_count, 3):
+                raise ValueError("프레임마다 관절 수 또는 좌표 모양이 다르다")
+            J[i] = joints
+    idx = np.arange(n)
+    good = np.array(have)
+    for j in range(joint_count):                               # ① 메우기(선형 · 끝은 가장 가까운 값)
+        for c in range(3):
+            J[~good, j, c] = np.interp(idx[~good], idx[good], J[good, j, c])
+    # (12-09 뺌) 「왼 ↔ 오른 이름 이어 붙이기」 — 봉술 실데이터에서 한 번도 안 걸렸고, 진짜로 반 바퀴 도는 합성 동작에선
+    # 15 프레임부터 전부 바꿔 몸을 되돌려 놓았다. 옆모습 뒤집힘은 이름이 아니라 깊이 문제였다(body_yaw 가 맡는다).
+    # 12-09 기본 끔: 뼈 길이 깊이는 펴진 다리까지 70~80° 로 접었다(봉술 1.33초 영상 2D 무릎 27° · 7° → 81° · 77°).
+    # 한 장씩 보는 방식의 한계 — 흐름 기반(설계 2 단계 시간 모델)으로 바꿀 때까지 시험용 선택으로만.
+    if depth_from_length:
+        J = limb_depth(J)
+    if sigma > 0:                                              # ② 시간 방향으로 펴기
+        r = max(1, int(round(sigma * 3)))
+        k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
+        k /= k.sum()
+        pad = np.concatenate([J[:1].repeat(r, 0), J, J[-1:].repeat(r, 0)], 0)
+        J = np.stack([np.tensordot(k, pad[i:i + 2 * r + 1], axes=(0, 0)) for i in range(n)], 0)
+    yaw, side = body_yaw(J)
+    return {"joints": J, "yaw": yaw, "side_view_frames": side, "filled": int(n - sum(have))}
+
+
+def body_yaw(J: np.ndarray, *, side_ratio: float = 0.35) -> tuple[list[float], list[int]]:
+    """몸이 보는 방향(골반 오른 - 왼 선의 수평 각 · 도) — 끊기지 않게 이은 값.
+    12-09 실측: 관절 모델은 골반의 깊이를 거의 0 으로 읽는다(폭 30~50 대 깊이 ±4). 사람이 돌아 옆모습을 지나면 골반 선이 깊이 쪽으로
+    돌지 못하고 길이가 0 을 지나 한 프레임에 160° · 178° 뒤집혔다. → 골반 폭이 평소(중앙값)의 side_ratio 배 아래인 「옆모습」
+    프레임은 방향을 믿지 않고, 앞뒤의 믿을 만한 방향 사이를 고르게 잇는다. 도는 쪽(+ / -)은 그 구간의 깊이 부호로 고른다."""
+    hip = J[:, 12] - J[:, 11]
+    w = np.linalg.norm(hip[:, :2], axis=1)
+    raw = np.degrees(np.arctan2(hip[:, 1], hip[:, 0]))
+    sure = w >= side_ratio * float(np.median(w))
+    n = len(J)
+    if not sure.any():
+        return [float(x) for x in raw], list(range(n))
+    yaw = np.full(n, np.nan)
+    idx = np.where(sure)[0]
+    yaw[idx] = np.degrees(np.unwrap(np.radians(raw[idx])))
+    i = 0
+    while i < n:
+        if sure[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and not sure[j]:
+            j += 1
+        a = yaw[i - 1] if i > 0 else None
+        b = yaw[j] if j < n else None
+        if a is None or b is None:
+            yaw[i:j] = b if a is None else a                 # 처음 · 끝의 옆모습은 가까운 믿을 만한 방향 그대로
+        else:
+            d = (b - a + 180.0) % 360.0 - 180.0
+            depth = float(np.mean(hip[i:j, 1]))
+            if abs(d) > 120.0 and abs(depth) > 1e-9:         # 옆모습을 지나 크게 돈다 — 가운데가 깊이 부호와 맞는 쪽으로
+                alt = d - 360.0 * np.sign(d)
+                mid = lambda dd: np.sin(np.radians(a + dd / 2))
+                if np.sign(mid(d)) != np.sign(depth) and np.sign(mid(alt)) == np.sign(depth):
+                    d = alt
+            shift = (a + d) - b                              # 뒤쪽 믿을 만한 값들을 이어지게 옮긴다
+            yaw[j:][sure[j:]] += shift
+            yaw[i:j] = a + d * (np.arange(1, j - i + 1) / (j - i + 1))
+        i = j
+    r = 6                                                    # 방향도 시간 방향으로 편다(sigma 2 프레임) — 도는 순간이 2~3 프레임에 몰리지 않게
+    k = np.exp(-0.5 * (np.arange(-r, r + 1) / 2.0) ** 2)
+    k /= k.sum()
+    pad = np.concatenate([np.repeat(yaw[:1], r), yaw, np.repeat(yaw[-1:], r)])
+    yaw = np.convolve(pad, k, mode="valid")
+    return [float(x) for x in yaw], [int(x) for x in np.where(~sure)[0]]
 
 
 _ALIGN_FN = r'''
@@ -536,6 +709,8 @@ def _worker(cmd: str) -> None:
         elif cmd == "lift":
             sheet = json.loads(Path(p["sheet"]).read_text(encoding="utf-8"))
             res = lift(sheet, need, p.get("use"))
+        elif cmd == "lift_range":
+            res = lift_range(Path(p["source"]), need, float(p["start_sec"]), float(p["end_sec"]), int(p.get("stride") or 1))
         else:
             raise ValueError(f"unknown: {cmd}")
         print(json.dumps({"ok": True, "result": res}, ensure_ascii=False))

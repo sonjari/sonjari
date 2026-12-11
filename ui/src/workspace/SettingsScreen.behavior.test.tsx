@@ -158,3 +158,22 @@ it('일반 구역에 「윈도우 알림 받기」 스위치가 있고 기본은
   window.localStorage.removeItem('sonjari.notify_enabled');
 });
 
+
+it('Ctrl+F로 고급 설정을 찾아 펼치고 입력 중인 값을 유지한다', async () => {
+  view.settings.push({ ...row('pack_files_dir', 'str', ''), label: '팩 파일 자리' });
+  await render();
+  await edit('user_label', '새 호칭');
+  const search = container.querySelector<HTMLInputElement>('input[type=search]')!;
+  await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true })));
+  expect(document.activeElement).toBe(search);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, '팩 파일');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(container.querySelectorAll('nav button')).toHaveLength(1);
+  await click(container.querySelector('nav button')!);
+  expect(input('pack_files_dir').closest('details')?.open).toBe(true);
+  expect(document.activeElement).toBe(input('pack_files_dir'));
+  expect(input('user_label').value).toBe('새 호칭');
+  expect(client.patchSettings).not.toHaveBeenCalled();
+});

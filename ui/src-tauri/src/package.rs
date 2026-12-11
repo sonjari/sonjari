@@ -10,7 +10,9 @@
 use serde::Serialize;
 use std::{
     env,
+    io,
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 /// 매니페스트 `desktop:StartupTask TaskId` 와 같은 값이어야 한다(packaging/msix/AppxManifest).
@@ -98,11 +100,46 @@ pub fn startup_task(_enable: Option<bool>) -> StartupState {
     StartupState { state: "unpackaged".into(), detail: String::new() }
 }
 
-/// 설치 파일에 같이 실린 파이썬 백엔드(`<exe 폴더>\backend\python\python.exe`). 개발·사설 설치에는 없다.
-pub fn bundled_python() -> Option<PathBuf> {
+static BACKEND_START_FAILURE: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn backend_start_failure() -> Option<String> {
+    BACKEND_START_FAILURE.lock().ok()?.clone()
+}
+
+pub fn clear_backend_start_failure() {
+    if let Ok(mut failure) = BACKEND_START_FAILURE.lock() {
+        *failure = None;
+    }
+}
+
+fn report_backend_start_failure(kind: &str, code: Option<i32>) {
+    if let Ok(mut failure) = BACKEND_START_FAILURE.lock() {
+        let path = start_log_path().map_or_else(String::new, |p| visible_log_path(&p).display().to_string());
+        *failure = Some(format!("SONJARI_BACKEND_START\n{kind}\n{path}\n{}", code.map_or_else(String::new, |n| n.to_string())));
+    }
+}
+
+fn spawn_error_kind(error: &io::Error) -> &str {
+    match (error.kind(), error.raw_os_error()) {
+        (io::ErrorKind::PermissionDenied, _) | (_, Some(225 | 226 | 1260)) => "denied",
+        (io::ErrorKind::NotFound, _) => "missing",
+        _ => "launch",
+    }
+}
+
+pub fn backend_child_exited(child: &mut std::process::Child) -> bool {
+    if let Ok(Some(status)) = child.try_wait() {
+        report_backend_start_failure("exited", status.code());
+        return true;
+    }
+    false
+}
+
+/// 설치 파일에 같이 실린 파이썬 백엔드의 경로. 파일이 없을 때도 패키지 안에서는 기동 실패로 기록한다.
+fn bundled_python() -> Option<PathBuf> {
     let exe = env::current_exe().ok()?;
     let python = exe.parent()?.join("backend").join("python").join("python.exe");
-    python.is_file().then_some(python)
+    (status().packaged || python.is_file()).then_some(python)
 }
 
 pub fn port_of(base_url: &str) -> Option<u16> {
@@ -120,7 +157,7 @@ pub fn backend_answers(base_url: &str) -> bool {
 
 /// 동봉 백엔드를 켠다. 이미 누가 그 포트에서 답하면(사설 설치·개발) 아무것도 안 한다.
 /// 패키지 **안** 실행 파일의 자식이라 화면과 같은 파일 보기를 갖는다(MSIX 실측).
-pub fn start_bundled_backend(base_url: &str) -> Option<std::process::Child> {
+pub fn start_bundled_backend(base_url: &str, can_start: impl FnOnce() -> bool) -> Option<std::process::Child> {
     let python = bundled_python()?;
     if backend_answers(base_url) {
         return None;
@@ -135,7 +172,16 @@ pub fn start_bundled_backend(base_url: &str) -> Option<std::process::Child> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000);
     }
-    command.spawn().ok()
+    if !can_start() {
+        return None;
+    }
+    match command.spawn() {
+        Ok(child) => Some(child),
+        Err(error) => {
+            report_backend_start_failure(spawn_error_kind(&error), error.raw_os_error());
+            None
+        }
+    }
 }
 
 fn bundled_backend_command(python: &Path) -> Option<std::process::Command> {
@@ -169,10 +215,29 @@ pub fn runtime_dir(local_app_data: &Path) -> PathBuf {
 
 /// 동봉 백엔드 시작 로그 — `<앱 데이터>\logs\backend_start.log`(백엔드 기본 런타임 자리와 같다).
 fn start_log() -> Option<std::process::Stdio> {
-    let dir = runtime_dir(&PathBuf::from(env::var_os("LOCALAPPDATA")?)).join("logs");
-    std::fs::create_dir_all(&dir).ok()?;
-    let file = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("backend_start.log")).ok()?;
+    let path = start_log_path()?;
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(path).ok()?;
     Some(std::process::Stdio::from(file))
+}
+
+fn start_log_path() -> Option<PathBuf> {
+    Some(runtime_dir(&PathBuf::from(env::var_os("LOCALAPPDATA")?)).join("logs").join("backend_start.log"))
+}
+
+fn visible_log_path(path: &Path) -> PathBuf {
+    let full = package_full_name();
+    if let (Some((name, rest)), Some(local)) = (full.split_once('_'), env::var_os("LOCALAPPDATA")) {
+        let local = PathBuf::from(local);
+        if let (Some((_, publisher)), Ok(relative)) = (rest.rsplit_once('_'), path.strip_prefix(&local)) {
+            let private = local.join("Packages").join(format!("{name}_{publisher}"))
+                .join("LocalCache").join("Local").join(relative);
+            if private.is_file() || !path.exists() {
+                return private;
+            }
+        }
+    }
+    path.to_path_buf()
 }
 
 /// 백엔드 데이터 폴더. 토큰 파일이 사는 곳과 같다 — 둘을 따로 추측하면 갈린다.
@@ -212,6 +277,15 @@ mod tests {
         let message = port_taken_message("http://127.0.0.1:8091");
         assert!(message.contains("8091"));
         assert!(!message.contains("os error"), "화면이 90초를 헛기다리면 안 된다");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn maps_windows_launch_errors() {
+        assert_eq!(spawn_error_kind(&io::Error::from_raw_os_error(2)), "missing");
+        for code in [5, 225, 226, 1260] {
+            assert_eq!(spawn_error_kind(&io::Error::from_raw_os_error(code)), "denied");
+        }
     }
 
     #[test]

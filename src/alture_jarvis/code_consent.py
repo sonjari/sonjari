@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 import hashlib
+import os
 from pathlib import Path
 import time
 
@@ -12,6 +13,7 @@ from .permissions import mode_of
 FILE_ACTIONS = frozenset({"local_write_file", "local_apply_edit", "local_delete_file"})
 COMMAND = "local_run_project_command"
 SCOPED_ACTIONS = FILE_ACTIONS | {COMMAND}
+_SCRIPT_SUFFIXES = {"python": frozenset({".py"}), "node": frozenset({".js", ".mjs", ".cjs"})}
 active = ContextVar("delegated_code_consent", default=None)
 baseline_check = ContextVar("delegated_baseline_check", default=None)
 
@@ -54,12 +56,35 @@ class Grant:
         call = {**args, "__job_id": job}
         if name == COMMAND:
             path = tools._resolve_workspace_path({**call, "path": args.get("path") or str(root)}, write=True)
-            return (path == root and not args.get("intermediate") and self.scope["command"]
-                    == tools.check_project_command(args.get("command"), root=root))
+            if path != root or args.get("intermediate"):
+                return False
+            display, executable = tools._checked_project_invocation(args.get("command"), root=root)
+            return self.permits_project_command(tools, args, root, display, executable)
         if name not in self.scope["file_actions"]:
             return False
         target = tools._resolve_mutation_path(call, must_exist=False, allow_folder=name == "local_delete_file")
         return target.resolve().is_relative_to(root) and target != root
+
+    def permits_project_command(self, tools, args, root, display, executable):
+        if args.get("intermediate"):
+            return False
+        if display == self.scope["command"]:
+            return True
+        family = self.scope.get("script_interpreter")
+        if not family or args.get("__declared_check") or tools.project_command_interpreter(display) != family:
+            return False
+        # 윈도우 배치 파일은 shell=False 여도 셸이 인자를 해석할 수 있다.
+        if os.name == "nt" and Path(executable[0]).suffix.lower() in {".bat", ".cmd"}:
+            return False
+        suffixes = _SCRIPT_SUFFIXES[family]
+        if len(display) < 2 or display[1].startswith("-") or Path(display[1]).suffix.lower() not in suffixes:
+            return False
+        script = Path(executable[1])
+        try:
+            return (script.is_relative_to(root) and script.suffix.lower() in suffixes
+                    and script.resolve(strict=True) == script and script.is_file())
+        except (OSError, RuntimeError, ValueError):
+            return False
 
 
 def validate(tools, folder, check):
@@ -106,6 +131,11 @@ def delegated_job(runtime, job):
     if legacy:
         scope["prepared_id"] = identity(workspace)
     state = runtime.store.delegated_workspace(job_id)
+    # 이전 판의 동의에는 스크립트 범위가 없었다. 재개할 때 그 범위를 바꾸지 않는다.
+    if not legacy and (not state or "script_interpreter" in state["scope"]):
+        interpreter = runtime.local_computer.project_command_interpreter(argv)
+        if interpreter:
+            scope["script_interpreter"] = interpreter
     if state and (state["scope"] != scope or identity(workspace) != state["workspace_id"]
                   or identity(tree) != state["worktree_id"] or not delegated_branch.registered_tree(top, tree, branch)):
         raise PermissionError("delegated_scope_changed")

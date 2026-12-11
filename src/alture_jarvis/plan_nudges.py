@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from heapq import nsmallest
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 from zlib import crc32
 import re
 
@@ -917,6 +917,9 @@ def _page_named_in(request: str, url: str) -> bool:
         return True
     path = key.partition("/")[2].split("?", 1)[0]
     name = next((part for part in reversed(path.split("/")) if part), "")
+    # ★ 12-08 맥 판 4bf4aada: 위키 주소 끝 이름이 `%EB%8C%80…`(「대구광역시」)로 인코딩돼 요청 글과 안 맞았다 → 대구 열기 7번이
+    #   차례 문에 막혀 엑셀을 못 만들었다. 한글 주소(위키 · 나무위키)는 풀어서 맞댄다. 밑줄은 위키의 띄어쓰기다.
+    name = unquote(name).replace("_", " ").strip()
     if len(name) < _PAGE_NAME_MIN or not re.search(r"[A-Za-z가-힣]", name):
         return False
     return re.search(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", str(request), re.I) is not None

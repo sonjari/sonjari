@@ -1,8 +1,8 @@
 """엔진마다 `sd-cli` 명령줄과 필요한 파일 (2026-11-16 · 실측 줄 그대로).
 
 실측 줄(시험 `test_genvideo_1116.py` 가 이 줄들과 인자를 하나씩 대조한다):
-- FastWan(시안) · Wan 원본 — `D:\\models\\video\\out_1116\\night\\run.sh` (11-16 04:5x · 3060 · 4프롬프트 × 2모델)
-- LTX-2.5 distilled — `D:\\models\\video\\out_1116\\ltx\\run.sh` (11-16 13시 · 3060 · `--offload-to-cpu` 로 27B 를 안 내림)
+- FastWan(시안) · Wan 원본 (11-16 04:5x · 3060 · 4프롬프트 × 2모델)
+- LTX-2.5 distilled (11-16 13시 · 3060 · `--offload-to-cpu` 로 27B 를 안 내림)
 
 엔진:
 | 이름 | 쓰임 | 풀기 | 단계 · CFG | 소리 |

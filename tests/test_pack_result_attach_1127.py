@@ -163,7 +163,7 @@ def test_video_and_song_runs_are_wrapped_at_the_first_still_baking_status() -> N
 
 
 # ── 런타임: 셋이 한 길 ──────────────────────────────────────────────────────
-def test_runtime_note_path_is_shared_and_never_calls_a_model() -> None:
+def test_runtime_note_path_is_shared_and_never_calls_a_model(tmp_path: Path) -> None:
     added: list[tuple[str, str, str, str, dict[str, Any]]] = []
     published: list[tuple[str, dict[str, Any]]] = []
     done = threading.Event()
@@ -175,7 +175,9 @@ def test_runtime_note_path_is_shared_and_never_calls_a_model() -> None:
         _session_id=lambda payload: payload["session_id"],
         ollama=None,  # 글 모델을 부르면 여기서 터진다
     )
-    JarvisRuntime._attach_pack_note(fake, "job_s", "gs_1", "gensong", "done", lambda lang: f"노래 끝({lang})")
+    JarvisRuntime._attach_pack_note(fake, "job_s", "gs_1", "gensong", "done", lambda lang: f"노래 생성 완료: {tmp_path / 'missing.wav'}",
+                                   outputs=[str(tmp_path / "missing.wav")])
     assert done.wait(10)
     assert added[0][0] == "room-2" and added[0][3] == "pack_result" and added[0][4]["pack"] == "gensong"
+    assert "missing.wav" not in added[0][2] and "못했습니다" in added[0][2]
     assert published[0][0] == "conversation_appended" and published[0][1]["pack"] == "gensong"

@@ -154,6 +154,7 @@ export function TrajectoryNode({
   const [open, setOpen] = useState(defaultOpen || running);
   const [allUndo, setAllUndo] = useState(false);
   const summary = summarize(trajectory);
+  const latestTool = trajectory.steps.filter(step => step.tool).at(-1)?.tool;
   const plan = planProgress(trajectory);
   const planVisible = Boolean(trajectory.plan?.length) && (running || open);
 
@@ -176,7 +177,9 @@ export function TrajectoryNode({
               {t("시킨 것")} {plan.met}/{plan.total}
             </span>
           )}
-          <span>{summary.label}</span>
+          <span data-turn-render={running && latestTool ? trajectory.jobId : undefined} data-turn-kind="tool">
+            {running && latestTool ? toolLabel(latestTool) : summary.label}
+          </span>
           {/* ★ 서명을 밖으로 (2026-08-23).
               걸음 눈금자는 이 제품의 심장인데 **오른쪽 칸 안에만** 있었다.
               그 칸은 일이 도는 동안에만 열리므로, 끝난 답을 나중에 볼 때는

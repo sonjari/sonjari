@@ -41,7 +41,7 @@ export function toggleFolder(chosen: string[], folder: string, on: boolean): str
 export function scribeWarning(status: ScribeStatus, enabled: boolean): string {
   if (!enabled) return "";
   if (!status.projects.some((item) => item.chosen)) return t("읽을 프로젝트를 아래에서 하나 이상 골라 주세요. 고르기 전에는 아무것도 읽지 않습니다.");
-  if (!status.hooks.installed) return t("클로드 코드 설정에 훅이 아직 들어가지 않았습니다. 설정 파일이 깨져 있으면 손대지 않습니다. 손자리를 다시 켜면 다시 넣어 봅니다.");
+  if (!status.hooks.installed) return t("Claude Code 설정에 훅이 아직 들어가지 않았습니다. 설정 파일이 깨져 있으면 손대지 않습니다. 손자리를 다시 켜면 다시 넣어 봅니다.");
   return "";
 }
 
@@ -106,21 +106,21 @@ export function ScribeSection({ client, rows, control, save }: {
       <div className="scribe-lede">
         <span className="scribe-lede-icon" aria-hidden><NotebookPen size={16} /></span>
         <div>
-          <p className="scribe-lede-title">{t("클로드 코드가 대화를 압축해도 정한 것을 잊지 않게")} <em className="settings-lab">{t("베타")}</em></p>
-          <p className="settings-note">{t("클로드 코드는 대화가 길어지면 앞부분을 요약하고, 그때 오래된 결정이 빠집니다. 서기는 대화를 읽어 정한 것 · 버린 것 · 남은 일을 카드로 적어 두었다가, 압축되거나 새 대화를 열 때 클로드에게 다시 넣어 줍니다.")}</p>
+          <p className="scribe-lede-title">{t("Claude Code가 대화를 압축해도 정한 것을 잊지 않게")} <em className="settings-lab">{t("베타")}</em></p>
+          <p className="settings-note">{t("Claude Code는 대화가 길어지면 앞부분을 요약하고, 그때 오래된 결정이 빠집니다. 서기는 대화를 읽어 정한 것 · 버린 것 · 남은 일을 카드로 적어 두었다가, 압축되거나 새 대화를 열 때 클로드에게 다시 넣어 줍니다.")}</p>
         </div>
       </div>
 
       <ul className="scribe-promises" aria-label={t("켜면 이렇게 됩니다")}>
         <li><HardDrive size={14} aria-hidden /><span>{t("대화 기록은 이 PC 안에서만 읽습니다. 밖으로 보내지 않습니다.")}</span></li>
-        <li><FileCog size={14} aria-hidden /><span>{t("클로드 코드 설정 파일에 훅 셋을 넣습니다. 넣기 전에 원래 파일을 백업하고, 끄면 손자리가 넣은 것만 뺍니다.")}</span></li>
+        <li><FileCog size={14} aria-hidden /><span>{t("Claude Code 설정 파일에 훅 셋을 넣습니다. 넣기 전에 원래 파일을 백업하고, 끄면 손자리가 넣은 것만 뺍니다.")}</span></li>
         <li><Clock3 size={14} aria-hidden /><span>{t("손자리가 쉴 때만 읽습니다. 일을 시키면 바로 멈춥니다.")}</span></li>
       </ul>
 
       {enabledRow && <ul className="settings-rows">{control(enabledRow)}</ul>}
 
       {error && <p className="settings-error" role="alert">{t("서기 상태를 읽지 못했습니다")} ({error})</p>}
-      {!status && !error && <p className="settings-note"><Loader2 size={14} className="spin" /> {t("이 PC 의 클로드 코드 대화를 찾는 중입니다")}</p>}
+      {!status && !error && <p className="settings-note"><Loader2 size={14} className="spin" /> {t("이 PC 의 Claude Code 대화를 찾는 중입니다")}</p>}
 
       {status && enabled && (
         <dl className="scribe-ledger" aria-label={t("서기 상태")}>
@@ -128,7 +128,7 @@ export function ScribeSection({ client, rows, control, save }: {
           <div><dt>{t("끝나서 닫은 것")}</dt><dd>{status.closed}</dd></div>
           <div><dt>{t("주제")}</dt><dd>{status.topics}</dd></div>
           <div><dt>{t("마지막으로 읽음")}</dt><dd>{status.last_read_at ? scribeAgo(status.last_read_at, now) : t("아직")}</dd></div>
-          <div><dt>{t("클로드 코드 훅")}</dt><dd className={status.hooks.installed ? "is-ok" : "is-warn"}>{status.hooks.installed ? t("들어감") : t("없음")}</dd></div>
+          <div><dt>{t("Claude Code 훅")}</dt><dd className={status.hooks.installed ? "is-ok" : "is-warn"}>{status.hooks.installed ? t("들어감") : t("없음")}</dd></div>
           <button type="button" className="scribe-refresh" onClick={load} aria-label={t("서기 상태 새로 읽기")}><RotateCw size={13} /></button>
         </dl>
       )}
@@ -137,9 +137,9 @@ export function ScribeSection({ client, rows, control, save }: {
       {status && (
         <section className="scribe-projects" aria-labelledby="scribe-projects-title">
           <h3 id="scribe-projects-title">{t("읽을 프로젝트")}</h3>
-          <p className="settings-note">{t("이 PC 에서 클로드 코드로 대화한 작업 폴더입니다. 최근에 대화한 것이 위에 있습니다. 서기는 고른 곳의 최근 이틀 대화만 읽습니다.")}</p>
+          <p className="settings-note">{t("이 PC 에서 Claude Code로 대화한 작업 폴더입니다. 최근에 대화한 것이 위에 있습니다. 서기는 고른 곳의 최근 이틀 대화만 읽습니다.")}</p>
           {projects.length === 0 ? (
-            <p className="settings-note">{t("이 PC 에서 클로드 코드 대화 기록을 찾지 못했습니다. 클로드 코드로 한 번 대화하면 여기에 나타납니다.")}</p>
+            <p className="settings-note">{t("이 PC 에서 Claude Code 대화 기록을 찾지 못했습니다. Claude Code로 한 번 대화하면 여기에 나타납니다.")}</p>
           ) : (
             <ul className="scribe-project-list">{main.map(project)}</ul>
           )}

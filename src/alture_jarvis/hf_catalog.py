@@ -284,7 +284,7 @@ class HfCatalog:
         return out
 
     def search(self, query: str, usable_gb: float, *, sort: str = "downloads", limit: int = 40) -> dict[str, Any]:
-        """이 카드에 (2비트로라도) 들어가는 GGUF 저장소. 도구 호출 없는 것·안 들어가는 것은 개수만 센다.
+        """도구를 부를 수 있는 GGUF 저장소. 카드에 들어가는 크기는 참고값이다.
 
         ★ 기본은 **많이 받은 순**이다. 인기(trending) 순 맨 위에는 개조판(Uncensored 등)이 자주 온다 — 10-01 AWS 에서
           헤르메스의 허깅페이스 검색 1위가 그랬고, 같은 날 이 목록도 그랬다. 인기순은 사람이 골라 볼 수 있다.
@@ -302,7 +302,7 @@ class HfCatalog:
         except Exception as exc:  # noqa: BLE001 — 막힌 것도 답이다(회사망·오프라인)
             return {"ok": False, "error": "hf_unreachable", "detail": str(exc)[:200], "models": []}
         models: list[dict[str, Any]] = []
-        no_tools = too_big = 0
+        no_tools = 0
         for row in rows if isinstance(rows, list) else []:
             repo = str(row.get("id") or "")
             if not _REPO.fullmatch(repo):
@@ -314,9 +314,6 @@ class HfCatalog:
             best = best_bits_for(total, usable_gb)
             if not tools:
                 no_tools += 1
-                continue
-            if total and best == 0:
-                too_big += 1
                 continue
             models.append({
                 "repo": repo,
@@ -367,7 +364,7 @@ class HfCatalog:
         models.sort(key=lambda m: (not m.get("pc_measured"), not m["recommended"]))
         return {"ok": True, "query": query, "sort": "trending" if order == "trendingScore" else "downloads",
                 "usable_gb": usable_gb, "models": models,
-                "hidden": {"no_tools": no_tools, "too_big": too_big}}
+                "hidden": {"no_tools": no_tools, "too_big": 0}}
 
     def files(self, repo: str, usable_gb: float, ctx: int = DEFAULT_CTX) -> dict[str, Any]:
         """한 저장소의 양자화 파일 — 크기 순, **적용할 대화 길이(`ctx`)에서** 이 카드에 맞는지(추정)와 Ollama 받기 이름까지."""

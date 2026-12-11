@@ -1,4 +1,4 @@
-"""11-26 밤 대표 PC 실물에서 나온 그림 굽기 네 갈래.
+"""11-26 밤 개발 PC 실물에서 나온 그림 굽기 네 갈래.
 
 1. 자리 판정이 두 군데서 갈림 — 러너는 모델을 찾아 띄웠는데 받기 카드는 「없다 · 받을까요」(`runner.locate` 한 곳으로).
 2. 「그림 모델을 올리는 중」만 280초 — 진행 없음 감시(`ImageRunner._watched`) · 실행기 순위 「보통」으로(`lift_to_normal`).
@@ -26,7 +26,7 @@ from alture_jarvis.models import RiskLevel
 from alture_jarvis.pack_models import READY_FILE, ModelFetcher, _fingerprint
 
 
-# ── 공통: 대표 PC 꼴의 자리 ───────────────────────────────────────────────
+# ── 공통: 개발 PC 꼴의 자리 ───────────────────────────────────────────────
 
 class _Config:
     def __init__(self, tmp: Path, *, pack_root: Path | None = None) -> None:
@@ -41,7 +41,7 @@ class _Config:
 
 
 def _video_runner(root: Path) -> None:
-    """영상 팩이 받아 둔 실행기 · CUDA 런타임(대표 PC: D:/SonjariPacks/tools/genvideo/sdcpp · sdcpp-cudart)."""
+    """영상 팩이 받아 둔 실행기 · CUDA 런타임(개발 PC: D:/SonjariPacks/tools/genvideo/sdcpp · sdcpp-cudart)."""
     (root / "tools" / "genvideo" / "sdcpp").mkdir(parents=True, exist_ok=True)
     (root / "tools" / "genvideo" / "sdcpp" / "sd-cli.exe").write_bytes(b"x")
     (root / "tools" / "genvideo" / "sdcpp-cudart").mkdir(parents=True, exist_ok=True)
@@ -79,7 +79,7 @@ def _windows(monkeypatch):
 # ── 1. 자리 판정 한 곳 ─────────────────────────────────────────────────
 
 def test_hand_placed_models_in_data_count_for_runner_and_card_alike(tmp_path):
-    """「있는데 없다」 반례 — 11-26 밤 대표 PC 그대로: 팩 파일 자리 따로 · 데이터 폴더 models/genimage 에 손으로 둔 셋.
+    """「있는데 없다」 반례 — 11-26 밤 개발 PC 그대로: 팩 파일 자리 따로 · 데이터 폴더 models/genimage 에 손으로 둔 셋.
     옛 판: 러너 ready · 카드 「받을까요」(데이터 폴더를 자기 자리로 보고 통째로 뺐다)."""
     packs = tmp_path / "SonjariPacks"
     config = _Config(tmp_path, pack_root=packs)

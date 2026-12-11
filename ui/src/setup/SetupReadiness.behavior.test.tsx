@@ -29,6 +29,11 @@ it("makes no row for a tool it has not looked for yet", () => {
   expect(readinessRows({ modelName: "M", modelCtx: 32768, scan: null }).map((row) => row.id)).toEqual(["model"]);
 });
 
+it("엔진의 준비 응답만으로 생성 시험을 했다고 표시하지 않는다", () => {
+  const input = {modelName: "Qwen4", modelCtx: 65536, engineReady: true, scan: null};
+  expect(readinessRows(input)[0].text).toBe("모델 · Qwen4 · 창 64K 준비됨");
+});
+
 it("offers the fix on the row when Claude is running and still unconnected", () => {
   const rows = readinessRows({ modelName: "M", modelCtx: 32768, scan: scanOf(client({ running: true, reason: "running" })) });
   expect(rows[1]).toMatchObject({ id: "claude_desktop", state: "todo", fix: "restart_claude" });

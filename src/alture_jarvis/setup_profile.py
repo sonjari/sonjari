@@ -35,6 +35,8 @@ import sys
 import time
 import urllib.error
 import urllib.request
+
+from . import engine_http
 from pathlib import Path
 from typing import Any, Callable
 
@@ -502,7 +504,7 @@ def _vulkan_enabled() -> bool:
 
 def _get_json(url: str, timeout: float = 5.0) -> dict[str, Any] | None:
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        with engine_http.urlopen(url, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8"))
     except Exception:  # noqa: BLE001 — 안 떠 있는 것도 결과다
         return None
@@ -613,6 +615,8 @@ def micro_bench(
         "model": model_tag,
         "num_ctx": int(num_ctx),
         "tokens_per_sec": round(eval_count / (eval_ns / 1e9), 1),
+        **({"prefill_tps": round(reply["prompt_eval_count"] / (reply["prompt_eval_duration"] / 1e9), 1)}
+           if reply.get("prompt_eval_count", 0) > 0 and reply.get("prompt_eval_duration", 0) > 0 else {}),
         "load_sec": round(int(reply.get("load_duration") or 0) / 1e9, 1),
         "wall_sec": round(time.monotonic() - started, 1),
     }
@@ -624,7 +628,7 @@ def _post_json(url: str, body: dict[str, Any], timeout: float) -> dict[str, Any]
         headers={"Content-Type": "application/json"}, method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with engine_http.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         # ★ 2026-09-18: Ollama 는 **왜 안 되는지를 본문에 적어 보낸다**
@@ -816,7 +820,7 @@ def recommend(profile: dict[str, Any], bench: dict[str, Any] | None = None) -> d
 
     등급(카드 전체 메모리 6·8·12·16·24GB)마다 **검증 1 + 외부 1** 을 `picks` 로 준다(2026-09-15 큐레이션).
     검증 칸은 우리가 잰 모델 중 실제로 들어가는 것, 외부 칸은 등급 후보 중 추정 메모리로 들어가는 첫 모델.
-    둘 다 없으면 막다른 「준비 중」 대신 이유와 권장 사양을 정직하게 말한다(CPU 경로는 만들지 않는다).
+    둘 다 없으면 이유와 권장 사양을 알려 준다. Ollama에서 직접 고른 모델은 실제 생성으로 확인한다.
     """
     gpus = _discrete(profile)
     all_cards = [g for g in profile.get("gpus") or [] if g.get("vram_total_gb") is not None]
@@ -856,7 +860,7 @@ def recommend(profile: dict[str, Any], bench: dict[str, Any] | None = None) -> d
         integrated = [g for g in all_cards if g.get("integrated")]
         reasons = ([f"{integrated[0]['name']} 은 내장 그래픽이라 AI 모델을 올릴 전용 메모리가 없습니다."]
                    if integrated else ["AI 모델을 올릴 그래픽카드가 보이지 않습니다."])
-        reasons.append(f"Sonjari는 그래픽카드에서 도는 로컬 AI 가 필요합니다 — 그래픽카드 메모리 {MIN_RECOMMENDED_VRAM_GB}GB 이상을 권합니다.")
+        reasons.append(f"Ollama에서 고른 모델은 시스템 램으로 시험할 수 있습니다. 더 빠른 실행에는 그래픽카드 메모리 {MIN_RECOMMENDED_VRAM_GB}GB 이상을 권합니다.")
         return {"mode": "no_gpu", "model_key": None, "num_ctx": None, "confidence": "hardware",
                 "reasons": reasons, "warnings": warnings, "fixes": fixes, "alternatives": [], "budget_gb": 0.0,
                 "tier_gb": None, "picks": [], "card": None}
@@ -901,7 +905,7 @@ def recommend(profile: dict[str, Any], bench: dict[str, Any] | None = None) -> d
             f"지금 다른 앱이 쓰는 몫 약 {mem.get('others_gb', 0):g}GB → 모델에 남는 몫 약 {mem.get('model_share_gb', 0):g}GB "
             f"(GPU 상한 {mem.get('gpu_limit_gb', 0):g}GB)",
             "애플 칩은 그래픽카드 메모리가 따로 없고 앱과 같은 메모리를 씁니다 — 표의 메모리 값은 NVIDIA 에서 잰 것이라, "
-            "받은 뒤 이 맥에서 실제로 돌려 창 크기를 맞춥니다(맥에서는 아직 실측 전인 칸이 많습니다).",
+            "받은 뒤 이 맥에서 고른 창으로 실제 생성을 확인합니다.",
         ]
     else:
         reasons = [
@@ -1110,7 +1114,7 @@ def pictures_too_tight(model: CatalogModel, ctx: int, profile: dict[str, Any]) -
     return budget - need < TIGHT_FIT_SPARE_GB and budget >= lean
 
 
-def catalog_view(profile: dict[str, Any]) -> list[dict[str, Any]]:
+def catalog_view(profile: dict[str, Any], *, ollama_only: bool = False) -> list[dict[str, Any]]:
     """갤러리용 — 모델마다 **이 PC 에 들어가는지**를 붙여 준다. 헤비 유저는 이걸 보고 고른다.
 
     그림을 켜도 넉넉한 창이 없고 글만 읽기로는 들어가면 그 칸은 「글만 읽기」다(`text_only` · `pictures_too_tight`) —
@@ -1125,6 +1129,10 @@ def catalog_view(profile: dict[str, Any]) -> list[dict[str, Any]]:
     cards = _discrete(profile)
     biggest = max(cards, key=lambda g: float(g.get("vram_total_gb") or 0)) if cards else None
     for model in CATALOG:
+        if model.engine != "ollama":
+            if not ollama_only:
+                view.append({**model.public(), "fits": None, "installed": None, "largest_fitting_ctx": None})
+            continue
         fitting = [ctx for ctx, need in sorted(model.vram_gb.items(), reverse=True) if budget >= need]
         if not fitting and not _text_only_fitting(model, budget) and biggest is not None and model.key in _BOOST_KEYS:
             boost = _ram_boost_pick(profile, biggest, [], installed, only=model.key)
@@ -1139,12 +1147,13 @@ def catalog_view(profile: dict[str, Any]) -> list[dict[str, Any]]:
         roomy = [ctx for ctx in fitting if budget - model.vram_gb[ctx] >= TIGHT_FIT_SPARE_GB]
         lean = _text_only_fitting(model, budget)
         text_only = bool(lean) and not roomy
-        ctx = lean[0] if text_only else (fitting[0] if fitting else None)
+        ctx = lean[0] if text_only else (fitting[0] if fitting else min(model.vram_gb, default=None))
         view.append({
             **model.public(),
             **({"blurb": model.blurb_mac} if mac and model.blurb_mac else {}),
             "installed": model.ollama_tag in installed,
             "fits": bool(fitting) or text_only,
+            "spill_possible": not fitting and not text_only,
             "largest_fitting_ctx": ctx,
             "text_only": text_only,
             "text_only_need_gb": text_only_need(model, ctx) if text_only and ctx else None,

@@ -48,16 +48,16 @@ def test_a_template_we_cannot_read_keeps_the_old_behaviour() -> None:
 
 def test_asking_the_server_fails_safe_and_is_asked_once(monkeypatch: Any) -> None:
     client = _client(monkeypatch, [])
-    asked: list[str] = []
+    asked: list[tuple[str, str, str]] = []
 
-    def post(url: str, **kwargs: Any):  # type: ignore[no-untyped-def]
-        asked.append(str((kwargs.get("json") or {}).get("model")))
+    def request(method: str, url: str, *, timeout: float, json: dict):
+        asked.append((method, url, json["model"]))
         raise OSError("서버에 못 닿는다")
 
-    monkeypatch.setattr(module.httpx, "post", post)
+    monkeypatch.setattr(module.engine_http, "request", request)
     assert client.think_moves_the_front("some-model") is False
     assert client.think_moves_the_front("some-model") is False
-    assert asked == ["some-model"]
+    assert asked == [("POST", f"{client.config.ollama_base_url}/api/show", "some-model")]
 
 
 def test_the_server_answer_is_read_through_the_template(monkeypatch: Any) -> None:
@@ -67,7 +67,7 @@ def test_the_server_answer_is_read_through_the_template(monkeypatch: Any) -> Non
         def json(self) -> dict[str, Any]:
             return {"template": _FRONT}
 
-    monkeypatch.setattr(module.httpx, "post", lambda url, **kwargs: _Shown())
+    monkeypatch.setattr(module.engine_http, "request", lambda method, url, **kwargs: _Shown())
     assert client.think_moves_the_front("front-model") is True
 
 

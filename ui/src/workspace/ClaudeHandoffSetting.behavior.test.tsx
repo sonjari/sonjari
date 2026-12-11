@@ -41,6 +41,7 @@ beforeEach(() => {
       return { ok: true, applied: Object.keys(values), restart_required: [], ...structuredClone(view) };
     }),
     resetSettings: vi.fn(async () => ({ ok: true, applied: [], restart_required: [], ...structuredClone(view) })),
+    getScribeStatus: vi.fn(async () => ({ projects: [], hooks: { installed: false }, cards: 0 })),
     getSavings: vi.fn(async () => ({ host_word: 'claude', tokens_at_least: 0, basis: '', top: [],
       jobs: { total: 0, done: 0, stopped: 0, in_progress: 0 } })),
   } as unknown as JarvisClient;
@@ -49,6 +50,7 @@ afterEach(async () => { await act(async () => root.unmount()); container.remove(
 
 async function renderConnect() {
   await act(async () => root.render(<SettingsScreen client={client} open onClose={() => undefined} initialSection="connect" />));
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Claude Code"]')!.click());
 }
 const toggle = () => container.querySelector<HTMLButtonElement>('#setting-claude_code_enabled')!;
 

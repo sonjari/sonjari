@@ -170,7 +170,20 @@ def parse_models(pack_id: str, raw: Any) -> tuple[dict[str, Any], ...]:
         platform_tag = str(item.get("platform") or "").strip().lower()
         if platform_tag and not _PLATFORM.fullmatch(platform_tag):
             raise ModelError(f"{where} — platform 은 「운영체제-칩[-뒤]」 꼴(예: win-x64-cuda · macos-arm64-metal)")
+        variants = {}
+        if "preferred_release" in item:
+            preferred = item["preferred_release"]
+            if not (unpack and sha and "github_release" in clean_source and isinstance(preferred, dict)
+                    and isinstance(preferred.get("source"), dict)):
+                raise ModelError(f"{where} — 두 배포판에는 검증한 압축 파일이 필요하다")
+            release = _parse_source(where, preferred["source"])
+            digest = preferred.get("sha256", "")
+            if ("github_release" not in release or release["asset"] == clean_source["asset"] or
+                    not isinstance(digest, str) or (digest and not _SHA.fullmatch(digest.lower()))):
+                raise ModelError(f"{where} — 우리 릴리스 주소 또는 sha256 오류")
+            variants["preferred_release"] = {"source": release, "sha256": digest.lower()}
         out.append({
+            **variants,
             "id": model_id, "kind": kind, "dir": folder, "platform": platform_tag,
             "source": clean_source, "sha256": sha, "size": size, "license": license_name,
             "license_url": license_url, "unpack": unpack, "required": bool(item.get("required", True)),
@@ -282,7 +295,10 @@ def _raw_license_url(url: str) -> str:
 
 
 def _fingerprint(model: dict[str, Any]) -> str:
-    blob = json.dumps([model["source"], model["sha256"], model["unpack"]], sort_keys=True)
+    fields = [model["source"], model["sha256"], model["unpack"]]
+    if model.get("preferred_release", {}).get("sha256"):
+        fields.append(model["preferred_release"])
+    blob = json.dumps(fields, sort_keys=True)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
 
@@ -554,8 +570,35 @@ class ModelFetcher:
             have = self._received(pack_id, model)
             if self._free_for(self.root) < max(need - have, 0) * DISK_MARGIN:
                 raise ModelError("not_enough_disk")
-        used_mirror = self._from_mirror(pack_id, model, target, cancel)
-        if not used_mirror:
+        preferred = model.get("preferred_release")
+        receipt_id = _fingerprint(model)
+        origin = {}
+        installed = False
+        if preferred:
+            variants = [("공식", model)]
+            if preferred["sha256"]:
+                variants.insert(0, ("우리 판", {**model, **preferred}))
+            for label, candidate in variants:
+                try:
+                    used_mirror = self._from_mirror(pack_id, candidate, target, cancel)
+                    if not used_mirror:
+                        self._from_github(pack_id, candidate, target, cancel)
+                except (ModelError, OSError, zipfile.BadZipFile) as exc:
+                    if label == "공식" or cancel.is_set():
+                        raise
+                    origin["fallback_reason"] = str(exc)
+                    continue
+                model = candidate
+                origin["engine_source"] = label
+                origin["asset"] = candidate["source"]["asset"]
+                binaries = [p for p in target.rglob("*") if p.name in ("trellis-cli.exe", "trellis-cli")]
+                if len(binaries) == 1:
+                    origin["exe_sha256"] = _sha256(binaries[0])
+                installed = True
+                break
+        else:
+            used_mirror = self._from_mirror(pack_id, model, target, cancel)
+        if not installed and not used_mirror:
             if _hand_built(model):
                 # 배포처가 없다 — 사람이 빌드해 그 자리에 넣어 두었으면 그것을 쓰고, 아니면 무엇을 하면 되는지 말하고 멈춘다.
                 if not (target.is_dir() and any(p.is_file() for p in target.iterdir())):
@@ -580,19 +623,21 @@ class ModelFetcher:
         self._write_license(model, target, from_mirror=used_mirror)
         target.mkdir(parents=True, exist_ok=True)
         (target / READY_FILE).write_text(json.dumps({
-            "id": model["id"], "fingerprint": _fingerprint(model), "sha256": model["sha256"],
+            **origin, "id": model["id"], "fingerprint": receipt_id, "sha256": model["sha256"],
             "mirror": used_mirror, "at": time.time(),
         }, ensure_ascii=False), encoding="utf-8")
 
     # 거울
     def _mirror_has(self, model: dict[str, Any]) -> bool:
-        return self._mirror_source(model) is not None
+        preferred = model.get("preferred_release", {})
+        return (self._mirror_source(model) is not None or
+                bool(preferred.get("sha256") and self._mirror_source({**model, **preferred})))
 
     def _mirror_source(self, model: dict[str, Any]) -> Path | None:
         if self.mirror_dir is None or not self.mirror_dir.is_dir():
             return None
         folder = self.mirror_dir / model["id"]
-        if folder.is_dir() and any(folder.iterdir()):
+        if not model.get("preferred_release") and folder.is_dir() and any(folder.iterdir()):
             return folder
         asset = model["source"].get("asset")
         if asset and (self.mirror_dir / asset).is_file():

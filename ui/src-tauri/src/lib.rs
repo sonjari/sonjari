@@ -7,7 +7,10 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        mpsc, Mutex, TryLockError,
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{
@@ -22,11 +25,14 @@ use std::os::windows::process::CommandExt;
 mod claude_agent;
 mod mac_setup;
 mod mover;
+mod ext_allow;
 mod mac_update;
 mod notify;
 mod package;
 mod tray_status;
 mod webview_check;
+#[cfg(test)]
+mod desktop_lifecycle_tests;
 
 // 빌드할 때 `JARVIS_DEFAULT_BACKEND_URL` 로 바꿀 수 있다 — 포장 시험판이 운영(8091)과 안 부딪히게.
 // CSP(`tauri.*.conf.json`)의 connect-src 와 같은 포트여야 한다.
@@ -37,7 +43,23 @@ const DEFAULT_BACKEND_URL: &str = match option_env!("JARVIS_DEFAULT_BACKEND_URL"
 
 /// 앱이 켠 동봉 백엔드. 앱을 닫을 때 기억 복제본을 한 번 뜬 뒤 끈다.
 #[derive(Default)]
-struct BundledBackend(Mutex<Option<std::process::Child>>);
+struct BundledBackend {
+    child: Mutex<Option<std::process::Child>>,
+    shutdown: AtomicU8,
+}
+
+const EXIT_RUNNING: u8 = 0;
+const EXIT_CLEANUP: u8 = 1;
+const EXIT_COMPLETE: u8 = 2;
+const BACKEND_EXIT_LIMIT: Duration = Duration::from_secs(5);
+const BACKUP_EXIT_LIMIT: Duration = Duration::from_secs(4);
+const EXIT_POLL: Duration = Duration::from_millis(20);
+
+impl BundledBackend {
+    fn closing(&self) -> bool {
+        self.shutdown.load(Ordering::Acquire) != EXIT_RUNNING
+    }
+}
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
@@ -109,24 +131,38 @@ async fn finish_setup(app: AppHandle, draft: Option<String>) -> Result<(), Strin
 /// 사설·개발 설치(동봉 파이썬 없음)는 켤 것이 없어 지금 닿는지만 돌려준다.
 #[tauri::command]
 async fn retry_backend(app: AppHandle) -> bool {
+    let state = app.state::<BundledBackend>();
+    if state.closing() {
+        return false;
+    }
     let base_url = env::var("JARVIS_URL").unwrap_or_else(|_| DEFAULT_BACKEND_URL.to_string());
     if package::backend_answers(&base_url) {
+        package::clear_backend_start_failure();
         return true;
     }
-    if let Ok(mut slot) = app.state::<BundledBackend>().0.lock() {
+    if let Ok(mut slot) = state.child.lock() {
+        if state.closing() {
+            return false;
+        }
         if let Some(child) = slot.as_mut() {
-            if matches!(child.try_wait(), Ok(Some(_))) {
+            if package::backend_child_exited(child) {
                 *slot = None; // 죽은 자식은 버린다
             }
         }
         if slot.is_none() {
-            *slot = package::start_bundled_backend(&base_url);
+            *slot = package::start_bundled_backend(&base_url, || !state.closing());
         }
     }
     let deadline = Instant::now() + Duration::from_secs(40);
-    while Instant::now() < deadline {
+    while Instant::now() < deadline && !state.closing() {
         if package::backend_answers(&base_url) {
+            package::clear_backend_start_failure();
             return true;
+        }
+        if let Ok(mut slot) = state.child.lock() {
+            if slot.as_mut().is_some_and(package::backend_child_exited) || (slot.is_none() && package::backend_start_failure().is_some()) {
+                return false;
+            }
         }
         std::thread::sleep(Duration::from_millis(300));
     }
@@ -145,9 +181,15 @@ fn watch_bundled_backend(app: AppHandle, base_url: String) {
         loop {
             std::thread::sleep(Duration::from_secs(3));
             let state = app.state::<BundledBackend>();
-            let Ok(mut slot) = state.0.lock() else { continue };
+            if state.closing() {
+                break;
+            }
+            let Ok(mut slot) = state.child.lock() else { continue };
+            if state.closing() {
+                break;
+            }
             let dead = match slot.as_mut() {
-                Some(child) => matches!(child.try_wait(), Ok(Some(_))),
+                Some(child) => package::backend_child_exited(child),
                 None => !package::backend_answers(&base_url),
             };
             if !dead {
@@ -158,8 +200,10 @@ fn watch_bundled_backend(app: AppHandle, base_url: String) {
                 *slot = None;
                 continue;
             }
-            restarts.push(Instant::now());
-            *slot = package::start_bundled_backend(&base_url);
+            if !state.closing() {
+                restarts.push(Instant::now());
+                *slot = package::start_bundled_backend(&base_url, || !state.closing());
+            }
         }
     });
 }
@@ -237,6 +281,12 @@ fn backend_bootstrap() -> Result<BackendBootstrap, String> {
         });
     }
     let base_url = env::var("JARVIS_URL").unwrap_or_else(|_| DEFAULT_BACKEND_URL.to_string());
+    if let Some(failure) = package::backend_start_failure() {
+        if !package::backend_answers(&base_url) {
+            return Err(failure);
+        }
+        package::clear_backend_start_failure();
+    }
     let token_path = token_path();
     let control_token = fs::read_to_string(&token_path)
         .map_err(|error| {
@@ -1614,7 +1664,7 @@ fn pilot_cancel(app: AppHandle, job_id: String) -> Result<bool, String> {
 
 /// 사람이 손자리 크롬을 **직접 부른** 순간(`/레시피` · 「다시 보여 주기」)에 앞창인 이 화면이 「다음 앞창 바꾸기를 허락」한다.
 ///
-/// ★ 2026-10-30 대표 PC: 백엔드(뒤쪽 프로세스)의 `SetForegroundWindow` 는 앞창 입력에 이어도 윈도우가 막을 때가 있다 —
+/// ★ 2026-10-30 개발 PC: 백엔드(뒤쪽 프로세스)의 `SetForegroundWindow` 는 앞창 입력에 이어도 윈도우가 막을 때가 있다 —
 ///   기록 `chrome raise for human: raised=False attached=True`. 앞창 프로세스만 `AllowSetForegroundWindow` 로 허락을 넘길 수 있다.
 ///   허락은 다음 한 번의 앞창 바꾸기에만 쓰인다 — 사람이 부른 두 자리에서만 부른다(아무 때나 부르면 남이 앞을 가로챌 수 있다).
 #[tauri::command]
@@ -1875,22 +1925,77 @@ fn open_workspace_with(app: &AppHandle, draft: Option<&str>) -> Result<(), Strin
     Ok(())
 }
 
-/// 앱이 켠 백엔드만 끈다. 끄기 전에 기억 복제본을 뜨게 한다 — 강제 종료는 백엔드의 종료 백업을 건너뛴다.
-fn stop_bundled_backend(app: &AppHandle) {
-    let child = app.state::<BundledBackend>().0.lock().ok().and_then(|mut slot| slot.take());
+fn request_desktop_exit(app: &AppHandle, code: Option<i32>, api: &tauri::ExitRequestApi) {
+    let state = app.state::<BundledBackend>();
+    if code == Some(tauri::RESTART_EXIT_CODE) || state.shutdown.load(Ordering::Acquire) == EXIT_COMPLETE {
+        return;
+    }
+    api.prevent_exit();
+    if state.shutdown.compare_exchange(EXIT_RUNNING, EXIT_CLEANUP, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return;
+    }
+    let started = Instant::now();
+    for window in app.webview_windows().values() {
+        let _ = window.hide();
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let state = handle.state::<BundledBackend>();
+        finish_bundled_backend(&state, started);
+        state.shutdown.store(EXIT_COMPLETE, Ordering::Release);
+        handle.exit(code.unwrap_or(0));
+    });
+}
+
+fn finish_bundled_backend(state: &BundledBackend, started: Instant) {
+    let deadline = started + BACKEND_EXIT_LIMIT;
+    let child = loop {
+        match state.child.try_lock() {
+            Ok(mut slot) => break slot.take(),
+            Err(TryLockError::Poisoned(error)) => break error.into_inner().take(),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(EXIT_POLL.min(deadline.saturating_duration_since(Instant::now())));
+            }
+            Err(TryLockError::WouldBlock) => return,
+        }
+    };
     let Some(mut child) = child else { return };
-    if let Ok(token) = fs::read_to_string(token_path()) {
-        let base_url = env::var("JARVIS_URL").unwrap_or_else(|_| DEFAULT_BACKEND_URL.to_string());
-        let _ = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(25))
-            .build()
-            .post(&format!("{base_url}/v1/backup/now"))
-            .set("X-JARVIS-TOKEN", token.trim_start_matches('\u{feff}').trim())
-            .set("Content-Type", "application/json")
-            .send_string("{}");
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    let backup_deadline = started + BACKUP_EXIT_LIMIT;
+    if Instant::now() < backup_deadline {
+        try_exit_backup(backup_deadline);
     }
     let _ = child.kill();
-    let _ = child.wait();
+    while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
+        std::thread::sleep(EXIT_POLL.min(deadline.saturating_duration_since(Instant::now())));
+    }
+}
+
+/// 백엔드는 원본 DB의 스냅샷을 임시 폴더에 쓰고 완성된 세대만 공개한다.
+fn try_exit_backup(deadline: Instant) {
+    let (done, wait) = mpsc::channel();
+    std::thread::spawn(move || {
+        let base_url = env::var("JARVIS_URL").unwrap_or_else(|_| DEFAULT_BACKEND_URL.to_string());
+        if let (Some(port), Ok(token)) = (package::port_of(&base_url), fs::read_to_string(token_path())) {
+            let timeout = deadline.saturating_duration_since(Instant::now());
+            if timeout.is_zero() {
+                return;
+            }
+            let _ = ureq::AgentBuilder::new()
+                .try_proxy_from_env(false)
+                .redirects(0)
+                .timeout(timeout)
+                .build()
+                .post(&format!("http://127.0.0.1:{port}/v1/backup/now"))
+                .set("X-JARVIS-TOKEN", token.trim_start_matches('\u{feff}').trim())
+                .set("Content-Type", "application/json")
+                .send_string("{}");
+        }
+        let _ = done.send(());
+    });
+    let _ = wait.recv_timeout(deadline.saturating_duration_since(Instant::now()));
 }
 
 /// 마법사의 첫 부탁 칩을 작업 화면 작성칸에 채워 연다. 퍼센트 인코딩은 UTF-8 바이트 단위.
@@ -1915,7 +2020,58 @@ fn workspace_url(draft: Option<&str>) -> String {
 /// ★ 화면이 부르는 명령은 async 로 감싼다 — 창이 없으면 새로 만들기 때문(아래 finish_setup 주석).
 #[tauri::command]
 async fn focus_workspace(app: AppHandle) -> Result<(), String> {
-    focus_workspace_window(app)
+    queue_workspace_open(&app, false);
+    Ok(())
+}
+
+#[derive(Default)]
+struct WorkspaceOpenQueue(Mutex<WorkspaceOpenRequest>);
+
+#[derive(Default)]
+struct WorkspaceOpenRequest {
+    opening: bool,
+    settings: bool,
+}
+
+impl WorkspaceOpenRequest {
+    fn enqueue(&mut self, settings: bool) -> bool {
+        self.settings |= settings;
+        !std::mem::replace(&mut self.opening, true)
+    }
+
+    fn finish(&mut self, workspace_exists: bool) -> bool {
+        self.opening = false;
+        self.settings &= workspace_exists;
+        self.settings
+    }
+}
+
+fn queue_workspace_open(app: &AppHandle, settings: bool) {
+    if app.state::<BundledBackend>().closing() {
+        return;
+    }
+    let queue = app.state::<WorkspaceOpenQueue>();
+    if !queue.0.lock().is_ok_and(|mut pending| pending.enqueue(settings)) {
+        return;
+    }
+    let app = app.clone();
+    // Wry가 실제 창 생성을 이벤트 루프로 보낸 동안 원래 콜백은 이미 반환할 수 있다.
+    tauri::async_runtime::spawn_blocking(move || {
+        if !app.state::<BundledBackend>().closing() {
+            let _ = focus_workspace_window(app.clone());
+        }
+        let workspace_exists = app.get_webview_window("workspace").is_some();
+        let queue = app.state::<WorkspaceOpenQueue>();
+        if queue.0.lock().is_ok_and(|mut pending| pending.finish(workspace_exists)) {
+            let _ = app.emit_to("workspace", "open-settings", ());
+        }
+    });
+}
+
+/// 새 웹뷰가 이벤트를 듣기 전에 만들어진 설정 열기 요청도 한 번 가져간다.
+#[tauri::command]
+fn take_workspace_settings(window: tauri::WebviewWindow, queue: tauri::State<'_, WorkspaceOpenQueue>) -> bool {
+    window.label() == "workspace" && queue.0.lock().is_ok_and(|mut pending| std::mem::take(&mut pending.settings))
 }
 
 fn focus_workspace_window(app: AppHandle) -> Result<(), String> {
@@ -2152,6 +2308,7 @@ pub fn run() {
     mac_update::with_updater(tauri::Builder::default())
         .manage(PilotState::default())
         .manage(BundledBackend::default())
+        .manage(WorkspaceOpenQueue::default())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             // 두 번째로 실행하면(작업 표시줄에서 다시 누르거나 스크립트로 띄우거나)
             // 창을 하나 더 만들지 말고 있는 창을 앞으로 가져온다. 인자는 더 이상
@@ -2160,7 +2317,7 @@ pub fn run() {
             //   (최소화 순간 GetLastInputInfo 가 16~31ms — 시험 창이 쓰던 크롬 위로 떠서 사람이 내렸다. 대조군
             //   WinForms 창도 똑같이 내려갔다). 그걸 고치려고 넣었던 「0.75초 뒤 최소화면 다시 복원」은 사람이
             //   내린 창을 도로 띄워서 되돌렸다. 창 상태 시험은 입력 기록(GetLastInputInfo)을 같이 남길 것.
-            let _ = focus_workspace_window(app.clone());
+            queue_workspace_open(app, false);
         }))
         .setup(|app| {
             // 맥: 본체가 안 깔려 있으면 앱 안에 실린 묶음으로 뒤에서 깐다(11-17 · dmg 에는 앱 하나만). 다른 OS 는 아무것도 안 함.
@@ -2168,12 +2325,17 @@ pub fn run() {
             // 설치 파일에 실린 백엔드가 있으면 켠다(W1-7). 사설·개발 설치는 작업 스케줄러가 켜 두므로 건너뛴다.
             if !cfg!(feature = "pilot") {
                 let base_url = env::var("JARVIS_URL").unwrap_or_else(|_| DEFAULT_BACKEND_URL.to_string());
-                if let Some(child) = package::start_bundled_backend(&base_url) {
-                    if let Ok(mut slot) = app.state::<BundledBackend>().0.lock() {
+                if let Some(child) = package::start_bundled_backend(&base_url, || true) {
+                    if let Ok(mut slot) = app.state::<BundledBackend>().child.lock() {
                         *slot = Some(child);
                     }
                     let deadline = Instant::now() + Duration::from_secs(40);
                     while Instant::now() < deadline && !package::backend_answers(&base_url) {
+                        if let Ok(mut slot) = app.state::<BundledBackend>().child.lock() {
+                            if slot.as_mut().is_some_and(package::backend_child_exited) {
+                                break;
+                            }
+                        }
                         std::thread::sleep(Duration::from_millis(300));
                     }
                     watch_bundled_backend(app.handle().clone(), base_url.clone());
@@ -2195,13 +2357,8 @@ pub fn run() {
                 .tooltip(tray_title)
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {
-                    "workspace" => {
-                        let _ = focus_workspace_window(app.clone());
-                    }
-                    "settings" => {
-                        let _ = focus_workspace_window(app.clone());
-                        let _ = app.emit_to("workspace", "open-settings", ());
-                    }
+                    "workspace" => queue_workspace_open(app, false),
+                    "settings" => queue_workspace_open(app, true),
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -2212,7 +2369,7 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        let _ = focus_workspace_window(tray.app_handle().clone());
+                        queue_workspace_open(tray.app_handle(), false);
                     }
                 });
             if let Some(icon) = app.default_window_icon() {
@@ -2253,6 +2410,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             backend_bootstrap,
             mover::mover_click,
+            ext_allow::extension_allow,
             app_package_status,
             startup_task,
             retry_backend,
@@ -2263,6 +2421,7 @@ pub fn run() {
             hide_hud,
             minimize_workspace,
             focus_workspace,
+            take_workspace_settings,
             window_in_front,
             notify_user,
             open_stage_mini,
@@ -2289,8 +2448,8 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Sonjari HUD failed to start")
         .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
-                stop_bundled_backend(app);
+            if let tauri::RunEvent::ExitRequested { code, api, .. } = event {
+                request_desktop_exit(app, code, &api);
             }
         });
 }

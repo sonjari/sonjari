@@ -144,7 +144,7 @@ def test_a_model_too_big_for_this_pc_says_so(service: SetupService, monkeypatch:
     small = {**PROFILE, "gpus": [{**PROFILE["gpus"][0], "vram_total_gb": 8.0}]}
     monkeypatch.setattr(service, "profile", lambda **_: small)
     row = _by_tag(service.picker("chat"))["mistral-small3.2:24b"]
-    assert row["fits"] is False and "GB" in row["blocked"]
+    assert row["fits"] and row["spill_possible"] and not row["blocked"]
 
 
 # ── ② 역할마다 따로 ─────────────────────────────────────────────────────────

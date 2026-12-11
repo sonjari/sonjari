@@ -155,9 +155,10 @@ def default_items(chat_model: str, installed: list[dict[str, Any]], lang: str = 
 def _installed_from_ollama(base_url: str) -> list[dict[str, Any]] | None:
     """`/api/tags` — 깔린 목록을 **읽기만** 한다. 못 물으면 None."""
     import httpx
+    from . import engine_http
 
     try:
-        response = httpx.get(f"{base_url.rstrip('/')}/api/tags", timeout=3.0)
+        response = engine_http.request("GET", f"{base_url.rstrip('/')}/api/tags", timeout=3.0)
         response.raise_for_status()
         models = response.json().get("models")
     except Exception:  # noqa: BLE001

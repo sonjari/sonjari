@@ -147,7 +147,7 @@ fn dispatch(
     }
 }
 
-fn click_marker(
+pub(crate) fn click_marker(
     dir: &std::path::Path,
     id: &str,
     command: &Value,

@@ -1,7 +1,7 @@
 """스토어(MSIX) 포장에서 아직 내보내지 않는 팩을 뺀다.
 
 ★ 2026-11-16 대표 결정: 「3D 팩은 이번 판에서 숨긴다」. 개발 PC · 운영(C:) 동기화 · 맥 설치는 그대로 두고
-  **스토어 포장 길만** 뺀다(대표 PC 는 3D 를 쓴다).
+  **스토어 포장 길만** 뺀다(개발 PC 는 3D 를 쓴다).
 
 규칙
 - `packs/<id>/pack.json` 에 `"store": false` 가 있으면 포장본의 `Lib/packs/<id>` 를 지운다.
@@ -20,6 +20,39 @@ import sys
 from pathlib import Path
 
 _TOOLS_LINE = re.compile(r"^도구:\s*\[(?P<body>[^\]]*)\]\s*$", re.MULTILINE)
+
+# Store copies are separate from the local development runtime. Each replacement is
+# checked so edits to these settings cannot quietly reintroduce a host path.
+_LOCAL_PATHS = {
+    "strata_runtime.py": (
+        (r'r"D:\Strata\terminal\current\bin\strata.cmd"', '""'),
+        (r'r"D:\Strata"', '""'),
+        (r'r"D:\SLA"', 'os.environ.get("LOCALAPPDATA", "")'),
+        ('return cmd.is_file() and (data / "models").is_dir()',
+         'return cmd.is_absolute() and data.is_absolute() and cmd.is_file() and (data / "models").is_dir()'),
+    ),
+    "blender_host/find.py": ((r'(r"D:\tools", r"C:\tools")', r'(r"C:\tools",)'),),
+    "genimage/runner.py": ((
+        '        if os.name=="nt":\n            roots.append(Path("D:/models/flux3_klein"))\n', "",
+    ),),
+    "gen3d/runner.py": ((r'C:\\Users\\' + "\uAE40…", r'C:\\Users\\<name>'),),
+    "settings.py": (("(예: D:/SonjariPacks)", "(예: SonjariPacks)"),),
+    "ui_i18n_en.json": (
+        ("(예: D:/SonjariPacks)", "(예: SonjariPacks)"),
+        ("e.g. D:/SonjariPacks", "e.g. SonjariPacks"),
+    ),
+}
+
+
+def remove_local_paths(package: Path) -> None:
+    for name, replacements in _LOCAL_PATHS.items():
+        path = package / name
+        content = path.read_text(encoding="utf-8")
+        for old, new in replacements:
+            if content.count(old) != 1:
+                raise ValueError(f"store local-path replacement changed in {name}")
+            content = content.replace(old, new)
+        path.write_text(content, encoding="utf-8")
 
 
 def card_tools(text: str) -> list[str]:
@@ -71,14 +104,16 @@ def prune(lib: Path) -> dict[str, list[str]]:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print("usage: store_exclusions.py <package python\\Lib>")
+    if len(argv) not in {2, 3} or (len(argv) == 3 and argv[2] != "--store-paths"):
+        print("usage: store_exclusions.py <package python\\Lib> [--store-paths]")
         return 2
     lib = Path(argv[1])
     if not (lib / "packs").is_dir():
         print(f"no packs folder under {lib}")
         return 1
     result = prune(lib)
+    if len(argv) == 3:
+        remove_local_paths(lib / "site-packages" / "alture_jarvis")
     print(f"store exclusions: packs removed {result['packs']} · cards removed {result['cards']}")
     return 0
 

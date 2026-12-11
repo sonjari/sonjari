@@ -1,0 +1,8 @@
+{
+  "ko": {
+    "changes": "이번 업데이트에서 고친 것\n- 모델 답이 도중에 끊겨도 그때까지 받은 반쪽을 정상 답으로 받던 것을 고쳤습니다. 이제 한 번 다시 받고, 또 끊기면 끊겼다고 알립니다.\n- PC 안 엔진(Qwen4)의 창이 꽉 차서 답이 비거나 잘리면, 지난 걸음을 접고 다시 부릅니다(0.4.72 의 창 넘침 고침을 이어서).\n- PC 안 엔진이 다음 토큰을 미리 몇 개 맞혔는지 기록에 남겨, 엔진 설정을 실제 일감 숫자로 고를 수 있게 했습니다."
+  },
+  "en": {
+    "changes": "Fixed in this update\n- When a model reply was cut off partway, Sonjari used the half it had received as a normal answer. It now asks once more, and says so if the reply is cut again.\n- When the on-PC engine (Qwen4) fills its window and the reply comes back empty or cut, Sonjari folds older steps and asks again (continuing the 0.4.72 overflow fix).\n- The on-PC engine now records how many tokens its look-ahead guessed right, so engine settings can be chosen from real tasks."
+  }
+}
