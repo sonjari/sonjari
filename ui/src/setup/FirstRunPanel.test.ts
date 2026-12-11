@@ -10,7 +10,8 @@ const base: OllamaStatus = {
 
 describe("ollamaLine", () => {
   it("uses a running Ollama as is", () => {
-    expect(ollamaLine({ ...base, running: true, version: "0.12.0" })).toContain("그대로 씁니다");
+    // 12-10: 떠 있다고 건강한 것이 아니다(직접 깐 Ollama 의 lib 가 빈 사례) — 적용할 때 실제 생성으로 확인한다고 말한다.
+    expect(ollamaLine({ ...base, running: true, version: "0.12.0" })).toContain("실제 생성으로 확인");
     expect(ollamaLine({ ...base, running: true, version: "0.12.0", managed: true })).toContain("Sonjari가 켰습니다");
   });
 

@@ -430,8 +430,18 @@ export function WorkspaceApp() {
     if (!isTauri()) return;
     let stop: (() => void) | undefined;
     let alive = true;
-    void import("@tauri-apps/api/event").then(({ listen }) => listen("open-settings", () => setSettingsOpen(true)))
-      .then((unlisten) => { if (alive) stop = unlisten; else unlisten(); })
+    void Promise.all([import("@tauri-apps/api/event"), import("@tauri-apps/api/core")]).then(async ([{ listen }, { invoke }]) => {
+      const readRequest = async () => {
+        if (alive && await invoke<boolean>("take_workspace_settings") && alive) setSettingsOpen(true);
+      };
+      const unlisten = await listen("open-settings", () => void readRequest().catch(() => undefined));
+      if (alive) {
+        stop = unlisten;
+        await readRequest();
+      } else {
+        unlisten();
+      }
+    })
       .catch(() => undefined);
     return () => {
       alive = false;

@@ -34,6 +34,19 @@ it("does not wait on other errors", async () => {
   expect(invoke).toHaveBeenCalledTimes(1);
 });
 
+it.each([
+  ["missing", "실행 파일이 없습니다"],
+  ["denied", "실행을 차단했습니다"],
+  ["exited", "실행 직후 종료됐습니다"],
+])("shows the packaged backend failure immediately (%s)", async (kind, message) => {
+  const log = "C:/Users/example/AppData/Local/Packages/example/LocalCache/Local/Sonjari/logs/backend_start.log";
+  invoke.mockRejectedValue(`SONJARI_BACKEND_START\n${kind}\n${log}\n2`);
+  const sleep = vi.fn();
+  await expect(loadBootstrap(90_000, sleep)).rejects.toThrow(message);
+  await expect(loadBootstrap(90_000, sleep)).rejects.toThrow(log);
+  expect(sleep).not.toHaveBeenCalled();
+});
+
 it("gives up with something the person can do", async () => {
   invoke.mockRejectedValue(MISSING);
   await expect(loadBootstrap(0, async () => undefined)).rejects.toThrow("다시 시도");

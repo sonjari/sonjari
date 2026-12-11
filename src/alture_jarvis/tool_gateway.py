@@ -216,6 +216,8 @@ _PLATFORM_ONLY: tuple[tuple[str, frozenset[str]], ...] = (
     #   부르면 떼어 낸 프로세스 안에서 진다 → 모델에게 안 보이게 하고, 불리면 「맥에서는 아직」을 준다(_NOT_YET_ON_MAC).
     ("anim_pose_sheet", frozenset({"win32"})),
     ("anim_video_to_biped", frozenset({"win32"})),
+    # 12-09 영상 위 쫄라맨 겹친 그림 · 눈금(anim_overlay_check): 영상 프레임 · cv2 를 쓴다 — 위 둘과 같이 윈도우만.
+    ("anim_overlay_check", frozenset({"win32"})),
 )
 
 
@@ -253,6 +255,7 @@ _NOT_YET_ON_MAC: tuple[tuple[str, str, str, str], ...] = (
     ("camera_", "tool", "카메라(보기 · 얼굴 · 짐벌)", "대신할 도구가 없습니다 — 지금은 윈도우판에서만 됩니다."),
     ("anim_pose_sheet", "tool", "영상에서 자세 뽑기(포즈 시트)", "윈도우 PC 의 손자리에서 하세요."),
     ("anim_video_to_biped", "tool", "영상 자세를 바이페드로 옮기기", "3ds Max 가 있는 윈도우 PC 의 손자리에서 하세요."),
+    ("anim_overlay_check", "tool", "영상 위 쫄라맨 겹친 그림 · 어긋남 눈금", "윈도우 PC 의 손자리에서 하세요."),
     ("gen_video", "tool", "영상 생성(콘티 → 컷 시안 · 본판 굽기)",
      "엔비디아 그래픽카드(12GB 이상)가 있는 윈도우 PC 의 손자리에서 하세요 — 굽는 실행기가 CUDA 판만 있습니다(맥 Metal 판은 아직 안 쟀습니다)."),
     ("gen_song", "tool", "노래 만들기(가사 · 스타일 글 → 노래 후보 · 구간 다시)",

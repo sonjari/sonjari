@@ -172,7 +172,7 @@ it("ⓓ 다른 크기 칩을 누르면 받는 크기·창 칩이 그 크기의 �
   act(() => ctxChips(card)[1].click());
   expect(onPick).toHaveBeenLastCalledWith("qwen3.8-27b-swift-iq3xxs", 65536);
   act(() => sizeChips(card)[1].click());
-  expect(onPick).toHaveBeenLastCalledWith("qwen3.8-27b-swift", 131072);
+  expect(onPick).toHaveBeenLastCalledWith("qwen3.8-27b-swift", 65536);
 });
 
 it("ⓓ 추천(verified)이 묶음 안에 있으면 그 크기가 처음 골라져 있고 「이 PC 추천」 표시가 그 칩에만 붙는다", async () => {
@@ -218,7 +218,7 @@ it("ⓓ 바깥에서 묶음의 다른 크기를 고르면(추천을 받아 고�
   expect(ctxChips(root).map((chip) => chip.getAttribute("aria-checked"))).toEqual(["false", "false", "true"]);
 });
 
-it("ⓔ 이 PC 에 안 들어가는 크기 칩은 누를 수 없고, 처음에는 들어가는 것 가운데 가장 큰 크기가 골라져 있다", async () => {
+it("ⓔ 카드에 다 안 들어가는 크기도 경고를 보고 직접 고를 수 있다", async () => {
   const { models } = await sample();
   const swifts = models.filter((m) => m.family === "swift-27b")
     .map((m) => (m.key === "qwen3.8-27b-swift" ? { ...m, fits: false, largest_fitting_ctx: null } : m));
@@ -226,22 +226,22 @@ it("ⓔ 이 PC 에 안 들어가는 크기 칩은 누를 수 없고, 처음에�
   const root = mount(<ModelCard model={swifts[0]} variants={swifts} {...cardProps} usable={14.0} onPick={onPick} />);
   const [small, big] = sizeChips(root);
 
-  expect(big.disabled).toBe(true);
-  expect(big.title).toBe("IQ3_S — 이 PC 에 안 들어갑니다");
+  expect(big.disabled).toBe(false);
+  expect(big.title).toContain("CPU 램과 나눠 쓸 수 있습니다.");
   expect(small.disabled).toBe(false);
   expect(small.getAttribute("aria-checked")).toBe("true");
   act(() => big.click());
-  expect(onPick).not.toHaveBeenCalled();
-  expect(root.querySelector("header p")?.textContent).toContain("11.4GB");
+  expect(onPick.mock.lastCall?.at(0)).toBe(32768);
+  expect(onPick.mock.lastCall?.at(1)).toBe("qwen3.8-27b-swift");
 });
 
-it("ⓔ 어느 크기도 안 들어가는 PC 에서는 칩이 전부 꺼지고 카드는 예전처럼 「안 들어갑니다」를 말한다", async () => {
+it("ⓔ 전부 GPU에 들어가는 크기가 없어도 직접 고를 수 있다", async () => {
   const { models, picks } = await sample("4060-8gb");
   const root = mount(<Gallery models={models} kinds={kindsOf(picks)} usable={7} />);
   const card = root.querySelector(SWIFT_CARD)!;
-  expect(sizeChips(card).every((chip) => chip.disabled)).toBe(true);
+  expect([...sizeChips(card), ...ctxChips(card)].every((chip) => !chip.disabled)).toBe(true);
   expect(card.classList.contains("is-nofit")).toBe(true);
-  expect(card.textContent).toContain("이 PC 에는 어느 설정도 안 들어갑니다.");
+  expect(card.textContent).toContain("CPU 램과 나눠 쓸 수 있습니다.");
   // 그 PC 에 안 들어가는 대안은 추천에 넣지 않는다.
   expect(picks.some((pick) => pick.kind === "open_alternative")).toBe(false);
 });

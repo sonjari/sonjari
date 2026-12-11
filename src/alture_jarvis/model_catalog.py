@@ -24,6 +24,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import ollama_qwen4
+
 
 #: 조건 없이 쓸 수 있다고 널리 알려진 라이선스. 이 밖이면 화면이 「사용 조건 있음」과 원문 링크를 보여 준다.
 #:
@@ -95,6 +97,8 @@ class CatalogModel:
     text_only_vram_gb: dict[int, float] = field(default_factory=dict)
     engine: str = "ollama"
     measurements: tuple[tuple[str, str], ...] = ()
+    #: Actual device allocation can be lower than `vram_gb` when the model spills.
+    ollama_vram_gb: dict[int, float] = field(default_factory=dict)
     ram_gb: float | None = None
     primary: bool = False
     #: 이 모델을 받을 수 있는 가장 낮은 Ollama 판("0.40.21"). 그보다 옛 Ollama 면 **받기 전에** 막는다 — 다 받은 뒤
@@ -115,6 +119,7 @@ class CatalogModel:
             "ollama_tag": self.ollama_tag,
             "download_gb": self.download_gb,
             "vram_gb": {str(ctx): gb for ctx, gb in sorted(self.vram_gb.items())},
+            **({"ollama_vram_gb": self.ollama_vram_gb} if self.ollama_vram_gb else {}),
             "chain": (
                 {"ok": self.chain[0], "total": self.chain[1], "ctx": self.chain_ctx}
                 if self.chain else None
@@ -169,29 +174,22 @@ QWEN4 = CatalogModel(
                   ("13/13", "모의 창고 작업표 · 선택 순서와 최종 보관번호 확인 · 1회"),
                   ("10/10", "동시성 버그 수정 한 과제 · 기존 시험 3개와 독립 시험 7개")),
     caution="한국어 답에 한자가 섞인 사례가 있습니다. 그림 속 짧은 문자는 두 장 중 한 장을 정확히 읽었습니다.",
-    # 12-10: 측정 원기록(개발 PC 경로)은 추적용으로 여기 남기되, 손님 화면 응답(`public`)에는 싣지 않는다 — 지인 PC 사진에서
-    #   「측정 출처」에 D:\models\qwen4\... 와 내부 문서 이름이 그대로 보였다.
-    sources=(r"D:\models\qwen4\g3.txt J1/J2", r"D:\models\qwen4\h.txt H1/H2",
-             r"D:\models\qwen4\moec.txt M2", r"D:\models\qwen4\lc.txt L1", r"D:\models\qwen4\warm1\w2.txt",
-             "docs/인수인계_2026-12-05_코덱스_엔진.ko.md"),
 )
 
 #: ★ 12-07 대표: 「불칸(AMD · 인텔) 입장에서는 불공평하다 — 시험판 달고 먼저 넣자」. llama.cpp 엔진 Qwen4 는 엔비디아 전용이라
-#:   AMD · 인텔 카드와 맥은 Qwen4 를 쓸 길이 없었다. Ollama 공식 라이브러리(`qwen4:35b-a3b` · 0.40.21 에서 지원 · 12-07 확인)로 연다.
-#:   **손자리에서 한 번도 안 쟀다** — 메모리 칸은 받는 크기에서 어림한 값(external 이라 화면이 「추정」 · 「미검증」으로 적는다).
-#:   추천 등급(EXTERNAL_BY_TIER)에는 넣지 않는다 — 고르는 사람만 받는다.
 QWEN4_OLLAMA = CatalogModel(
     key="qwen4-35b-a3b-ollama", name="Qwen4 35B-A3B · Ollama 시험판", vendor="Alibaba",
-    ollama_tag="qwen4:35b-a3b", download_gb=37.0, vram_gb={32768: 38.0},
-    chain=None, chain_ctx=None, roles=("chat", "vision"), vision=True,
-    blurb="엔비디아가 아닌 그래픽카드(AMD · 인텔)와 맥에서도 Qwen4 를 쓰는 길입니다. 시험판 — 손자리에서 아직 안 쟀습니다.",
-    blurb_mac="맥에서 Qwen4 를 쓰는 길입니다. 받는 크기가 약 37GB 라 통합 메모리 48GB 이상에서만 권합니다. 시험판 — 아직 안 쟀습니다.",
+    ollama_tag=ollama_qwen4.TAG, download_gb=round(sum(a.size for a in ollama_qwen4.SHARDS) / 1e9, 1),
+    vram_gb={32768: 16.0, 65536: 16.5, 100000: 17.1},
+    ollama_vram_gb={32768: 9.64, 65536: 9.30, 100000: 8.93},
+    chain=None, chain_ctx=None, roles=("chat",), vision=False,
+    blurb="글 작업용 Qwen4입니다. 손자리 엔진과 같은 Unsloth IQ3_XXS 파일을 Ollama에 넣습니다.",
     status="external", license="Apache 2.0",
-    evidence=("Ollama 공식 라이브러리 qwen4:35b-a3b (약 37GB) · Ollama 0.40.21 릴리스 노트에 Qwen4-35B-A3B 지원",),
-    caution="시험판: 손자리 과제로 속도 · 성공률을 아직 안 쟀습니다. 그래픽카드에 다 안 들어가면 일부를 램으로 돌려 느릴 수 있습니다(램 48GB 이상 권장). "
-            "Ollama 0.40.21 이상이 필요합니다. 엔비디아 RTX 30 · 40 · 50 은 llama.cpp 엔진의 Qwen4 가 더 빠릅니다.",
-    links=(("Ollama", "https://ollama.com/library/qwen4"),),
-    checked_at="2026-12-07", min_ollama="0.40.21", split_moe=True,
+    evidence=("Unsloth UD-IQ3_XXS · 두 파일의 출처와 SHA-256을 고정했습니다.",
+              "RTX 3060 12GB 실측 · 창 32K / 64K / 100K에서 VRAM 9.64 / 9.30 / 8.93 GiB · 나머지는 CPU 램"),
+    caution="시험판 · Ollama 0.40.21 이상이 필요합니다. 그래픽카드에 다 안 들어가면 일부가 CPU 램에서 돌아 느릴 수 있습니다.",
+    links=(("Unsloth", "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/93903a4ac761af2b3f55e5f42e42a5264031f542/UD-IQ3_XXS"),),
+    checked_at="2026-12-10", min_ollama="0.40.21", split_moe=True,
 )
 
 CATALOG: tuple[CatalogModel, ...] = (
@@ -227,7 +225,7 @@ CATALOG: tuple[CatalogModel, ...] = (
         blurb="문서 만들기에서 26B 와 동급으로 쟀습니다. 12GB 이상을 권하며 적용 때 이 PC에서 다시 잽니다.",
         good_at="웹에서 찾아 문서로 정리하기(9/10) · 브라우저 일",
         weak_at="처음 보는 코드 고치기 — 베타 실사용에서 망가뜨림(2026-10-01, 1판)",
-        sources=("bench/browser_agents/results/multiturn_9b_2026-09-11.json", "git d375897c"),
+        sources=("git d375897c",),
         license="Apache 2.0",
         memory_device="RTX 3090 24GB", minimum_vram_gb=12.0,
     ),
@@ -251,8 +249,7 @@ CATALOG: tuple[CatalogModel, ...] = (
         vision=True,
         blurb="MoE 라 35B 인데도 한 번에 3B 만 계산합니다. 128K 로 3090 한 장에 들어가는 것을 이 PC 에서 쟀습니다.",
         good_at="웹에서 찾아 문서로 정리하기(10/10)",
-        sources=("https://ollama.com/library/qwen3.6/tags", "2026-09-20 이 PC 실측",
-                 "bench/browser_agents/results/multiturn_qwen36_35ba3b_128k_20260920_after.json"),
+        sources=("https://ollama.com/library/qwen3.6/tags",),
         status="verified",
         license="Apache 2.0",
         memory_device="RTX 3090 24GB", minimum_vram_gb=22.0,
@@ -275,8 +272,6 @@ CATALOG: tuple[CatalogModel, ...] = (
         vision=True,
         blurb="Qwen 3.8 27B 를 손본 판입니다. 그래픽카드 24GB 급에서 128K 창까지 다 올라가는 것을 이 PC 에서 쟀습니다.",
         good_at="코드 과제 12개 중 12개(창 64K · 과제마다 한 판) · 웹 조사 두 판에서 답의 값 53개 중 52개가 읽은 글과 일치",
-        sources=("bench/coding/results_polyglot_1008/swift_gsq_mtp_iq3s_64k.json",
-                 "docs/고칠것_전체목록_2026-10-03.ko.md X-17 덧붙임 1~4"),
         status="verified",
         license="Swift Open License v1.0",
         license_url="https://huggingface.co/ukisai/Swift-1.5-Qwen3.8-27B-GSQ-RCO-GGUF/blob/main/LICENSE",
@@ -312,7 +307,6 @@ CATALOG: tuple[CatalogModel, ...] = (
         good_at="코드 과제 12개 중 12개(창 64K · 과제마다 한 판) · 조사 일 세 판 중 두 판은 모든 칸이 맞았습니다(창 48K)",
         weak_at=("조사 일 한 판에서 책 한 권의 쪽수와 출간일을 다른 책의 값으로 적었습니다(창 48K · 세 판 중 한 판) · "
                  "같은 코드 과제에서 3비트 크기보다 걸음이 많고(116 대 85) 시간이 1.3배 들었습니다"),
-        sources=("bench/coding/results_polyglot_1008/swift_gsq_mtp_iq3xxs_64k.json",),
         status="verified",
         license="Swift Open License v1.0",
         license_url="https://huggingface.co/ukisai/Swift-1.5-Qwen3.8-27B-GSQ-RCO-GGUF/blob/main/LICENSE",
@@ -329,7 +323,7 @@ CATALOG: tuple[CatalogModel, ...] = (
     #   그래픽 메모리를 쥐어 Swift 의 글만 읽기 64K(13.8GB)가 안 들어갈 때의 다음 칸이다(9B 보다 위).
     #   2026-10-23 밤 이 PC(3090) 실측 · 글만 읽기 · 창 64K · 과제마다 한 판: 바깥 코드 과제 10/12(가운데 131초 · 9B 5/12) ·
     #   한국어 3/3(한 판에 한자 한 낱말) · 가격 조사 2/3 · 2/3(놓친 곳은 둘 다 봇 검사에 막힌 G마켓) · 그래픽 메모리 12.4GB ·
-    #   모델 몫 12GB 로 흉내 냈을 때 88% 가 카드에 올라가고 초당 116토큰(9B 94~95). 기록 `D:\bench_tmp\sixteen_gb_1023\`.
+    #   모델 몫 12GB 로 흉내 냈을 때 88% 가 카드에 올라가고 초당 116토큰(9B 94~95).
     #   MoE 라 넘치는 몫이 CPU 로 가도 덜 느려진다. 그림 있는 값은 재지 않았다 — 아래 vram_gb 는 글만 읽기 값 + 부속 약 0.9GB 어림.
     CatalogModel(
         key="qwen3.6-35b-iq2m",
@@ -345,7 +339,6 @@ CATALOG: tuple[CatalogModel, ...] = (
         blurb="35B 를 2비트로 눌러 담았습니다. 3ds Max · 유니티 · 게임처럼 그래픽카드를 쓰는 프로그램을 같이 켜 둘 때 고르세요.",
         good_at="그래픽카드를 나눠 써도 빠름 — 모델 자리 12GB 흉내에서 초당 116토큰(같은 조건 Swift 27B 작은 판 6토큰 · 2026-10-30) · 코드 과제 12개 중 10개(창 64K · 과제마다 한 판) · 한국어 3/3",
         weak_at="2비트라 Swift 27B 보다 코드 과제 두 개를 더 놓쳤습니다(10 대 12) · 글만 읽기로 쓰면 그림을 읽지 못합니다",
-        sources=("D:/bench_tmp/sixteen_gb_1023 (code · korean · price · speed runs.jsonl · 2026-10-23 밤)",),
         status="verified",
         license="Apache 2.0",
         links=(("Hugging Face", "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF"),),
@@ -369,7 +362,6 @@ CATALOG: tuple[CatalogModel, ...] = (
         blurb="Qwen 3.8 27B 를 3비트로 눌러 담은 판입니다. 화면 읽기까지 한 모델로 됩니다.",
         good_at="코드 과제 12개 중 11개(창 64K · 과제마다 한 판)",
         weak_at="같은 과제에서 두 판이 600초 상한에 걸렸습니다(한 판은 답을 맞히고도 못 끝냄)",
-        sources=("bench/coding/results_polyglot_1008/gsq_mtp_iq3s_64k.json",),
         status="verified",
         license="Apache 2.0",
         links=(("모델 카드", "https://huggingface.co/ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF"),),
@@ -404,8 +396,6 @@ CATALOG: tuple[CatalogModel, ...] = (
                    "웹 조사(기사 3개를 읽고 엑셀로)는 약 7분에 끝까지 해냈습니다. 큰 조사는 집 PC 와 짝지으면 더 빠릅니다."),
         good_at="웹에서 찾아 표로 정리하기 — 가격 조사 7판에서 온전한 줄 37/63(8GB 노트북 · 창 48K · 글만 읽기), 같은 노트북의 4B 는 24/63",
         weak_at="4B 보다 느립니다(과제 하나 가운데 447초 대 278초) · 글만 읽기로 쓰면 그림을 읽지 못합니다",
-        sources=("부산 노트북 measure_kit 결과 run_9b_q3_text_48k(2026-10-14 03:38) · 9b_q3_text_64k_spill(07:12)",
-                 "이 PC measure_kit 결과 night_1014/9b_unsloth_q3_text_48k(2026-10-14 06:42)"),
         status="verified",
         license="Apache 2.0",
         links=(("Hugging Face", "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF"),),
@@ -435,7 +425,6 @@ CATALOG: tuple[CatalogModel, ...] = (
         blurb="메모리가 작은 기기(6GB 그래픽카드 · 16GB 맥)에서 그림 읽기를 끄면 창 48K 로 전부 올라갑니다. 2B 로 내려가는 것보다 조사 일을 해냅니다.",
         good_at="6GB 노트북에서 카드에 전부 올라가는 가장 큰 조합 — 가격 조사 7판 10/63(같은 노트북의 2B 는 첫 네 과제 0)",
         weak_at="큰 모델보다 많이 틀립니다(같은 과제 8GB 의 9B 3비트 37/63) · 글만 읽기로 쓰면 그림을 읽지 못합니다",
-        sources=("6GB 노트북 measure_kit 결과 4b_q3_text_48k(2026-10-14 02:09)",),
         status="verified",
         license="Apache 2.0",
         links=(("Hugging Face", "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF"),),
@@ -453,7 +442,6 @@ CATALOG: tuple[CatalogModel, ...] = (
         download_gb=3.4, vram_gb={32768: 4.2, 49152: 4.8, 65536: 5.2}, chain=None, chain_ctx=None, roles=("chat",), vision=True,
         blurb="노트북 RTX 5050 8GB에서 32K·100% GPU·60.4 tok/s를 확인했습니다. 일 성공률은 아직 안 쟀습니다.",
         status="verified", license="Apache 2.0", memory_device="RTX 5050 Laptop 8GB",
-        sources=("docs/인수인계_2026-09-19_새벽.ko.md §4 — 노트북 /api/ps 4,197,596,527 bytes",),
         evidence=("Hugging Face 최근 30일 다운로드 약 696만 · 좋아요 924",
                   "Ollama 공식: 도구 호출 · 이미지 · 생각 모드"),
         caution="평: Hugging Face 토론에 빈 생각 블록 템플릿 수정 제안(#14)",

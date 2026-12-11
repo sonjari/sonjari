@@ -1677,6 +1677,8 @@ button.output-name { color: rgb(var(--brand)); cursor: pointer; text-decoration:
 .health-bar > span { flex: 1 1 12rem; min-width: 0; }
 .health-bar-actions { display: flex; gap: .4rem; margin-left: auto; flex-wrap: wrap; }
 .health-bar-actions button { margin-left: 0; }
+/* 고치는 동안 받은 정도(12-10) — 색은 띠 글자색을 따른다(새 색 없음). */
+.health-bar-progress { flex: 1 1 8rem; max-width: 14rem; height: 6px; accent-color: currentColor; }
 .health-bar-note {
   flex-basis: 100%; margin: 0; padding-left: calc(14px + .55rem);
   color: rgb(var(--text-2)); font-size: var(--fs-2); line-height: 1.45;

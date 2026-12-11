@@ -53,9 +53,9 @@ async function mount(node: () => ReactElement) {
   await act(async () => {});
 }
 
-function Paths({ api, reason }: { api: SetupApi; reason: CloudReason }) {
+function Paths({ api, reason, onSmall = () => {} }: { api: SetupApi; reason: CloudReason; onSmall?: () => void }) {
   const free = useFreeStart(api);
-  return <StartPaths reason={reason} rec={rec({ mode: "no_gpu" })} free={free} localOpen={false} onSmall={() => {}} />;
+  return <StartPaths reason={reason} rec={rec({ mode: "no_gpu" })} free={free} localOpen={false} onSmall={onSmall} />;
 }
 
 function Warm({ api }: { api: SetupApi }) {
@@ -77,10 +77,21 @@ it("갈림길은 그래픽카드 없음 · 너무 작음 · 8GB 이하에서만 
   expect(cloudReason(null, false)).toBeNull();
 });
 
-it("길은 무료 → 내 키 → 작은 모델 순서이고, 판정 문장이 먼저 나온다", async () => {
-  const { api } = fakeApi();
-  await mount(() => <Paths api={api} reason="no_gpu" />);
+it("GPU가 없어도 로컬 시험을 열 수 있고 무료 선택은 동의 전까지 켜지 않는다", async () => {
+  const { api, byokSet } = fakeApi();
+  const onSmall = vi.fn();
+  await mount(() => <Paths api={api} reason="no_gpu" onSmall={onSmall} />);
   expect(host.querySelector("h1")?.textContent).toBe("그래픽카드 없이 바로 시작합니다");
+  expect(host.textContent).toContain("그래픽카드 없이 시스템 램으로 시험합니다");
+  await act(async () => button("이 PC에서 Ollama 시험하기")!.click());
+  expect(onSmall).toHaveBeenCalledTimes(1);
+  expect(button("무료로 바로 시작")).toBeTruthy();
+  expect(byokSet).not.toHaveBeenCalled();
+});
+
+it("작은 카드에서는 무료 → 내 키 → 작은 모델 순서로 보인다", async () => {
+  const { api } = fakeApi();
+  await mount(() => <Paths api={api} reason="small_card" />);
   const names = [...host.querySelectorAll(".start-name b")].map((b) => b.firstChild?.textContent);
   expect(names).toEqual(["무료로 바로 시작", "내 API 키로", "작은 모델을 이 PC 에"]);
 });

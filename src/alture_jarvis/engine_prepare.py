@@ -13,6 +13,8 @@ import uuid
 
 import httpx
 
+from . import engine_http
+
 from .engine_bridge import MODEL, engine_request, tools_prefix_key
 
 LOG = logging.getLogger(__name__)
@@ -199,7 +201,7 @@ class ModePreparation:
             headers = {"X-Sonjari-Prime": "1", "X-Sonjari-Mode-Prepare": intent["ticket"]}
             from .ollama import shared_verify
 
-            with httpx.Client(verify=shared_verify(), timeout=httpx.Timeout(300, connect=3)) as http:
+            with engine_http.client(self.client.config.ollama_base_url, verify=shared_verify(), timeout=httpx.Timeout(300, connect=3)) as http:
                 result = http.post(f"{self.client.config.ollama_base_url}/api/chat", headers=headers, json=body)
                 result.raise_for_status()
                 payload = result.json()

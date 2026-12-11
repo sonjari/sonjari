@@ -40,6 +40,23 @@ def _free_on(cloud):
 _PREVIEWS = [(1, "## 첫째", "첫째 구간 앞부분"), (2, "## 둘째", "둘째"), (3, "## 셋째", "셋째 RTX 4080 16GB")]
 
 
+def test_picker_runs_only_on_public_pages() -> None:
+    """12-10 아스트라 검토: 구간 고르기는 첫 줄 · 앞 200자를 무료 클라우드로 보낸다 — 공개로 보이는 주소에서만."""
+    from alture_jarvis.page_sections import SECTION_PICKER, section_picker_for
+
+    hand = lambda previews: [1]  # noqa: E731
+    token = SECTION_PICKER.set(hand)
+    try:
+        assert section_picker_for("browser_read", "https://ko.wikipedia.org/wiki/서울") is hand
+        assert section_picker_for("browser_read", "https://mail.google.com/mail/u/0/#inbox") is None
+        assert section_picker_for("browser_read", "http://192.168.0.10/admin") is None
+        assert section_picker_for("browser_read", "") is None
+        assert section_picker_for("local_read_text_file", "https://ko.wikipedia.org/wiki/서울") is None
+    finally:
+        SECTION_PICKER.reset(token)
+    assert section_picker_for("browser_read", "https://ko.wikipedia.org/wiki/서울") is None  # 스위치 꺼짐
+
+
 def test_switch_is_off_by_default_and_needs_saved_free_consent(tmp_path) -> None:
     seen: list = []
     cloud = _cloud(tmp_path, seen)

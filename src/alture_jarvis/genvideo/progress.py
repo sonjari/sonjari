@@ -1,6 +1,6 @@
 """`sd-cli` 로그 → 단계 · 그리기 비율 · 단계 초 (2026-11-16).
 
-실측 로그(`D:\\models\\video\\out_1116\\night\\p1_fast.log` · `ltx\\p1_ltx.log`)에서 확인한 줄:
+실측 로그(FastWan 및 LTX 검증 로그)에서 확인한 줄:
 - `[I] loading diffusion model from '…'`                       → 1 올리기
 - `[I] get_learned_condition completed, taking 40.69s`          → 2 글 읽기 끝(초)
 - `  |====>   | 1/3 -   8.08s/it - ETA 00:16` (`\\r` 덮어쓰기)   → 3 그리기 · 비율 1/3 (ETA 는 읽지 않는다 — 손자리 규칙)

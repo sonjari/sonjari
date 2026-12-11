@@ -54,7 +54,11 @@ def test_satellite_gpu_facts_skip_this_device_card(tmp_path, monkeypatch) -> Non
     mac = SimpleNamespace(jarvis_role="satellite", data_dir=tmp_path, home_ollama_url="http://100.64.0.2:8092/v1/llm")
     fake = SimpleNamespace(ollama=ollama, config=mac)
     facts = agent_mod.BrowserAgent._gpu_facts(fake)
-    assert facts == {"gpu_share": 1.0, "model_gb": 0.0, "runs_on": "home_pc"} and not read
+    assert facts == {"gpu_share": 1.0, "model_gb": 0.0, "cpu_spill_gib": 0.0, "runs_on": "home_pc"} and not read
+    ollama.health = lambda role="chat": {"size": 10 * 2**30, "size_vram": 8 * 2**30}
+    facts = agent_mod.BrowserAgent._gpu_facts(fake)
+    assert facts["gpu_share"] == .8 and facts["cpu_spill_gib"] == 2
+    assert facts["runs_on"] == "home_pc" and "card_full" not in facts and not read
     pc = SimpleNamespace(jarvis_role="", data_dir=tmp_path)
     facts = agent_mod.BrowserAgent._gpu_facts(SimpleNamespace(ollama=ollama, config=pc))
     assert facts["card_full"] is True and read and "runs_on" not in facts

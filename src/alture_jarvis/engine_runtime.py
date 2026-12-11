@@ -28,7 +28,7 @@ from pathlib import Path
 
 import psutil
 
-from . import winapi
+from . import engine_http, winapi
 from .config import setting
 from .engine_assets import CUDA12, AssetError, EngineAssets, MODEL_NAME, PROJECTOR, SERVER, asset_root, variant_for_capability
 from .engine_bridge import BRIDGE_URL, MODEL, EngineBridge
@@ -199,6 +199,27 @@ SMALL_FIT = Profile(65536, 1, "f16", auto_fit=True, min_ram_gib=20)
 #:   정답 9/9 같음 · 초당): 표 옮겨 쓰기 181→200 · 도구 162→176 · 코드 183→211 · 긴 생각 149~155→155~158 · 생각 끈 글짓기 111→103.
 #:   12-08 위 줄의 「3 117~126」은 옛 엔진 판 값이라 이번 판과 다르다. 긴 판 CUDA 오류(#33673)는 운영 영수증으로 지켜본다.
 LARGE_ONE_SLOT = replace(LARGE, context=100000, slots=1, kv="f16", unified=False, mtp=3, measured_vram_mib=17523)
+
+
+def ram_swap_enabled() -> bool:
+    """칸 교대 때 디스크 저장 · 되살리기 대신 엔진 램 캐시(`--cache-ram`)에 맡기는 시험 스위치(12-10 · 기본 꺼짐).
+
+    맞대기(bench/engine_spec_1209/cache_ab.py · 앞부분 4.95만 토큰 · n=3): 되살리기 시작부터 이어짐 끝까지 디스크 1.67~1.71초 ·
+    램 0.59~0.64초. 운영에선 램 되살리기 8건 중 1건이 709ms 뒤 전부 다시 읽었다(엔진 로그) — 꼬리 · 실패를 운영에서 하루 재기 전엔
+    기본값으로 바꾸지 않는다(아스트라 검토 2 · 설계_모드대기 12절). 켜려면 JARVIS_ENGINE_RAM_SWAP=1.
+    """
+    try:
+        from .config import setting
+
+        return str(setting("JARVIS_ENGINE_RAM_SWAP", "0")).strip().lower() in {"1", "true", "on", "yes"}
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def ram_prompt_cache_on(profile) -> bool:
+    """이 설정으로 띄운 엔진에 램 캐시가 켜져 있나 — 실행 인자를 직접 본다(64K · 자동 배치는 `--cache-ram 0`)."""
+    args = engine_argv("engine", "model", profile, "slots")
+    return not any(a == "--cache-ram" and b == "0" for a, b in zip(args, args[1:]))
 
 
 def one_slot_enabled() -> bool:
@@ -682,7 +703,7 @@ def ollama_call(path, body=None, *, timeout=15):
     req = urllib.request.Request(
         "http://127.0.0.1:11434" + path, payload, {"Content-Type": "application/json"}
     )
-    with urllib.request.urlopen(req, timeout=timeout) as res:
+    with engine_http.urlopen(req, timeout=timeout) as res:
         return json.load(res)
 
 
@@ -759,8 +780,14 @@ class CardLease:
                 exe = Path(proc.exe())
                 if not exe.is_absolute() or exe.name.lower() != "ollama.exe" or "serve" not in args:
                     raise RuntimeError("unrecognized owner of port 11434")
+                try:
+                    model_location = next((value for name, value in proc.environ().items()
+                                           if name.upper() == "OLLAMA_MODELS"), None)
+                except (psutil.AccessDenied, psutil.NoSuchProcess) as error:
+                    raise EngineConfigurationError("ollama_model_location_unavailable") from error
                 host = getattr(getattr(conn, "laddr", None), "ip", None)
-                self.state["ollama"] = {**identity(proc), "exe": str(exe), "args": args, "host": host}
+                self.state["ollama"] = {**identity(proc), "exe": str(exe), "args": args, "host": host,
+                                        "model_location": model_location}
                 self.record()
                 runners = self._runners(proc)
             # Look only at the tray and the confirmed listener. A scout can run another serve.
@@ -830,11 +857,17 @@ class CardLease:
             # 이전 수신 범위를 보존한다. 주소 기록이 없는 일지는 루프백에서 복구한다.
             host = ipaddress.ip_address(saved.get("host") or "127.0.0.1")
             endpoint = f"[{host}]:11434" if host.version == 6 else f"{host}:11434"
+            environment = {**os.environ, "OLLAMA_HOST": endpoint}
+            if "model_location" in saved:
+                if saved["model_location"] is None:
+                    environment.pop("OLLAMA_MODELS", None)
+                else:
+                    environment["OLLAMA_MODELS"] = saved["model_location"]
             child = subprocess.Popen([str(exe), *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      # ★ 12-08: DETACHED 면 Ollama 가 띄우는 자식마다 새 터미널 창이 번쩍인다 — 숨은 콘솔을 물려준다.
                                      stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW |
                                      subprocess.CREATE_NEW_PROCESS_GROUP,
-                                     env={**os.environ, "OLLAMA_HOST": endpoint})
+                                     env=environment)
             self.state["restarted_ollama"] = identity(psutil.Process(child.pid))
             self.record()
         while True:
@@ -1050,7 +1083,7 @@ class EngineService:
                     if used > self.tune_total - SPILL_MARGIN_MIB or min(ram, commit) < 1024:
                         raise RuntimeError("측정용 엔진 자원 부족")
                     try:
-                        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=0.5) as response:
+                        with engine_http.urlopen(f"http://127.0.0.1:{port}/health", timeout=0.5) as response:
                             healthy = json.load(response).get("status") == "ok"
                     except (OSError, ValueError):
                         healthy = False
@@ -1283,6 +1316,7 @@ class EngineService:
                     ENGINE_URL, self.data, sha, build + ("-v" + projector_id if vision else ""),
                     profile.kv, window, profile.slots, size=size,
                     cache_dir=self.data / "engine_slots_vision" if vision else None,
+                    ram_swap=ram_swap_enabled() and ram_prompt_cache_on(profile),
                 )
                 self.retry.attempt()
                 self._progress("load_engine")

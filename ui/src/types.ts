@@ -720,6 +720,27 @@ export interface SelfHealResult {
   fixed?: boolean;
   why?: string;
   error?: string;
+  healer?: string;
+  /** 「Ollama 고치기」가 한 일 — 고치기 전 · 뒤 판, 다시 받았나(12-10). */
+  detail?: { version_before?: string; version_after?: string; downloaded?: boolean; phase?: string; install_error?: string };
+}
+
+/** 「Ollama 고치기」를 누르기 전에 보일 것(12-10) — 다시 받나 · 크기(모르면 0) · 지금 판 → 받을 판(모르면 빈칸). */
+export interface SelfHealPlan {
+  action: string;
+  downloads?: boolean;
+  current_version?: string;
+  next_version?: string;
+  download_bytes?: number;
+}
+
+/** 고치는 동안의 진행(설치기 상태의 `install` 칸). */
+export interface SelfHealProgress {
+  phase?: string;
+  received?: number;
+  total?: number;
+  version?: string;
+  error?: string;
 }
 
 /** 「쓰는 법」 쇼 (2026-10-27 · 백엔드 `usage_show.status`). 마법사를 마친 사람 중 아직 안 본 사람에게만 `show: true`. */

@@ -154,7 +154,7 @@ def _resident(monkeypatch, names: list[str]) -> None:
     빨간불이 됐다. 기계 상태에 기대는 단위 검사는 검사가 아니다.
     """
     import io
-    import urllib.request
+    from alture_jarvis.self_care import engine_http
 
     class _Response(io.BytesIO):
         def __enter__(self):
@@ -164,28 +164,35 @@ def _resident(monkeypatch, names: list[str]) -> None:
             return False
 
     payload = json.dumps({"models": [{"name": name} for name in names]}).encode("utf-8")
-    monkeypatch.setattr(
-        urllib.request, "urlopen", lambda *a, **k: _Response(payload)
-    )
+    asked = []
+
+    def urlopen(url, *, timeout):
+        asked.append(url)
+        return _Response(payload)
+
+    monkeypatch.setattr(engine_http, "urlopen", urlopen)
+    return asked
 
 
 def test_our_own_coder_holding_the_gpu_is_not_a_silent_failure(
     tmp_path: Path, monkeypatch
 ) -> None:
     """Code 잡이 도는 동안 코더가 GPU 를 쥐는 것은 의도된 동작이다."""
-    _resident(monkeypatch, ["qwen3.8:27b-mtp-q4_K_M"])
+    asked = _resident(monkeypatch, ["qwen3.8:27b-mtp-q4_K_M"])
 
     organ = _probe(tmp_path, empty_commit=False, fabricated=False)
 
     assert organ["state"] == "ok", organ["detail"]
+    assert asked == ["http://127.0.0.1:1/api/ps"]
 
 
 def test_a_stranger_model_holding_the_gpu_is_still_reported(
     tmp_path: Path, monkeypatch
 ) -> None:
-    _resident(monkeypatch, ["llama3:70b"])
+    asked = _resident(monkeypatch, ["llama3:70b"])
 
     organ = _probe(tmp_path, empty_commit=False, fabricated=False)
 
     assert organ["state"] == "down"
     assert "우리 것이 아닌" in organ["detail"]
+    assert asked == ["http://127.0.0.1:1/api/ps"]

@@ -47,7 +47,7 @@ _QUOTED_WHOLE = re.compile(r"""^(["'])(.*)\1$""", re.DOTALL)
 def split_command_line(raw: str) -> list[str]:
     """명령 한 줄 → 조각. **윈도우 경로의 역슬래시를 지우지 않는다.**
 
-    ★ 2026-10-19: 맡기기 `check` 에 `C:\\RoboMetaFit\\tools\\…\\python.exe -m pytest …` 를 주자 `shlex.split(posix=True)` 가
+    ★ 2026-10-19: 맡기기 `check` 에 `C:\\<python>\\python.exe -m pytest …` 를 주자 `shlex.split(posix=True)` 가
       역슬래시를 「다음 글자 그대로」 표시로 읽어 통째로 지웠다 — 프로그램 이름이 `robometafittoolsalture-jarvis.venvscriptspython`
       이 되어 `project_command_not_allowed` 로 거절됐다. 같은 것을 자르는 자리가 둘(`_split_command` · 검증 명령 입구)이라 여기 하나로 모았다.
       윈도우에서는 역슬래시가 경로 글자다: `posix=False` 로 쪼갠 뒤 조각을 감싼 따옴표만 벗긴다. 닫히지 않은 따옴표는 그대로 ValueError.
@@ -1432,7 +1432,7 @@ def repair_doubled_folder(path: Path, *, allow_missing_leaf: bool = False) -> Pa
 def repair_glued_path(path: Path, *, allow_missing_leaf: bool = False) -> Path | None:
     """구분자(역슬래시)가 빠져 두 폴더 이름이 붙은 경로를 **실제 폴더로** 나눈다. 딱 하나로 정해질 때만, 아니면 None.
 
-    ★ 2026-10-02 Ornith 35B 코딩 사다리: 작업 폴더 `C:\\RoboMetaFit\\tools\\ladder_ornith\\…` 를 모델이
+    ★ 2026-10-02 Ornith 35B 코딩 사다리: 작업 폴더 경로 를 모델이
       `tools ladder_ornith` · `toolsladder_ornith` · `tools_ladder_ornith` 로 썼다 — 언제나 `tools` 와 `ladder` 사이 한 곳,
       판의 첫 직접 호출부터. 같은 모델에게 단발 호출·같은 대화 모양·생각 켜기로 각 4번씩 재 보니 전부 맞게 썼다
       (단독으로는 재현 안 됨 — 원인 판별은 실패한 판의 실제 요청을 붙잡아야 끝난다). 원인과 무관하게, 디스크에 있는
@@ -2701,7 +2701,7 @@ class LocalComputerTools:
 
         코드 탭은 「찾아보기」로 아무 폴더나 고르게 해 놓고, 보내는 순간 그 폴더가 허용 목록
         (바탕화면·문서·다운로드) 밖이라며 **요청 전체를 400 으로 거절**했다. 실제 사람 PC 의
-        저장소는 대개 `D:/dev`·`E:/...` 에 있다 — 코드 모드가 사실상 안 되는 판이었다.
+        저장소는 대개 다른 드라이브에 있다 — 코드 모드가 사실상 안 되는 판이었다.
 
         고른 것은 사람의 명시적 동작이므로 그 폴더 안은 허락으로 본다. 대신 **너무 넓은 자리**
         (드라이브 통째·홈 통째·시스템·AppData·온텔릭 자기 데이터가 든 자리)는 여전히 막는다 —

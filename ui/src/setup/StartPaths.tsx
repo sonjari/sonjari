@@ -16,7 +16,7 @@ import "./startPaths.css";
  * - 켜는 호출은 설정과 같은 `byokSet` 하나다(사슬 + consent + free_consent). 화면이 따로 규칙을 만들지 않는다.
  */
 
-export type CloudReason = "no_gpu" | "too_small" | "small_card";
+export type CloudReason = "no_gpu" | "too_small" | "small_card" | "local_failed";
 
 /** 카드 등급이 이만큼 이하면 「작은 모델만」 — 무료 먼저를 권한다. 큰 엔진은 12GB 등급부터 돈다(`engine_runtime.profiles_for`). */
 export const SMALL_CARD_TIER_GB = 8;
@@ -182,7 +182,13 @@ function headline(reason: CloudReason, rec: Recommendation | null): { title: str
   if (reason === "no_gpu") {
     return {
       title: t("그래픽카드 없이 바로 시작합니다"),
-      lead: t("이 PC 에는 AI 모델을 올릴 그래픽카드가 없습니다. 생각하는 일은 밖의 AI 가 하고, 크롬 · 파일 · 문서를 다루는 손일은 Sonjari가 이 PC 에서 합니다."),
+      lead: t("무료 모델이나 내 API 키로 시작할 수 있습니다. 이 PC에서 Ollama를 쓰려면 시스템 램으로 실행하며 느릴 수 있습니다."),
+    };
+  }
+  if (reason === "local_failed") {
+    return {
+      title: t("무료 모델로 시작하기"),
+      lead: t("Kilo 또는 오픈라우터를 고르세요. 동의한 뒤에만 외부 모델을 켭니다."),
     };
   }
   if (reason === "too_small") {
@@ -194,7 +200,7 @@ function headline(reason: CloudReason, rec: Recommendation | null): { title: str
     };
   }
   return {
-    title: t("이 PC 는 작은 모델만 올라갑니다"),
+    title: t("이 PC는 그래픽카드 메모리가 적습니다"),
     lead: gb
       ? t("그래픽카드 메모리가 {0}GB 입니다. Sonjari의 큰 엔진은 12GB 이상에서 돕니다. 무료로 먼저 시작하고, 원하면 작은 모델도 이 PC 에 받아 두세요.", gb.toFixed(0))
       : t("Sonjari의 큰 엔진은 그래픽카드 12GB 이상에서 돕니다. 무료로 먼저 시작하고, 원하면 작은 모델도 이 PC 에 받아 두세요."),
@@ -202,8 +208,8 @@ function headline(reason: CloudReason, rec: Recommendation | null): { title: str
 }
 
 function smallSub(reason: CloudReason, rec: Recommendation | null): string {
-  if (reason === "no_gpu") return t("그래픽카드가 없어 이 PC 에 올리기 어렵습니다 · 받아 둔 모델이 있으면 직접 고릅니다");
-  if (reason === "too_small") return t("여유 있게 들어가는 모델이 없습니다 · 받아 둔 모델이 있으면 직접 고릅니다");
+  if (reason === "no_gpu") return t("그래픽카드 없이 시스템 램으로 시험합니다");
+  if (reason === "too_small") return t("시스템 램을 함께 쓸 수 있습니다. 모델을 직접 고르세요.");
   const pick = rec?.picks?.[0];
   return pick
     ? t("{0} · {1}GB 받기 · 짧은 일 · 큰 조사는 버거움", pick.name, pick.download_gb.toFixed(1))
@@ -336,7 +342,8 @@ export function StartPaths({ reason, rec, free, localOpen, onSmall }: {
           )}
           <p className="start-note">{t("오픈라우터 무료 하루 50번(충전 계정 1,000번) · 유료 모델은 쓴 만큼 내 계정에서 나갑니다.")}</p>
         </>)}
-        {path("small", free.available ? 3 : 1, t("작은 모델을 이 PC 에"), smallSub(reason, rec), t("안 나감"), true,
+        {reason !== "local_failed" && path("small", free.available ? 3 : 1,
+          reason === "no_gpu" ? t("이 PC에서 Ollama 시험하기") : t("작은 모델을 이 PC 에"), smallSub(reason, rec), t("안 나감"), true,
           <p className="start-note">{t("오른쪽에서 모델을 고르고 아래 단추로 받습니다. 무료 길과 같이 켜 두면, 무료 한도가 찬 때와 원래 폴더의 코드를 바로 고치는 일은 이 PC 모델이 맡습니다.")}</p>)}
       </ol>
       {free.error && <p role="alert" className="settings-error">{free.error}</p>}
@@ -345,12 +352,12 @@ export function StartPaths({ reason, rec, free, localOpen, onSmall }: {
 }
 
 /** 오른쪽 칸 — 길마다 무엇이 밖으로 나가나. 약속을 부풀리지 않는다. */
-export function StartPathsFacts() {
+export function StartPathsFacts({ localAvailable = true }: { localAvailable?: boolean }) {
   return (
     <dl className="setup-facts start-facts">
       <div><dt>{t("무료로 바로 시작")}</dt><dd>{t("작업 글 · 읽은 페이지 · 파일 내용이 Kilo 로 갑니다. 기록 · 학습될 수 있습니다")}</dd></div>
       <div><dt>{t("내 API 키로")}</dt><dd>{t("고른 공급자로 갑니다. 요금은 내 계정에서 나갑니다")}</dd></div>
-      <div><dt>{t("작은 모델")}</dt><dd>{t("아무것도 밖으로 안 나갑니다")}</dd></div>
+      {localAvailable && <div><dt>{t("작은 모델")}</dt><dd>{t("아무것도 밖으로 안 나갑니다")}</dd></div>}
       <div><dt>{t("나중에")}</dt><dd>{t("설정 › 모델에서 언제든 바꿉니다")}</dd></div>
     </dl>
   );

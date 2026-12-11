@@ -43,7 +43,7 @@ def service(tmp_path, laptop):
 
 def test_8gb_recommendation_is_the_measured_9b_q3_text_only_then_smaller():
     # ★ 2026-10-14 대표 결정: 8GB 의 첫 추천은 9B 3비트 글만 읽기 48K(가격 조사 37/63 · 같은 노트북의 4B 24/63).
-    #   그 전에는 4B 32K 였다. 안 들어가면 같은 모델 32K, 그다음 4B 3비트 글만 읽기 48K(2026-10-14 밤 6GB 급 추천)로 내려간다.
+    #   추천의 대안 순서는 같은 모델 32K, 그다음 4B 3비트 글만 읽기 48K다. 적용은 사용자가 고른 값으로 한다.
     result = recommend({'gpus': [{'name': 'RTX 5050 Laptop', 'vram_total_gb': 7.96, 'display_active': True}],
                         'ollama': {'installed': [], 'vulkan_setting': 'off'}})
     assert (result['model_key'], result['num_ctx'], result['text_only']) == ('qwen3.5-9b-q3', 49152, True)
@@ -51,17 +51,18 @@ def test_8gb_recommendation_is_the_measured_9b_q3_text_only_then_smaller():
     assert [(a['model_key'], a['num_ctx']) for a in result['alternatives']][:2] == [('qwen3.5-9b-q3', 32768), ('qwen3.5-4b-q3', 49152)]
 
 
-def test_76_percent_gpu_retries_4b_at_32k_before_saving(tmp_path: Path):
+def test_76_percent_gpu_saves_the_9b_and_reports_spill_and_speed(tmp_path: Path):
     fake = Laptop()
     setup, events = service(tmp_path, fake)
     result = setup.apply('qwen3.5-9b', 32768)
     assert result['ok']
     saved = read_selection(setup.config.data_dir)
-    assert (saved['chat_model'], saved['num_ctx'], saved['verified']['gpu_share']) == ('qwen3.5:4b', 32768, 1.)
-    assert [p['chat_model'] for e, p in events if e == 'setup_model_applied'] == ['qwen3.5:4b']
-    assert result['warnings']
+    assert (saved['chat_model'], saved['num_ctx'], saved['verified']['gpu_share']) == ('qwen3.5:9b', 32768, .76)
+    assert [p['chat_model'] for e, p in events if e == 'setup_model_applied'] == ['qwen3.5:9b']
+    assert result['spill'] == {'gpu_share': .76, 'cpu_gib': 2400 / 2**30}
+    assert result['bench']['tokens_per_sec'] == 64
     generated = [c for c in fake.calls if c.get('prompt') and c.get('keep_alive') != 0]
-    assert [c['model'] for c in generated] == ['qwen3.5:9b', 'qwen3.5:4b']
+    assert [c['model'] for c in generated] == ['qwen3.5:9b']
 
 
 def test_a_fully_loaded_9b_is_kept_without_fallback(tmp_path: Path):
@@ -70,20 +71,23 @@ def test_a_fully_loaded_9b_is_kept_without_fallback(tmp_path: Path):
     assert read_selection(setup.config.data_dir)['chat_model'] == 'qwen3.5:9b'
 
 
-def test_offloaded_candidates_never_replace_the_previous_selection(tmp_path: Path):
+def test_selected_model_applies_when_all_available_sizes_would_spill(tmp_path: Path):
     setup, events = service(tmp_path, Laptop({'qwen3.5:9b': .76, 'qwen3.5:4b': .8, 'qwen3.5:2b': .9}))
     result = setup.apply('qwen3.5-9b', 32768)
-    assert not result['ok']
-    assert setup.config.model_for('chat') == 'old-model'
-    assert read_selection(setup.config.data_dir) is None
-    assert not any(e == 'setup_model_applied' for e, _ in events)
+    assert result['ok'] and result['spill']['gpu_share'] == .76
+    assert setup.config.model_for('chat') == 'qwen3.5:9b'
+    assert read_selection(setup.config.data_dir)['chat_model'] == 'qwen3.5:9b'
+    assert [attempt['model'] for attempt in result['attempts']] == ['qwen3.5:9b']
+    assert [p['chat_model'] for e, p in events if e == 'setup_model_applied'] == ['qwen3.5:9b']
 
 
-def test_missing_smaller_model_is_downloaded_then_measured(tmp_path: Path):
-    setup, _ = service(tmp_path, Laptop(missing=True))
+def test_missing_smaller_model_is_not_downloaded_automatically(tmp_path: Path):
+    laptop = Laptop(missing=True)
+    setup, _ = service(tmp_path, laptop)
     result = setup.apply('qwen3.5-9b', 32768)
     assert result['ok']
-    assert read_selection(setup.config.data_dir)['chat_model'] == 'qwen3.5:4b'
+    assert read_selection(setup.config.data_dir)['chat_model'] == 'qwen3.5:9b'
+    assert laptop.installed == ['qwen3.5:9b']
 
 
 def test_a_tiny_cpu_fraction_is_not_rounded_to_full_gpu(tmp_path: Path):
@@ -94,11 +98,12 @@ def test_a_tiny_cpu_fraction_is_not_rounded_to_full_gpu(tmp_path: Path):
 
 
 def test_measured_selection_survives_restart_over_older_manual_settings(tmp_path):
-    setup, _ = service(tmp_path, Laptop())
+    setup, _ = service(tmp_path, Laptop({'qwen3.5:4b': .76, 'qwen3.5:2b': 1.}))
     settings = SettingsService(setup.config)
     assert settings.patch({'model_chat': 'older:9b', 'model_vision': 'older:9b',
                            'model_code': 'separate-code:latest', 'ollama_num_ctx': 16384})['ok']
-    assert setup.apply('qwen3.5-9b', 32768)['ok']
+    result = setup.apply('qwen3.5-4b', 32768)
+    assert result['ok'] and result['spill']['gpu_share'] == .76
     restarted = JarvisConfig(runtime_root=tmp_path, data_dir=setup.config.data_dir,
                             output_dir=tmp_path/'out')
     assert restarted.model_for('chat') == 'qwen3.5:4b'
@@ -121,6 +126,7 @@ def test_failed_generation_unloads_the_attempt_without_saving(tmp_path):
     fake.post = fail_generation
     setup, events = service(tmp_path, fake)
     assert not setup.apply('qwen3.5-9b', 32768)['ok']
+    assert setup.config.model_for('chat') == 'old-model'
     assert any(c['model'] == 'qwen3.5:9b' and c.get('keep_alive') == 0 for c in fake.calls)
     assert read_selection(setup.config.data_dir) is None
     assert not any(e == 'setup_model_applied' for e, _ in events)

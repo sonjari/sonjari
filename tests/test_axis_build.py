@@ -65,6 +65,8 @@ _NOT_AN_AXIS = {
     # 판이 하는 일(조사·쓰기·위임)의 길이 아니라 **어떤 모델로 돌지**를 정한다. 그 결정의
     # 효과는 모델이 바뀐 뒤의 벤치가 잰다 — 이 파일들의 코드가 판 결과를 바꾸지는 않는다.
     "model_catalog.py",
+    "ollama_qwen4.py",   # 고정된 GGUF를 Ollama 저장소에 등록하는 설치 경로다.
+    "engine_http.py",   # 엔진·Ollama의 HTTP 연결과 프록시만 처리한다. 조사·쓰기·위임의 판단은 호출자가 맡는다.
     "setup_profile.py",
     "model_setup.py",
     # 허깅페이스에서 모델·양자화 고르기와 코드 일 추천(2026-10-01 밤) — 어떤 모델로 돌지 고르는 쪽, model_setup 과 같은 자리.

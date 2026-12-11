@@ -86,6 +86,7 @@ _COMMON = script_text("anim_common.py")
 READ_PY = _COMMON + script_text("anim_read.py")
 WRITE_FIX_PY = _COMMON + script_text("anim_fix.py")
 BLOCK_PY = _COMMON + script_text("anim_block.py")
+OVERLAY_PY = _COMMON + script_text("anim_overlay.py")
 
 
 def run(blend: Path, script: str, args: dict[str, Any], work: Path, *, timeout: float = 280.0) -> dict[str, Any]:

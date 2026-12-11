@@ -15,6 +15,21 @@ from typing import Any, Callable
 SECTION_PICKER: ContextVar[Callable[[list[tuple[int, str, str]]], list[int] | None] | None] = ContextVar(
     "section_picker", default=None)
 
+def section_picker_for(tool_name: str, url: str):
+    """이 걸음 결과에 「구간 고르기」 손을 쓸지 — 페이지 읽기 도구이고 **공개로 보이는 주소일 때만** (12-10 아스트라 검토).
+
+    고르기는 무료 클라우드에 구간 첫 줄 · 앞 200자를 보낸다. 예전엔 공개 검사 없이 모든 페이지 읽기에 걸려, 스위치를 켜면
+    로그인 화면 글이 나갈 수 있었다. 주소로 모르면(사내 · 로그인 · 마이페이지 꼴 · 주소 없음) 보내지 않는다(`public_page` 보수 쪽).
+    """
+    from .external_search import public_page
+    from .result_budget import PAGE_TEXT_TOOLS
+
+    picker = SECTION_PICKER.get()
+    if picker is None or tool_name not in PAGE_TEXT_TOOLS or not public_page(url):
+        return None
+    return picker
+
+
 #: 안내에 늘어놓는 구간 수(페이지마다). 넘으면 「외 N구간」.
 _NOTE_SECTIONS = 6
 _READ_TOOL = "local_read_text_file"

@@ -22,7 +22,7 @@ def test_catalog_wire_and_engine_card():
     assert q.vision and not q.ollama_tag and by_tag("") is None
     assert q.checked_at == "2026-12-05" and q.memory_device == "RTX 3090"
     assert q.download_gb == 28.7 and q.ram_gb == 11.5
-    assert len(q.public()["measurements"]) >= 4 and len(q.sources) >= 4
+    assert len(q.public()["measurements"]) >= 4 and not q.sources
     assert ("13/13", "모의 폼 두 화면 · 저장값과 보존 조건 · 1회") in q.measurements
     assert ("13/13", "모의 창고 작업표 · 선택 순서와 최종 보관번호 확인 · 1회") in q.measurements
     assert ("10/10", "동시성 버그 수정 한 과제 · 기존 시험 3개와 독립 시험 7개") in q.measurements

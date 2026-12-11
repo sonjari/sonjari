@@ -3,7 +3,7 @@
 마법사가 Qwen 3.5 4B · 32K(4.2GB)를 권해 적용하자 Ollama 가
 「HTTP 500: llama-server startup failed after projector CPU offload retry: … cudaMalloc failed: out of memory」를 줬다.
 `why_apply_failed` 는 「llama-server」 낱말만 보고 「Ollama 설치가 덜 됐습니다」로 갈라 **다시 설치**를 돌렸다 —
-다시 깔아도 메모리는 그대로다. 그리고 4B 다음 후보(2B)를 재 보지도 않고 곧장 그만뒀다.
+실제 메모리 실패를 알리고, 다른 모델을 고르는 일은 사용자에게 맡긴다.
 """
 from pathlib import Path
 
@@ -59,13 +59,15 @@ def _service(tmp_path: Path, rig: Rig) -> SetupService:
     return SetupService(config, post=rig.post, get=rig.get, stream=rig.stream, publish=lambda e, p: None)
 
 
-def test_out_of_memory_tries_the_smaller_model(tmp_path: Path) -> None:
+def test_out_of_memory_leaves_the_smaller_model_for_a_manual_choice(tmp_path: Path) -> None:
     rig = Rig({"qwen3.5:4b"})
     setup = _service(tmp_path, rig)
     result = setup.apply_tag("qwen3.5:4b", 32768)
-    assert result["ok"], result
+    assert not result["ok"] and result["error"] == "model_out_of_memory", result
+    assert read_selection(setup.config.data_dir) is None
+    assert [c["model"] for c in rig.calls if c.get("prompt")] == ["qwen3.5:4b"]
+    assert setup.apply_tag("qwen3.5:2b", 32768)["ok"]
     assert read_selection(setup.config.data_dir)["chat_model"] == "qwen3.5:2b"
-    assert any("메모리가 모자라" in w for w in result.get("warnings") or []), result.get("warnings")
 
 
 def test_when_nothing_fits_it_says_memory_and_who_uses_the_card(tmp_path: Path, monkeypatch) -> None:

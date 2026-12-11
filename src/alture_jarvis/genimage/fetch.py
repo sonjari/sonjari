@@ -139,7 +139,7 @@ def configured_finder(config: Any, *, platform: str | None = None) -> Callable[[
     """받기 카드의 「이미 있음」 — 러너와 **같은 판정**(`locate_for`)이 찾은 자리.
 
     찾은 자리가 받기 장치 자신의 칸이면 None(그 칸은 `.ready.json` 으로 「받음」이 된다 · 같은 답 「있음」).
-    11-26 밤 개발 PC: 손으로 둔 `data/models/genimage`(정션 → D:/models/genimage)를 「자기 자리」로 보고 통째로 빼서
+    11-26 밤 개발 PC: 손으로 둔 `data/models/genimage`(별도 모델 폴더를 가리키는 정션)를 「자기 자리」로 보고 통째로 빼서
     러너는 찾고 카드는 「없다 · 받을까요」였다 — 이제 자기 자리 판정은 칸 폴더(`<dir>`) 단위다.
     """
     here = platform or sys.platform

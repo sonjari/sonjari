@@ -23,6 +23,8 @@ def test_ollama_install_serve_keeps_hidden_console():
 
 def test_engine_runtime_restores_ollama_with_hidden_console():
     text = (SRC / "engine_runtime.py").read_text(encoding="utf-8")
-    block = text[text.index('"OLLAMA_HOST": endpoint') - 600: text.index('"OLLAMA_HOST": endpoint')]
+    # 12-10: 모델 위치(OLLAMA_MODELS) 보존이 들어오며 띄우기가 이 줄 뒤로 갔다 — 앞뒤를 같이 본다.
+    at = text.index('"OLLAMA_HOST": endpoint')
+    block = text[at - 600: at + 900]
     assert "CREATE_NO_WINDOW" in block
     assert "subprocess.DETACHED_PROCESS" not in block

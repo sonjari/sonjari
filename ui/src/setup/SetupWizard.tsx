@@ -1,3 +1,4 @@
+import { appliedModelSpill } from "./setupApi";
 /**
  * 첫 실행 — 세 단계만 (전략안 §43, P3).
  *
@@ -23,6 +24,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri, loadBootstrap } from "../backend";
 import { FirstRunPanel } from "./FirstRunPanel";
+import { OllamaReinstallLink } from "./OllamaReinstallLink";
 import { finishSetupFlow } from "./finishFlow";
 import { ProblemReportDialog } from "../workspace/ProblemReportDialog";
 import { EngineSection } from "../workspace/EngineSection";
@@ -102,7 +104,8 @@ export default function SetupWizard() {
   //   갈림길을 세운다(`StartPaths`). `why` 가 null 이면 지금 흐름 그대로. ③ 을 누르면(`localOpen`) 지금의 모델 고르기가 열린다.
   const why = sat ? null : cloudReason(rec, isMac);
   const [localOpen, setLocalOpen] = useState(false);
-  const localView = !why || localOpen;
+  const [cloudFallback, setCloudFallback] = useState(false);
+  const localView = (!why || localOpen) && !cloudFallback;
   const [models, setModels] = useState<CatalogModel[]>([]);
   const [error, setError] = useState("");
   const [retrying, setRetrying] = useState(false);
@@ -297,11 +300,11 @@ export default function SetupWizard() {
     try {
       const result = await api.ollamaGpuOnly();
       setGpuFix(result);
-      // 사람이 일부러 Vulkan 을 켜 둔 PC 는 그대로 두고 진행한다 — 막을 일이 아니다.
-      return result.ok || result.error === "user_set_vulkan_on";
+      // GPU 설정 도움말과 모델을 실제로 돌려보는 단계는 독립적이다.
+      return true;
     } catch (err) {
       setGpuFix({ ok: false, error: err instanceof Error ? err.message : String(err) });
-      return false;
+      return true;
     }
   }, [api, rec, gpuFix]);
 
@@ -515,7 +518,7 @@ export default function SetupWizard() {
                 const ok = await invoke<boolean>("retry_backend").catch(() => false);
                 setRetrying(false);
                 if (ok) window.location.reload();
-                else setError(t("백엔드를 켜지 못했습니다. 앱을 완전히 종료한 뒤 다시 켜 주세요. 계속되면 앱 데이터 폴더의 logs\\backend_start.log(보통 %LOCALAPPDATA%\\Ontelic) 를 보내 주세요."));
+                else await loadBootstrap(0).catch(reason => setError(reason instanceof Error ? reason.message : String(reason)));
               }}>
                 {retrying ? t("다시 켜는 중…") : t("다시 시도")}
               </button>
@@ -524,7 +527,7 @@ export default function SetupWizard() {
         )}
 
         {step === 0 && <StepCheckText profile={profile} rec={rec} onRecheck={recheck} rechecking={rechecking} />}
-        {step === 0 && <FirstRunPanel api={api} onOllamaReady={() => void recheck()} />}
+        {step === 0 && <FirstRunPanel api={api} onOllamaReady={() => void recheck()} hideOllama={why === "no_gpu"} />}
         {/* 첫 화면(PC 확인)에만. ★ 2026-09-16 노트북: 「받는 동안 다음으로」를 누르면 받기가 계속 돌아 시연이
             2·3단계까지 따라왔고, 걸음이 쌓이며 버튼과 진행 막대를 화면 밖으로 밀어냈다. */}
         {step === 0 && <DemoReel />}
@@ -535,12 +538,18 @@ export default function SetupWizard() {
                 <h1>{t("모델은 집 PC 에서 돕니다")}</h1>
                 <p className="setup-lead">{t("집 PC 의 그래픽카드로 돌립니다. 오른쪽에서 쓸 모델을 고르거나, 그대로 다음으로 넘어가셔도 됩니다.")}</p>
               </div>
+            ) : cloudFallback ? (
+              <StartPaths reason="local_failed" rec={rec} free={free} localOpen={false} onSmall={openLocal} />
             ) : why ? (
               <StartPaths reason={why} rec={rec} free={free} localOpen={localOpen} onSmall={openLocal} />
             ) : (
               <StepModelText rec={rec} asked={asked} said={said} onAsk={askAssistant} />
             )}
             {!sat && <ModelPlaceBar api={api} onChanged={() => void recheck()} />}
+            {!sat && !why && free.available && (cloudFallback || !modelReady) && <button type="button" className="setup-btn-quiet"
+              onClick={() => setCloudFallback(!cloudFallback)}>
+              {cloudFallback ? t("이 PC 모델로 돌아가기") : t("무료 모델 선택 열기")}
+            </button>}
           </>
         )}
         {step === 2 && api && (
@@ -725,7 +734,7 @@ export default function SetupWizard() {
         ) : profile ? (
           <p className="setup-nocard">
             {why
-              ? t("AI 모델을 올릴 그래픽카드가 보이지 않습니다. 무료 모델이나 내 API 키로 씁니다.")
+              ? t("쓸 수 있는 그래픽카드가 보이지 않습니다. Ollama는 시스템 램만으로도 모델을 시험할 수 있습니다.")
               : t("AI 모델을 올릴 그래픽카드가 보이지 않습니다. Sonjari는 그래픽카드 메모리 8GB 이상을 권합니다.")}
           </p>
         ) : (
@@ -762,7 +771,7 @@ export default function SetupWizard() {
           </dl>
         )}
         {step === 1 && sat && <ModelPlaceBar api={api} onChanged={() => void recheck()} />}
-        {step === 1 && why && !localOpen && <StartPathsFacts />}
+        {step === 1 && ((why && !localView) || cloudFallback) && <StartPathsFacts localAvailable={!cloudFallback} />}
         {step === 1 && !sat && focused && !engine?.enabled && localView && (
           <>
             <ModelGallery
@@ -893,7 +902,7 @@ function StepCheckText({ profile, rec, onRecheck, rechecking }: {
           </p>
           {(rec?.mode === "no_gpu" || rec?.mode === "too_small") && (
             <p className="setup-note">
-              {t("그래도 바로 쓸 수 있습니다 — 다음 화면에서 무료로 시작하거나 내 API 키를 넣습니다. 받아 둔 모델이 있으면 그것도 고를 수 있습니다.")}
+              {t("다음 화면에서 무료 모델로 시작하거나 내 API 키를 넣을 수 있습니다.")}
             </p>
           )}
           {rec?.warnings.map((line) => (
@@ -1139,12 +1148,24 @@ function PullCheckLine({ phase, total }: { phase: "verifying" | "finishing"; tot
 function RepairOllamaButton({ api }: { api: SetupApi }) {
   const [phase, setPhase] = useState<"idle" | "busy" | "done" | "failed">("idle");
   const [note, setNote] = useState("");
+  const [manual, setManual] = useState<boolean | null>(null);
+  useEffect(() => {
+    let active = true;
+    void api.ollamaStatus().then(status => {
+      if (active) setManual(Boolean(status.manual_reinstall));
+    }).catch(() => { if (active) setManual(false); });
+    return () => { active = false; };
+  }, [api]);
   const run = async () => {
     setPhase("busy");
     // ★ 「설치」가 아니라 「고치기」다 — 옛 자리에서 켜진 고장난 우리 서버를 끄고 옮겨서 켠다.
     //   설치로 불렀더니 `already_running` 으로 거절되고 버튼 옆에 그 낱말만 떴다(2026-09-18 노트북).
-    const started = await api.ollamaRepair();
+    const started = await api.ollamaRepair().catch(() => ({ ok: false, error: "" }));
     if (!started.ok) {
+      if (started.error === "manual_reinstall") {
+        setManual(true);
+        return;
+      }
       setPhase("failed");
       setNote(
         started.error === "not_ours"
@@ -1170,7 +1191,9 @@ function RepairOllamaButton({ api }: { api: SetupApi }) {
     setPhase("failed");
     setNote(t("시간 안에 안 끝났습니다"));
   };
-  if (phase === "done") return <p className="setup-done">{t("Ollama 를 고쳤습니다. 다시 「적용하기」를 눌러 주세요.")}</p>;
+  if (manual) return <OllamaReinstallLink />;
+  if (manual === null) return null;
+  if (phase === "done") return <p className="setup-done">{t("설치 파일을 복구했습니다. 「적용하기」를 눌러 모델 응답을 확인하세요.")}</p>;
   return (
     <p className="setup-reason">
       <button type="button" className="setup-btn-go" disabled={phase === "busy"} onClick={() => void run()}>
@@ -1193,13 +1216,15 @@ export function ApplyLine({ pull, applying, applied, api, onRetry, onSmaller }: 
   if (applied && !applied.ok && hasWayOut(applied)
       && (applied.error === "model_not_fully_on_gpu" || applied.error === "model_out_of_memory")) {
     // ★ 2026-10-10 대표: 빨간 글 한 줄은 막다른 길이었다 — 닫을 것과 작은 모델, 두 길을 누를 수 있게 준다(WayOut.tsx).
-    return <WayOut info={applied.way_out} busy={applying || pull?.status === "pulling"} onRetry={onRetry} onSmaller={onSmaller} />;
+    return <WayOut info={applied.way_out} busy={applying || pull?.status === "pulling"}
+      memoryFailure={applied.error === "model_out_of_memory"} onRetry={onRetry} onSmaller={onSmaller} />;
   }
   if (applied?.ok) {
     return (
       <>
         {/* ★ 2026-10-13 6GB 노트북: 「적용했습니다」 바로 아래 「4B · 32K 는 78.8% 만 올라가 적용하지 않았습니다」가 떠서
             서로 어긋나 보였다 — 실제로는 2B 로 내려 적용한 것이었다. 안 된 것을 먼저, 그 아래에 **무엇을** 적용했는지 적는다. */}
+        {appliedModelSpill(applied) && <p className="setup-warn" role="status">{appliedModelSpill(applied)}</p>}
         {applied.warnings?.map((line) => (
           <p key={line} className="setup-warn">{line}</p>
         ))}
@@ -1212,7 +1237,7 @@ export function ApplyLine({ pull, applying, applied, api, onRetry, onSmaller }: 
         {/* ★ 2026-09-23: 컨텍스트는 우리 PC 에서 잰 표로 골랐다 — 이 PC 에선 추정이다. 적용한 자리에서 바로
             **실제로 올려 보고** 상한을 잰다. 처음 쓰는 사람에게 묻지 않고 재고, 온텔릭 값에 알아서 적용한다. */}
         {api && applied.selection?.chat_model ? (
-          <ContextCeilingPanel api={api} model={applied.selection.chat_model} auto />
+          <ContextCeilingPanel api={api} model={applied.selection.chat_model} />
         ) : null}
       </>
     );
@@ -1222,7 +1247,7 @@ export function ApplyLine({ pull, applying, applied, api, onRetry, onSmaller }: 
     //   화면은 드라이버를 의심하라고 했다. 사람이 다음에 할 일이 원인마다 다르니 문구도 갈라야 한다.
     const reason =
       applied.error === "ollama_runner_missing"
-        ? t("Ollama 설치가 덜 됐습니다 — 모델을 돌리는 파일이 없습니다. 다시 설치하면 이미 받아 둔 파일을 옮겨 쓰니 금방 끝납니다.")
+        ? t("Ollama가 모델 실행에 필요한 파일을 찾지 못했습니다. Windows 보안의 보호 기록에서 격리 여부도 확인해 주세요.")
         : applied.error === "model_out_of_memory"
           ? outOfMemoryReason(applied.gpu_users)
         : applied.error === "model_load_failed"
@@ -1246,6 +1271,7 @@ export function ApplyLine({ pull, applying, applied, api, onRetry, onSmaller }: 
         {/* ★ 고칠 버튼은 **문구 옆에** 둔다 (2026-09-18 노트북). 「아래 「Ollama 다시 설치」를 눌러 주세요」라고
             적어 놓고 그 버튼은 첫 단계 화면에만 있었다 — 누르라는 것이 그 화면에 없었다. */}
         {applied.error === "ollama_runner_missing" && api ? <RepairOllamaButton api={api} /> : null}
+        {applied.error === "model_load_failed" && api ? <RepairOllamaButton api={api} /> : null}
         {/* 무엇이 왔는지 그대로 한 줄 — 「드라이버 재설치」 같은 오탐을 다음 사람이 바로 가려낼 수 있게. */}
         {applied.bench?.error ? <p className="setup-reason setup-detail">{applied.bench.error}</p> : null}
       </>
@@ -1584,11 +1610,13 @@ export function ModelCard({
   const eyesOff = textOnly && Boolean(shown.pictures_optional);
   const contexts = contextsOf(shown, usable, savedBy(shown, eyesOff));
   const best = contexts.find((c) => c.fits);
+  const measured = shown.ollama_vram_gb?.[String(pickedCtx ?? best?.ctx ?? contexts.at(-1)?.ctx)];
   const chooseSize = (size: CatalogModel) => {
     if (size.key === shown.key && pickedCtx !== null) return;
     setSizeKey(size.key);
     // 크기를 바꾸면 고른 창도 그 크기에 들어가는 가장 큰 창으로 다시 맞춘다(위 `best` 와 같은 규칙).
-    const roomiest = contextsOf(size, usable, savedBy(size, textOnly)).find((c) => c.fits);
+    const choices = contextsOf(size, usable, savedBy(size, textOnly));
+    const roomiest = choices.find((c) => c.ctx === pickedCtx) ?? choices.find((c) => c.fits) ?? choices.at(-1);
     if (roomiest) onPick(roomiest.ctx, size.key, textOnly && Boolean(size.pictures_optional));
   };
   const chooseEyes = (off: boolean) => {
@@ -1596,7 +1624,7 @@ export function ModelCard({
     setTextOnly(off);
     // 들어가는 창이 달라진다 — 고른 창이 그대로 들어가면 두고, 아니면 들어가는 가장 큰 창으로 맞춘다.
     const next = contextsOf(shown, usable, savedBy(shown, off));
-    const kept = next.find((c) => c.ctx === pickedCtx && c.fits) ?? next.find((c) => c.fits);
+    const kept = next.find((c) => c.ctx === pickedCtx) ?? next.find((c) => c.fits) ?? next.at(-1);
     if (kept) onPick(kept.ctx, shown.key, off);
   };
   return (
@@ -1662,14 +1690,13 @@ export function ModelCard({
           <span className="model-size-label">{t("크기 고르기")}</span>
           <div className="model-ctx model-size-chips" role="radiogroup" aria-label={t("{0} 크기 고르기", shown.family_name || shown.name)}>
             {sizes.map((size) => {
-              const hint = [size.quant, size.fits ? "" : t("이 PC 에 안 들어갑니다")].filter(Boolean).join(" — ");
+              const hint = [size.quant, size.fits ? "" : t("CPU 램과 나눠 쓸 수 있습니다.")].filter(Boolean).join(" — ");
               return (
                 <button
                   key={size.key}
                   type="button"
                   role="radio"
                   aria-checked={size.key === shown.key}
-                  disabled={!size.fits}
                   className={`${size.key === shown.key ? "is-on" : ""}${size.key === recommendedKey ? " is-rec" : ""}`}
                   onClick={() => chooseSize(size)}
                   title={hint || undefined}
@@ -1714,7 +1741,9 @@ export function ModelCard({
       {external && (
         <div className="model-evidence">
           {/* 라이선스는 위의 라이선스 줄이 한 번 적는다 — 여기서 또 적지 않는다(2026-10-08). */}
-          <p className="model-unverified">{t("Sonjari가 직접 시험한 모델은 아닙니다")}</p>
+          <p className="model-unverified">{shown.ollama_vram_gb
+            ? t("메모리와 생성 속도를 쟀습니다. 실제 작업 성공률은 아직 검증하지 않았습니다.")
+            : t("Sonjari가 직접 시험한 모델은 아닙니다")}</p>
           <ul>
             {shown.evidence.map((line) => (
               <li key={line}>{line}</li>
@@ -1762,17 +1791,17 @@ export function ModelCard({
             type="button"
             role="radio"
             aria-checked={pickedCtx === ctx}
-            disabled={!fits}
             className={pickedCtx === ctx ? "is-on" : ""}
             onClick={() => onPick(ctx, shown.key, eyesOff)}
-            title={t("{0}{1}GB{2}", external ? t("추정 ") : "", gb.toFixed(1), fits ? t(" 를 차지합니다") : t(" — 이 PC 에 안 들어갑니다"))}
+            title={t("{0}{1}GB{2}", external ? t("추정 ") : "", gb.toFixed(1), fits ? t(" 를 차지합니다") : t(" — CPU 램과 나눠 쓸 수 있습니다."))}
           >
             {ctxLabel(ctx)}
             <span className="num">{external ? "≈" : ""}{gb.toFixed(1)}</span>
           </button>
         ))}
       </div>
-      {!best && <p className="model-nofit">{t("이 PC 에는 어느 설정도 안 들어갑니다.")}</p>}
+      {measured !== undefined && <p className="model-nofit">{t("RTX 3060 실측 VRAM {0}GiB", measured.toFixed(2))}</p>}
+      {!best && <p className="model-nofit">{t("CPU 램과 나눠 쓸 수 있습니다.")}</p>}
     </article>
   );
 }
@@ -1865,5 +1894,5 @@ export function outOfMemoryReason(users?: { used_gb?: number; total_gb?: number;
   const ollama = users?.apps?.some((name) => /ollama|llama-server/i.test(name))
     ? (isMac ? t(" 예전에 깐 다른 Ollama 가 모델을 쥐고 있을 수 있습니다 — 화면 위 메뉴 막대의 Ollama 아이콘에서 끄거나 그 프로그램을 지운 뒤") : t(" 예전에 깐 다른 Ollama(위성 등)가 모델을 쥐고 있을 수 있습니다 — 작업 표시줄 오른쪽 Ollama 아이콘에서 끄거나 그 프로그램을 지운 뒤"))
     : t(" 게임·영상 편집처럼 그래픽카드를 쓰는 프로그램을 닫은 뒤");
-  return t("그래픽카드 메모리가 모자라 모델을 올리지 못했습니다. 기존 모델을 그대로 둡니다 — 다시 설치해도 풀리지 않습니다.{0}{1}{2} 다시 적용해 주세요.", used, apps, ollama);
+  return t("그래픽카드와 시스템 램에 모델을 올리지 못했습니다.{0}{1}{2} 다시 적용하거나 더 작은 모델 또는 대화 길이를 골라 주세요.", used, apps, ollama);
 }

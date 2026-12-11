@@ -57,8 +57,8 @@ def test_a_model_loaded_by_the_check_itself_is_not_called_cpu(tmp_path: Path, mo
     assert organ["evidence"]["vram_gb"] == 14.4
 
 
-def test_a_model_really_on_the_cpu_is_still_caught(tmp_path: Path, monkeypatch) -> None:
+def test_a_model_on_the_cpu_is_reported_without_a_repair(tmp_path: Path, monkeypatch) -> None:
     organ = _care(tmp_path, monkeypatch, vram_after=0)._check_model()
 
-    assert organ["state"] == "down"
+    assert organ["state"] == "ok" and not organ["healer"]
     assert "CPU" in str(organ.get("detail") or "")

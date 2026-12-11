@@ -3,7 +3,7 @@
 ## 왜 이름 하나씩이 아니라 「묶음」인가 (12-07 개발 PC 실측)
 
 Ollama 는 같은 가중치 파일을 여러 이름이 같이 쓴다. 우리도 「글만 읽기」(`sonjari-text-*`) · 재기용 이름을 만들 때
-원본 파일을 그대로 가리키는 이름을 더 만든다. 개발 PC(`D:\\ollama\\models` · 34.3GB · 이름 10개)에서 이름 하나씩
+원본 파일을 그대로 가리키는 이름을 더 만든다. 34.3GB 실측 자료(이름 10개)에서 이름 하나씩
 지운다고 셈하면 **10개 중 5개가 0GB** 였다 — 같은 파일을 다른 이름이 아직 쥐고 있어서다. 사람은 「지웠는데 안 비었다」를
 본다. 그래서 **가장 큰 가중치 층(digest)이 같은 이름들을 한 묶음**으로 보이고, 「지우면 실제로 비는 크기」는
 **이 묶음만 쓰는 파일**의 합으로 센다.
@@ -34,6 +34,8 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 
 import httpx
+
+from . import engine_http
 
 from .config import setting
 
@@ -188,7 +190,7 @@ class OllamaStorage:
     @staticmethod
     def _http_get(url: str) -> dict[str, Any] | None:
         try:
-            response = httpx.get(url, timeout=3.0)
+            response = engine_http.request("GET", url, timeout=3.0)
             response.raise_for_status()
             value = response.json()
             return value if isinstance(value, dict) else None
@@ -197,7 +199,7 @@ class OllamaStorage:
 
     @staticmethod
     def _http_delete(url: str, name: str) -> int:
-        response = httpx.request("DELETE", url, json={"model": name, "name": name}, timeout=60.0)
+        response = engine_http.request("DELETE", url, json={"model": name, "name": name}, timeout=60.0)
         return response.status_code
 
     def _alive(self) -> bool:

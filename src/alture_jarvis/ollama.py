@@ -12,6 +12,8 @@ from typing import Any, Callable, Iterator
 
 import httpx
 
+from . import engine_http
+
 _VERIFY_LOCK = threading.Lock()
 _VERIFY: Any = None
 
@@ -631,7 +633,7 @@ class OllamaClient:
 
     def _resident_window(self, model: str) -> int:
         """지금 **올라와 있는** 이 모델의 창 크기. 안 올라와 있으면 0."""
-        listed = (httpx.get(f"{self.config.ollama_base_url}/api/ps", timeout=5.0).json() or {}).get("models") or []
+        listed = (engine_http.request("GET", f"{self.config.ollama_base_url}/api/ps", timeout=5.0).json() or {}).get("models") or []
         for item in listed:
             if str(item.get("name") or "") == model or str(item.get("model") or "") == model:
                 return int(item.get("context_length") or 0)
@@ -642,7 +644,7 @@ class OllamaClient:
         # 모델을 부르는 길은 전부 카드의 자리를 먼저 비운다(`tests/test_one_model_on_the_card.py`). 재는 것은 그 모델이
         # 이미 올라와 있을 때뿐이라 보통은 볼 것만 보고 끝나지만, 규칙에 예외를 두지 않는다.
         self._make_room_for(model)
-        response = httpx.post(
+        response = engine_http.request("POST",
             f"{self.config.ollama_base_url}/api/chat",
             json={"model": model, "messages": [{"role": "user", "content": "ping"}], "stream": False, "think": think,
                   "keep_alive": self.config.ollama_keep_alive, "options": {"num_ctx": context, "num_predict": 1}},
@@ -704,7 +706,7 @@ class OllamaClient:
             return bool(cache[name])
         moved = False
         try:
-            response = httpx.post(f"{self.config.ollama_base_url}/api/show", json={"model": name}, timeout=5.0)
+            response = engine_http.request("POST", f"{self.config.ollama_base_url}/api/show", json={"model": name}, timeout=5.0)
             moved = think_switch_is_drawn_before_the_messages(str((response.json() or {}).get("template") or ""))
         except Exception:  # noqa: BLE001 — 못 물어봤으면 예전 동작이다(생각을 끄고 다시 부른다)
             moved = False
@@ -749,7 +751,7 @@ class OllamaClient:
         if cached is not None and now - cached[0] < 60.0:
             return cached[1]
         try:
-            with httpx.Client(verify=shared_verify(), timeout=2.0) as client:
+            with engine_http.client(self.config.ollama_base_url, verify=shared_verify(), timeout=2.0) as client:
                 response = client.get(f"{self.config.ollama_base_url}/api/tags")
                 response.raise_for_status()
                 names: list[str] | None = [str(item.get("name") or "") for item in response.json().get("models", [])]
@@ -793,7 +795,7 @@ class OllamaClient:
         if known is not None and now - known[0] < self._SIGHT_MEMORY_SEC:
             return known[1]
         try:
-            with httpx.Client(verify=shared_verify(), timeout=5.0) as client:
+            with engine_http.client(self.config.ollama_base_url, verify=shared_verify(), timeout=5.0) as client:
                 response = client.post(f"{self.config.ollama_base_url}/api/show", json={"model": selected})
                 response.raise_for_status()
                 capabilities = response.json().get("capabilities")
@@ -826,7 +828,7 @@ class OllamaClient:
     def health(self, *, model: str | None = None, role: str = "chat") -> dict[str, Any]:
         selected = self._selected_model(model, role=role)
         try:
-            with httpx.Client(verify=shared_verify(), timeout=3.0) as client:
+            with engine_http.client(self.config.ollama_base_url, verify=shared_verify(), timeout=3.0) as client:
                 response = client.get(f"{self.config.ollama_base_url}/api/tags")
                 response.raise_for_status()
                 listed = list(response.json().get("models", []))
@@ -1002,7 +1004,7 @@ class OllamaClient:
         if not model:
             return False
         try:
-            with httpx.Client(verify=shared_verify(), timeout=5.0) as probe:
+            with engine_http.client(self.config.ollama_base_url, verify=shared_verify(), timeout=5.0) as probe:
                 names = [
                     str(item.get("name") or item.get("model") or "")
                     for item in probe.get(
@@ -1031,7 +1033,7 @@ class OllamaClient:
         probe = {"model": next(iter(self.config.model_roles.values()), ""), "messages": [], "stream": False}
         while True:
             try:
-                with httpx.Client(timeout=10.0) as client:
+                with engine_http.client(self.config.ollama_base_url, timeout=10.0) as client:
                     if client.post(f"{self.config.ollama_base_url}/api/chat", json=probe).status_code == 200:
                         return True
             except httpx.HTTPError:
@@ -1064,7 +1066,7 @@ class OllamaClient:
         if not model:
             return
         try:
-            with httpx.Client(verify=shared_verify(), timeout=3.0) as client:
+            with engine_http.client(self.config.ollama_base_url, verify=shared_verify(), timeout=3.0) as client:
                 running = client.get(
                     f"{self.config.ollama_base_url}/api/ps"
                 ).json().get("models", [])
@@ -1106,7 +1108,7 @@ class OllamaClient:
         실패하면 조용히 넘어간다 — 여기서 막으면 멀쩡한 판까지 죽는다.
         """
         try:
-            with httpx.Client(verify=shared_verify(), timeout=3.0) as client:
+            with engine_http.client(self.config.ollama_base_url, verify=shared_verify(), timeout=3.0) as client:
                 running = client.get(
                     f"{self.config.ollama_base_url}/api/ps"
                 ).json().get("models", [])
@@ -1426,7 +1428,7 @@ class OllamaClient:
     def _resident_names(self) -> list[str]:
         """지금 Ollama 에 올라가 있는 모델 이름들. 못 물어보면 빈 목록(모른다 = 없다고 보고 예전처럼 한다)."""
         try:
-            with httpx.Client(verify=shared_verify(), timeout=1.5) as client:
+            with engine_http.client(self.config.ollama_base_url, verify=shared_verify(), timeout=1.5) as client:
                 response = client.get(f"{self.config.ollama_base_url}/api/ps")
                 response.raise_for_status()
                 return [str(item.get("name") or item.get("model") or "") for item in response.json().get("models", [])]
@@ -1449,7 +1451,7 @@ class OllamaClient:
         seen = _RESIDENT_SEEN
         key = f"{self.config.ollama_base_url}|{self._model_identity(model)}"
         try:
-            with httpx.Client(verify=shared_verify(), timeout=5.0) as client:
+            with engine_http.client(self.config.ollama_base_url, verify=shared_verify(), timeout=5.0) as client:
                 response = client.get(f"{self.config.ollama_base_url}/api/ps")
                 response.raise_for_status()
                 listed = response.json().get("models", [])
@@ -1690,7 +1692,7 @@ class OllamaClient:
                 "stream": False, "think": False, "format": "json", "options": dict(options),
                 "keep_alive": self.config.ollama_keep_alive}
         self._make_room_for(model)
-        client = httpx.Client(verify=shared_verify(), timeout=httpx.Timeout(600.0, connect=5.0))
+        client = engine_http.client(self.config.ollama_base_url, verify=shared_verify(), timeout=httpx.Timeout(600.0, connect=5.0))
         self.__dict__["_background_cancelled"] = False
         self.__dict__["_background_client"] = client
         try:
@@ -1989,7 +1991,7 @@ class OllamaClient:
     def _front_resident_or_none(self, model: str, *, require_empty_for_load=False) -> int | None:
         """올라가 있으면 그 창, 안 올라가 있으면 0, **물어보지 못했으면 None**(모른다)."""
         try:
-            with httpx.Client(verify=shared_verify(), timeout=3.0) as client:
+            with engine_http.client(self.config.ollama_base_url, verify=shared_verify(), timeout=3.0) as client:
                 response = client.get(f"{self.config.ollama_base_url}/api/ps")
                 response.raise_for_status()
                 models = response.json().get("models", [])
@@ -2038,7 +2040,7 @@ class OllamaClient:
         if self._uses_engine_bridge():
             # Match the server after a restart, eviction, failed call or disk restore.
             try:
-                with httpx.Client(verify=shared_verify(), timeout=3.0) as client:
+                with engine_http.client(self.config.ollama_base_url, verify=shared_verify(), timeout=3.0) as client:
                     response = client.get(f"{self.config.ollama_base_url}/bridge/pins")
                     response.raise_for_status()
                     state = response.json()
@@ -2135,7 +2137,7 @@ class OllamaClient:
             "keep_alive": self.config.ollama_keep_alive,
             "options": {**options, "num_predict": 1},
         }
-        client = httpx.Client(verify=shared_verify(), timeout=httpx.Timeout(300.0, connect=5.0))
+        client = engine_http.client(self.config.ollama_base_url, verify=shared_verify(), timeout=httpx.Timeout(300.0, connect=5.0))
         self.__dict__["_prime_cancelled"] = False
         self.__dict__["_prime_client"] = client
         started = time.monotonic()
@@ -2401,7 +2403,7 @@ class OllamaClient:
                 "num_predict": 1,
             },
         }
-        with httpx.Client(verify=shared_verify(), timeout=self.config.timeout_for(self._effective_role(role))) as client:
+        with engine_http.client(self.config.ollama_base_url, verify=shared_verify(), timeout=self.config.timeout_for(self._effective_role(role))) as client:
             response = client.post(f"{self.config.ollama_base_url}/api/generate", json=body)
             response.raise_for_status()
             payload = response.json()
@@ -2464,7 +2466,7 @@ class OllamaClient:
             body["tools"] = tools
         # 다른 모델이 자리를 잡고 있으면 먼저 내린다 — Ollama 는 스스로 안 한다.
         self._make_room_for(selected)
-        with httpx.Client(verify=shared_verify(), 
+        with engine_http.client(self.config.ollama_base_url, verify=shared_verify(),
             timeout=httpx.Timeout(
                 self.config.timeout_for(self._effective_role(role)),
                 connect=10.0,
@@ -2553,7 +2555,7 @@ class OllamaClient:
             body["tools"] = tools
         # 다른 모델이 자리를 잡고 있으면 먼저 내린다 — Ollama 는 스스로 안 한다.
         self._make_room_for(selected)
-        with httpx.Client(verify=shared_verify(), 
+        with engine_http.client(self.config.ollama_base_url, verify=shared_verify(),
             timeout=httpx.Timeout(
                 self.config.timeout_for(self._effective_role(role)),
                 connect=10.0,
@@ -2721,7 +2723,7 @@ class OllamaClient:
         engine_waited = False
         for _attempt in range(_STREAM_404_RETRIES + 1):
             try:
-                with httpx.Client(verify=shared_verify(), timeout=timeout) as client:
+                with engine_http.client(self.config.ollama_base_url, verify=shared_verify(), timeout=timeout) as client:
                     with client.stream(
                         "POST", f"{self.config.ollama_base_url}/api/chat", **self._chat_http_options(body)
                     ) as response:

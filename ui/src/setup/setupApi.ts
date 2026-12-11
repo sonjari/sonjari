@@ -151,6 +151,7 @@ export interface CatalogModel {
   checked_at: string;
   /** false 면 `vram_gb` 는 받는 크기로 **추정**한 값이다. */
   vram_measured: boolean;
+  ollama_vram_gb?: Record<string, number>;
   // ── 아래 여섯 칸은 2026-10-08 에 늘었다. 옛 백엔드는 안 준다 — 없으면 화면은 예전과 똑같이 그린다. ──
   /** true = 널리 알려진 자유 라이선스(Apache-2.0·MIT). false = 조건이 붙은 라이선스. 화면은 조건의 **내용**을 풀어 쓰지 않는다. */
   license_open?: boolean;
@@ -268,6 +269,7 @@ export interface PickerModel {
   blocked: string;
   /** 고를 수는 있지만 알릴 것(예: 카드에 다 안 들어가 램과 나눠 돌림 · 2026-12-05). */
   note?: string;
+  spill_possible?: boolean;
 }
 
 export interface ModelPickerView {
@@ -428,6 +430,7 @@ export interface ApplyResult {
   kept?: string;
   /** 올린 뒤 실제로 그래픽카드에 올라간 비율(`/api/ps`). 낮으면 CPU 로 돈다. */
   offload?: { gpu_share: number | null; /** 못 읽었을 때 그 순간 Ollama 에 떠 있던 모델들. */ seen?: string[] };
+  spill?: { cpu_gib: number; gpu_share: number } | null;
   warnings?: string[];
   capabilities?: string[];
   /** 적용된 선택 — 모델 태그와 컨텍스트(백엔드 `_measure_and_save`). */
@@ -436,6 +439,19 @@ export interface ApplyResult {
   gpu_users?: { used_gb?: number; total_gb?: number; apps?: string[] };
   /** 그래픽카드에 다 못 올렸을 때의 두 길. 재료를 못 만들었으면 빈 객체다 — 화면은 예전 글을 쓴다. */
   way_out?: WayOutInfo | Record<string, never>;
+}
+
+export function appliedModelSpeed(result: ApplyResult): string {
+  const speed = result.bench?.tokens_per_sec;
+  if (!result.ok || speed === undefined) return "";
+  return t("실측 초당 {0}토큰", Number(speed.toFixed(1)));
+}
+
+export function appliedModelSpill(result: ApplyResult): string {
+  if (!result.ok || !result.spill) return "";
+  return result.spill.cpu_gib > 0
+    ? t("일부({0}GiB)가 CPU 램으로 넘쳤습니다. 느려질 수 있습니다.", result.spill.cpu_gib.toFixed(1))
+    : t("일부가 CPU 램으로 넘쳤습니다. 느려질 수 있습니다.");
 }
 
 // ── 지침 가져오기 (P4) ──────────────────────────────────────────────────────
@@ -596,6 +612,7 @@ export interface OllamaStatus {
   bundled: string;
   /** 우리가 깐 Ollama 에 모델을 돌리는 `llama-server.exe` 가 없다 — 서버는 켜져도 모델은 하나도 못 올린다(2026-09-18 노트북). */
   runner_missing?: boolean;
+  manual_reinstall?: boolean;
   managed: boolean;
   can_install: boolean;
   source: string;
@@ -819,6 +836,7 @@ export interface EngineStatus {
   requirements?: EngineRequirements | null;
   tuning?: EngineTuning | null;
   fallback_error?: string | null;
+  ollama_recovery_pending?: boolean;
   planned_window?: number | null;
   min_free_ram_gib?: number | null;
   state: "off" | "starting" | "running" | "paused" | "failed";

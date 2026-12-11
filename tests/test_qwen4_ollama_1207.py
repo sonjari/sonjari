@@ -1,17 +1,13 @@
-"""12-07 대표: 불칸(AMD · 인텔) · 맥 사용자도 Qwen4 를 — Ollama 공식 `qwen4:35b-a3b` 를 시험판으로 목록에.
-
-지키는 것: 옛 Ollama(0.40.21 미만)면 37GB 를 받기 **전에** 막는다 · 판을 모르면 막는다 · 추천 등급엔 안 넣는다(고르는 사람만) ·
-화면엔 「미검증」(external) 으로 나간다.
-"""
+"""Qwen4 preview uses the pinned Unsloth shards and rejects unsupported Ollama versions."""
 from __future__ import annotations
 
-from alture_jarvis import model_catalog
+from alture_jarvis import model_catalog, ollama_qwen4
 from alture_jarvis.model_catalog import EXTERNAL_BY_TIER, by_key, ollama_at_least
 
 
 def test_catalog_has_qwen4_on_ollama_as_unmeasured_trial():
     model = by_key("qwen4-35b-a3b-ollama")
-    assert model is not None and model.ollama_tag == "qwen4:35b-a3b" and model.engine == "ollama"
+    assert model is not None and model.ollama_tag == ollama_qwen4.TAG and model.engine == "ollama"
     view = model.public()
     assert view["status"] == "external" and view["vram_measured"] is False   # 화면이 「추정 · 미검증」으로
     assert view["min_ollama"] == "0.40.21"
@@ -53,10 +49,11 @@ def test_old_ollama_is_refused_before_any_download(tmp_path, monkeypatch):
     assert pulls == []
 
 
-def test_unknown_version_is_refused_and_new_version_pulls(tmp_path):
+def test_unknown_version_is_refused_and_new_version_imports_pinned_shards(tmp_path, monkeypatch):
     pulls: list[str] = []
     setup = _setup(tmp_path, None, pulls)
     assert setup.start_pull("qwen4-35b-a3b-ollama")["error"] == "ollama_too_old"
+    monkeypatch.setattr(ollama_qwen4, "import_shards", lambda *_: pulls.append(ollama_qwen4.TAG))
     setup2 = _setup(tmp_path, "0.40.21", pulls)
     assert setup2.start_pull("qwen4-35b-a3b-ollama")["ok"] is True
     import time
@@ -64,7 +61,7 @@ def test_unknown_version_is_refused_and_new_version_pulls(tmp_path):
         if pulls:
             break
         time.sleep(0.02)
-    assert pulls == ["qwen4:35b-a3b"]
+    assert pulls == [ollama_qwen4.TAG]
 
 
 def test_models_without_a_minimum_never_ask_the_version(tmp_path):

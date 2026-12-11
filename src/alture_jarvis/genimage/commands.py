@@ -1,6 +1,6 @@
 """그림 모델(기본 기능 · 팩 아님 · 2026-11-24 대표) — FLUX.2 klein 4B 를 `sd-cli` 로.
 
-실측 줄(시험 `test_genimage_1124.py` 가 인자를 하나씩 대조한다): `D:\\takhi_3d\\run_edit.ps1` · `D:\\takhi_3d\\mat\\run_char.ps1`
+실측 줄(시험 `test_genimage_1124.py` 가 인자를 하나씩 대조한다).
 (11-24 · 3060 · 4단계 · 1024² · 한 장 14~28초 · `--offload-to-cpu`).
 
 - 글 → 그림: 참조 그림 없이 `-p` 만.

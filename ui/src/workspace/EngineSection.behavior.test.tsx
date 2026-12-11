@@ -11,7 +11,8 @@ import { EngineSection } from "./EngineSection";
 const platform = vi.hoisted(() => ({ isMac: false }));
 vi.mock("../platform", () => platform);
 afterEach(() => { platform.isMac = false; setLangForTest("ko"); });
-async function mount(installed = true, assetApi = false, requirements?: object, tuning?: object, wizard = false, deleteBytes = 0) {
+async function mount(installed = true, assetApi = false, requirements?: object, tuning?: object, wizard = false, deleteBytes = 0,
+  extra: object = {}) {
   const data = { enabled:false, running:false, installed, executable:true, supported:true, card:"GPU", total_mib:24000,
     used_mib:22000, threshold_mib:23700, slots:2, window:131072, saved:0, saved_bytes:0, profile:"2 × 128K", planned_window:131072,
     first_chunk_s:null, cache_ratio:null, eyes:{can_switch:true, reads_pictures:true, source_tag:"fixture-model"},
@@ -20,7 +21,8 @@ async function mount(installed = true, assetApi = false, requirements?: object, 
     } : undefined,
     paused_features:["끄면 Ollama 를 원래대로 되살립니다."],
     model:{key:"qwen4-fixture", name:"Qwen4 35B-A3B",vendor:"Alibaba",license:"Apache 2.0",download_gb:28.7,ram_gb:11.5,
-      caution:"한국어 답에 한자가 섞인 적이 세 번 있습니다. 손자리 과제 비교 전입니다.", measurements:[["97–102 t/s","RTX 3090 · 100K"]]} };
+      caution:"한국어 답에 한자가 섞인 적이 세 번 있습니다. 손자리 과제 비교 전입니다.", measurements:[["97–102 t/s","RTX 3090 · 100K"]]},
+    ...extra };
   const api = { models:async()=>({models:[],pulls:{}}), profile:async()=>({gpus:[]}),
     engineStatus:vi.fn(async()=>({...data})), setEngine:vi.fn(async(enabled:boolean, wizardTune?:boolean)=>{
       data.enabled = enabled; data.running = enabled && !wizardTune;
@@ -97,6 +99,48 @@ it("shows requirements before receiving and blocks an old driver in English", as
     expect(host.textContent).not.toMatch(/[가-힣]/);
     expect(button("Download").disabled).toBe(true);
     expect(api.engineAssets).not.toHaveBeenCalled();
+  } finally { await close(); }
+});
+
+// 12-10 사용자 PC(RTX 5070 Ti · 드라이버 610.88): 「표시된 버전 이상으로」만 보여 이 PC 가 몇 판인지 몰랐다.
+// 막힘마다 「이 PC 값 · 필요 값」을 같이 보인다. 같은 뜻의 줄(여유 RAM)이 두 번 나오지 않는다.
+const blockedReq = (blockers: string[], extra: object = {}) => ({min_driver:"621.14", driver:"610.88",
+  gpu_generations:["Blackwell"], gpu_mib:11700, min_ram_gib:16, min_commit_gib:16, free_ram_gib:41.2,
+  free_commit_gib:9.5, physical_ram_gib:63.8, disk_free:118.8e9, blockers, ...extra});
+
+it("shows this PC's driver next to the required one when the driver is old", async () => {
+  const {host,button,close}=await mount(false,true,blockedReq(["driver_old"]));
+  try {
+    expect(host.textContent).toContain("610.88");
+    expect(host.textContent).toContain("621.14");
+    expect(host.textContent).not.toContain("표시된 버전");
+    expect(button("받기").disabled).toBe(true);
+  } finally { await close(); }
+});
+
+it("shows this PC's commit room next to the required one when commit is short", async () => {
+  const {host,close}=await mount(false,true,blockedReq(["commit"], {pagefile:"fixed"}));
+  try {
+    expect(host.textContent).toContain("9.5");
+    expect(host.textContent).toContain("16");
+  } finally { await close(); }
+});
+
+it("does not repeat the free RAM requirement on the blocked card", async () => {
+  const {host,close}=await mount(false,true,blockedReq(["driver_old"]),undefined,false,0,
+    {planned_window:100000, min_free_ram_gib:16});
+  try {
+    const card = host.querySelector(".engine-model")!;
+    expect((card.textContent!.match(/여유 RAM/g) ?? []).length).toBeLessThanOrEqual(1);
+  } finally { await close(); }
+});
+
+it("keeps the blocked card free of Korean in English", async () => {
+  setLangForTest("en");
+  const {host,close}=await mount(false,true,blockedReq(["driver_old","commit"], {pagefile:"auto"}));
+  try {
+    expect(host.textContent).toContain("610.88");
+    for (const panel of host.querySelectorAll(".engine-model")) expect(panel.textContent).not.toMatch(/[가-힣]/);
   } finally { await close(); }
 });
 

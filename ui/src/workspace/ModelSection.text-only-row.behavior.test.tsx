@@ -57,6 +57,19 @@ it("글만 읽기 칸은 글만 읽기 메모리와 표시를 보인다", async 
   expect(fitText(host)).not.toContain("4.9GB");
 });
 
+it.each([true, false])("글만 읽기 칸은 설치 여부 %s 에서도 표시한 방식으로 적용한다", async (installed) => {
+  const api = apiWith(row({ installed, text_only: true, text_only_need_gb: 4.21 }));
+  api.apply = vi.fn(async () => ({ ok: true }));
+  api.pull = vi.fn(async () => ({
+    ok: true, status: "pulling" as const, model_key: "qwen3.5-4b-q3", completed: 0, total: 1, detail: "",
+  }));
+  const host = await mount(<ModelSection api={api} />);
+  await act(async () => { host.querySelector<HTMLButtonElement>(".model-row-btn")!.click(); });
+  const [selected, other] = installed ? [api.apply, api.pull] : [api.pull, api.apply];
+  expect(selected).toHaveBeenCalledWith("qwen3.5-4b-q3", 49152, false, undefined);
+  expect(other).not.toHaveBeenCalled();
+});
+
 it("옛 백엔드(칸이 없다)는 예전 그대로다", async () => {
   const host = await mount(<ModelSection api={apiWith(row({}))} />);
   expect(fitText(host)).toContain("4.9GB");

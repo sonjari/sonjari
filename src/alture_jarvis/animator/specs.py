@@ -290,5 +290,18 @@ BLENDER_BLOCK = _tool(
     ["blend"],
 )
 
+OVERLAY_CHECK = _tool(
+    "anim_overlay_check",
+    "(블렌더 · 시험 중) 영상과 블로킹 결과에서 어디를 볼지 짚는 자. 몸통에 카메라를 맞추고 마디 방향, 무릎·팔꿈치 굽힘, "
+    "앞뒤 뒤집힘, 머리 숙임을 잰다. 마커마다 색 뼈대를 영상 위에 겹친 그림과 프레임별 숫자를 새 폴더에 쓴다.",
+    {"blend": _BLEND, "armature": _ARM,
+     "sheet": {"type": "string", "description": "참조 영상과 마커가 담긴 포즈 시트 ID"},
+     "dense": {"type": "string", "description": "앞서 만든 reference JSON 경로. 예전 133점 자른 칸 JSON에는 sheet 또는 source도 필요"},
+     "source": {"type": "string", "description": "시트가 없을 때 자른 칸 133점을 되돌릴 원본 영상 경로"},
+     "start_sec": {"type": "number"}, "end_sec": {"type": "number"},
+     "start": {"type": "integer", "description": "첫 블렌더 프레임(기본 1)"}, "fps": {"type": "number", "description": "블로킹 시간 눈금(기본 30)"}},
+    ["blend"],
+)
+
 V1_TOOLS = (LIBRARY_ADD, LIBRARY_FIND, LIBRARY_TAG, HABIT, LIBRARY_APPLY, PARTS, POSE_SHEET, VIDEO_TO_BIPED, FIT_CHECK, FIT_FIX,
-            BLENDER_CHECK, BLENDER_FIX, BLENDER_BLOCK, BLENDER_SETUP, BALANCE_CHECK, KEY_ALIGN)
+            BLENDER_CHECK, BLENDER_FIX, BLENDER_BLOCK, BLENDER_SETUP, BALANCE_CHECK, KEY_ALIGN, OVERLAY_CHECK)

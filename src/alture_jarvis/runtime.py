@@ -702,7 +702,7 @@ def _unsourced_particulars(answer: str, *known: str) -> list[str]:
 
 # 이 컴퓨터 안의 것을 들여다봐 달라는 요청. 웹 조사와 같은 이유로 여기서 못 박는다.
 #
-# 2026-08-09 실측: "D:\\work\\project 폴더와 프로그램을 분석해 달라"에
+# 2026-08-09 실측: "선택한 프로젝트 폴더와 프로그램을 분석해 달라"에
 # 모델이 **도구를 하나도 안 부르고** 13초 만에 답했다. 그러고는 표 제목에 "Based on
 # Code" 라고 적고 Intent Router·Prompt Layering·indexing·exporter·"Gemini/OpenAI
 # 하이브리드" 를 근거로 들었다 — 전부 이 저장소에 없는 이름이다. 파일 읽기 도구는
@@ -2131,6 +2131,8 @@ class JarvisRuntime:
                 english=_english.english_dominant(" ".join(display_prompt.split())),
                 # 모델이 제한 시간에 걸렸으면 무엇이 몇 초 안 왔는지 · 자동으로 이어 갔는지 · 그래픽카드 비율(agent 가 예외에 단다).
                 wait=getattr(exc, "jarvis_wait", None) if not cancelled else None,
+                # 지금 점검 띠가 Ollama 실행기 고장을 띄우고 있으면 까닭 · 그 단추를 한 줄 붙인다(12-10 노트북).
+                self_check=getattr(getattr(self, "self_care", None), "last_boot", None),
             )
             notes = list(getattr(getattr(self, "agent", None), "applied_steer", lambda _: [])(job_id))
             self.memory.add_exchange(
@@ -2447,8 +2449,6 @@ class JarvisRuntime:
         try:
             result = self.self_care.boot_check(include_model=self._setup_completed())
             self._note_boot_check(result)
-            if self._boot_ram_boost(result):
-                self._note_boot_check(self.self_care.boot_check(include_model=True))
         except Exception as exc:  # noqa: BLE001 — 점검이 죽어도 제품은 돈다
             self.events.publish("self_check_boot", {"error": str(exc)[:200]})
 
@@ -2465,31 +2465,6 @@ class JarvisRuntime:
             self.store.add_audit("self_check_boot", "", {"down": result.get("down"), "organs": rows})
         except Exception:  # noqa: BLE001 — 기록을 못 남겨도 점검은 끝난다
             pass
-
-    def _boot_ram_boost(self, result: dict[str, Any] | None) -> bool:
-        """켤 때 점검이 「모델이 CPU 로 돈다 · 크게 느리다」를 잡았고 지금 모델이 빠른 MoE 모델이면 램 부스트로 다시 올린다.
-
-        ★ 2026-11-11 16GB 카드 사용자 PC(3ds Max): 3.6 2비트가 CPU 로 떴고 사람이 손자리를 껐다 켜야 했다. 이제 그 자리에서 고친다.
-        다른 모델(밀집 27B 등)은 판 시작의 넘침 검사(`model_fallback.on_spill`)가 맡는다 — 켤 때 사람의 모델을 바꾸지 않는다.
-        """
-        booster = getattr(self, "ram_booster", None)
-        fallback = getattr(self, "model_fallback", None)
-        if booster is None or fallback is None or booster.active or not isinstance(result, dict):
-            return False
-        if "model" not in (result.get("down") or []):
-            return False
-        current = str(self.config.model_for("chat") or "")
-        if not fallback._is_fast(current):
-            return False
-        from .model_fallback import FAST_CTX, FAST_KEY
-
-        try:
-            facts = self.agent._gpu_facts("chat")
-        except Exception:  # noqa: BLE001
-            facts = {}
-        outcome = booster.engage(FAST_KEY, FAST_CTX, facts, reason="boot_check_down")
-        self.events.publish("ram_boost", {"reason": "boot_check_down", **{k: v for k, v in outcome.items() if k != "plan"}})
-        return outcome.get("action") == "boosted"
 
     def _setup_completed(self) -> bool:
         try:

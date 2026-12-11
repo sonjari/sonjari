@@ -19,8 +19,10 @@ import importlib
 import subprocess
 import importlib.util
 import os
+import re
 import sys
-from pathlib import Path
+import zipfile
+from pathlib import Path, PurePosixPath
 
 # 빌드 콘솔이 cp949 라 한글·em dash 에서 죽었다(2026-09-16) — 검사기가 인코딩 때문에 실패하면
 # 「무엇이 없는지」가 아니라 엉뚱한 오류만 남는다.
@@ -150,6 +152,47 @@ def data_root() -> Path:
     return Path(config_module.__file__).resolve().parents[2]
 
 
+_DEVELOPMENT_PATH = re.compile(
+    r"(?i)(?<![a-z0-9])(?:[de]:[\\/]+|[a-z]:[\\/]+(?:users|robometafit)[\\/]+)"
+    r"(?!\.{3}(?=[\\/\s`\"'\])·]|$))"
+    r"(?=[^\\/\x00-\x20`\"'<>\{\}\])·…\ufffd])"
+)
+_PRODUCT_DIRS = {"alture_jarvis", "recipes", "skills", "packs", "capabilities", "Assets"}
+_PRODUCT_TEXT = {".py", ".js", ".ts", ".tsx", ".json", ".jsonl", ".xml", ".md", ".txt", ".yaml", ".yml",
+                 ".ini", ".cfg", ".toml", ".html", ".css", ".ps1", ".cs", ".cmd", ".bat"}
+
+
+def check_msix_development_paths(package: Path) -> int:
+    """최종 ZIP의 제품 코드·자료·실행 파일과 로컬 설치 출처를 검사한다. 경로 값은 로그에 찍지 않는다."""
+    hits: list[str] = []
+    try:
+        with zipfile.ZipFile(package) as bundle:
+            for entry in bundle.infolist():
+                path = PurePosixPath(entry.filename)
+                suffix = path.suffix.lower()
+                product_file = bool(_PRODUCT_DIRS.intersection(path.parts[:-1])) or len(path.parts) == 1
+                if entry.is_dir() or not (
+                    path.name == "direct_url.json" or
+                    (product_file and suffix in _PRODUCT_TEXT | {".exe", ".dll", ".pyd", ".pdb", ".pri"})
+                ):
+                    continue
+                data = bundle.read(entry)
+                text = data.decode("utf-8", "replace")
+                if _DEVELOPMENT_PATH.search(text) or (b"\0" in data and any(
+                    _DEVELOPMENT_PATH.search(data[offset:].decode(encoding, "replace"))
+                    for encoding in ("utf-16-le", "utf-16-be") for offset in (0, 1)
+                )):
+                    hits.append(entry.filename)
+    except (OSError, RuntimeError, zipfile.BadZipFile) as error:
+        print(f"MSIX 경로 검사 실패 ({type(error).__name__})")
+        return 1
+    if hits:
+        print("MSIX에 개발 PC 절대 경로가 든 파일:\n" + "\n".join(sorted(hits)))
+        return 1
+    print("MSIX 개발 경로 검사 통과")
+    return 0
+
+
 def main() -> int:
     missing: list[str] = []
     try:
@@ -258,4 +301,6 @@ def _importable(name: str) -> bool:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--scan-msix":
+        sys.exit(check_msix_development_paths(Path(sys.argv[2])))
     sys.exit(main())

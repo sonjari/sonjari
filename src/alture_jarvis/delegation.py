@@ -645,9 +645,48 @@ def timeout_detail(wait: dict[str, Any] | None, *, english: bool = False) -> str
     return " ".join(parts)
 
 
+#: 점검 띠에서 Ollama 실행기를 고치는 단추 — 백엔드 healer 이름 → 화면 단추 글(`HealthBar` · `OllamaReinstallLink` 와 같은 말).
+_RUNNER_BUTTON = {
+    "repair_ollama": ("Ollama 고치기", "Fix Ollama"),
+    "reinstall_external_ollama": ("공식 Ollama 설치 파일 받기", "Get the official Ollama installer"),
+}
+
+
+def runner_fault(error: str, self_check: dict[str, Any] | None) -> dict[str, Any] | None:
+    """끝내지 못한 판의 까닭이 **Ollama 모델 실행기 고장**인가 — 이미 있는 두 증거로만 가른다(12-10 노트북).
+
+    ① 판의 오류 글 자체가 실행기 고장이다(`why_apply_failed` 가 모델 적용 · 점검에서 쓰는 같은 분류).
+    ② 오류 글은 모르는 말인데(시간 초과 · 작업 시간 · 멈춤이 아님 — 그건 부른 쪽이 거른다) 지금 점검 띠가 실행기 고장을 띄우고 있다.
+    둘 다 아니면 None — 다른 실패에 짐작으로 붙이지 않는다. 단추는 점검 띠에 **실제로 떠 있는** 것만 가리킨다.
+    """
+    from .model_setup import why_apply_failed
+
+    healer = ""
+    for organ in (self_check or {}).get("organs") or []:
+        if (isinstance(organ, dict) and organ.get("state") == "down" and organ.get("organ") in {"engine", "model"}
+                and organ.get("healer") in _RUNNER_BUTTON):
+            healer = str(organ["healer"])
+            break
+    certain = why_apply_failed({"error": str(error or "")}) in {"ollama_runner_missing", "model_load_failed"}
+    if not certain and not healer:
+        return None
+    return {"healer": healer, "certain": certain}
+
+
+def _runner_fault_line(fault: dict[str, Any], *, english: bool) -> str:
+    button = _RUNNER_BUTTON.get(str(fault.get("healer") or ""))
+    if english:
+        head = "Cause:" if fault.get("certain") else "Likely cause:"
+        line = f"{head} Ollama's model runner is not producing answers right now."
+        return line + (f" Press \"{button[1]}\" in the red bar at the top of the screen." if button else "")
+    head = "원인:" if fault.get("certain") else "원인으로 보이는 것:"
+    line = f"{head} Ollama의 모델 실행기가 지금 답을 만들지 못하고 있습니다."
+    return line + (f" 화면 위 빨간 줄의 「{button[0]}」를 눌러 고쳐 주세요." if button else "")
+
+
 def unfinished_turn_note(
     error: str, *, cancelled: bool, files: list[str], sources: list[str], last_failure: str = "", english: bool = False,
-    wait: dict[str, Any] | None = None,
+    wait: dict[str, Any] | None = None, self_check: dict[str, Any] | None = None,
 ) -> str:
     """끝내지 못한 판(실패·멈춤)이 **대화에 남기는 한 줄**. 모델을 부르지 않는다 — 걸음 기록에 있는 것만 적는다.
 
@@ -674,6 +713,13 @@ def unfinished_turn_note(
     detail = timeout_detail(wait, english=english) if key == "timeout" and not cancelled and wait else ""
     if detail:
         parts.append(detail)
+    # ★ 12-10 노트북: 실행기가 고장난 채 보낸 말이 「이 작업은 끝내지 못했습니다」 한 줄로만 끝났다 — 까닭도, 위에 떠 있는
+    #   고치기 단추도 말하지 않았다. 오류 글이 실행기 고장이거나, 까닭 모를 실패(other)인데 점검 띠가 실행기 고장일 때만 붙인다.
+    fault = runner_fault(name, self_check) if not cancelled else None
+    if fault and not fault["certain"] and key != "other":
+        fault = None  # 시간 초과 · 작업 시간 같은 까닭이 이미 있는 판에 점검 띠만 보고 덧붙이지 않는다
+    if fault:
+        parts.append(_runner_fault_line(fault, english=english))
     shown = [str(path) for path in files if str(path).strip()][:6]
     if shown:
         more = len([path for path in files if str(path).strip()]) - len(shown)
@@ -687,7 +733,7 @@ def unfinished_turn_note(
     if stuck and not cancelled:
         parts.append(f"Last thing that failed: {stuck}" if english else f"마지막으로 걸린 것: {stuck}")
     # 「이어서」 안내는 자동으로 한 번 이어 간 **뒤에도** 막혔을 때의 마지막 길이다(2026-10-27) — 위 「해 볼 것」을 먼저 하고 보내게 한다.
-    after_fix = (
+    after_fix = bool(fault and fault.get("healer")) or (
         bool(detail)
         and (bool((wait or {}).get("auto_resumed")) or (wait or {}).get("resume_skipped") == "card_full")
         and str((wait or {}).get("phase") or "") != "connect"

@@ -34,7 +34,7 @@ ANIMATOR_TOOL_NAMES = frozenset({
     "anim_library_add", "anim_library_find", "anim_library_tag", "anim_library_apply", "anim_habit",
     "anim_parts", "anim_pose_sheet", "anim_video_to_biped", "anim_fit_check", "anim_fit_fix",
     "anim_blender_check", "anim_blender_fix", "anim_blender_block", "anim_blender_setup",
-    "anim_balance_check", "anim_key_align",
+    "anim_balance_check", "anim_key_align", "anim_overlay_check",
 })
 
 #: anim_library_tag 의 영문 칸 → 창고의 한글 꼬리표 칸(library.FACETS). 칸 이름 규칙은 specs.LIBRARY_TAG 주석.
@@ -124,7 +124,8 @@ class AnimatorTools:
                  (specs.FIT_CHECK, self.fit_check), (specs.FIT_FIX, self.fit_fix),
                  (specs.BLENDER_CHECK, self.blender_check), (specs.BLENDER_FIX, self.blender_fix),
                  (specs.BLENDER_BLOCK, self.blender_block), (specs.BLENDER_SETUP, self.blender_setup),
-                 (specs.BALANCE_CHECK, self.balance_check), (specs.KEY_ALIGN, self.key_align))
+                 (specs.BALANCE_CHECK, self.balance_check), (specs.KEY_ALIGN, self.key_align),
+                 (specs.OVERLAY_CHECK, self.overlay_check))
         for tool, handler in pairs:
             spec = tool["function"]
             gateway.register(ToolSpec(
@@ -884,6 +885,64 @@ class AnimatorTools:
                          "(옆으로 벌리지 않음). 자연스러운지는 사람이 재생해 본다. 남은 곳은 사람 몫."
                          if changed else "고칠 팔 · 다리 뚫림이 없었다 — 새 파일을 만들지 않았다.")}
 
+    def overlay_check(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        import math
+        from tempfile import mkdtemp
+
+        from .animator import blender_bridge as bb, overlay_eval
+
+        self._check()
+        blend = self._blend(arguments)
+        data = None
+        if arguments.get("dense"):
+            data = json.loads(Path(arguments["dense"]).read_bytes())
+            if not isinstance(data, dict) or not data.get("frames"):
+                raise ValueError("dense에 읽을 프레임이 없다")
+        if data and data.get("schema") == "overlay_pixels_v1":
+            ref = data
+        else:
+            if data and not arguments.get("sheet") and not arguments.get("source"):
+                raise ValueError("자른 칸 좌표는 원본 영상이 필요하다 — sheet 또는 source를 지정해라")
+            sheet = {}
+            if arguments.get("sheet") or not arguments.get("source"):
+                d = self._sheet_dir(str(arguments.get("sheet") or ""))
+                sheet = json.loads((d / "pose_sheet.json").read_bytes())
+            source = Path(arguments.get("source") or sheet["source"]).resolve()
+            picks = sheet.get("picks") or []
+            legacy = data["frames"] if data else None
+            secs = [p["sec"] for p in picks] or ([f["sec"] for f in legacy] if legacy else [0., 3.])
+            s0 = float(arguments.get("start_sec", min(secs)))
+            s1 = float(arguments.get("end_sec", max(secs)))
+            start, fps = int(arguments.get("start", 1)), float(arguments.get("fps", 30))
+            if not all(map(math.isfinite, (s0, s1, fps))) or not (0 <= s0 < s1 and fps > 0):
+                raise ValueError("영상 구간과 fps를 확인해라")
+            markers = [[start + round((p["sec"]-s0)*fps), str(p["no"])] for p in picks if s0 <= p["sec"] <= s1]
+            models = parts.require(self.root, ("det",) if legacy else ("det", "pose3d"))
+            ref = overlay_eval.capture_reference(source, models, s0, s1, start=start, fps=fps, markers=markers, legacy=legacy)
+        rows = ref["frames"]
+        frames = [row["frame"] for row in rows]
+        if not frames or len(frames) > refpose.MAX_FRAMES:
+            raise ValueError("검사할 프레임이 없거나 너무 많다")
+        base = self.root / "overlay"
+        base.mkdir(parents=True, exist_ok=True)
+        folder = Path(mkdtemp(prefix="check_", dir=base))
+        world = folder / "world.json"
+        info = bb.run(blend, bb.OVERLAY_PY, {"armature": arguments.get("armature") or "", "candidates": bb.bone_candidates(),
+                                            "frames": frames, "out": str(world)}, folder)
+        skeleton = json.loads(world.read_bytes())
+        if [f["frame"] for f in skeleton["frames"]] != frames:
+            raise ValueError("블렌더와 영상 프레임 번호가 다르다")
+        ref = {**ref, "markers": ref["markers"] or skeleton["markers"]}
+        evaluation = overlay_eval.measure([f["world"] for f in skeleton["frames"]], [row["xy"] for row in rows],
+                                          [row["score"] for row in rows], frames=frames)
+        reference = folder / "reference.json"
+        reference.write_text(json.dumps(ref, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+        metrics, images = overlay_eval.save_evaluation(ref, evaluation, folder)
+        return {"ok": True, "armature": info["armature"], "frames": len(frames), "summary": evaluation["summary"],
+                "reference": str(reference), "world": str(world), "metrics": str(metrics), "overlays": images,
+                "missing_markers": sorted({f for f, _ in ref["markers"]} - {i["frame"] for i in images}),
+                "note": "시험 중 · 어디를 볼지 짚는 자. 머리와 손·발끝에는 뼈의 대용점이 포함된다."}
+
     def blender_block(self, arguments: dict[str, Any]) -> dict[str, Any]:
         from .animator import blender_bridge as bb
 
@@ -891,6 +950,8 @@ class AnimatorTools:
         blend = self._blend(arguments)
         d = self._sheet_dir(str(arguments.get("sheet") or "").strip())
         need = parts.require(self.root, ("det", "pose3d"))
+        if arguments.get("dense"):
+            return self._blender_block_dense(blend, d, need, arguments)
         poses = refpose.run_isolated("lift", {"sheet": str(d / "pose_sheet.json"), "parts": {k: str(v) for k, v in need.items()},
                                               "use": [int(x) for x in arguments.get("poses") or []] or None})
         good = [p for p in poses if not p.get("missing")]
@@ -913,6 +974,58 @@ class AnimatorTools:
         return {"ok": True, "saved": res["saved"], "arm_spread": spread, "original_untouched": str(blend), "keys_at": res["frames"],
                 "missing": [p["no"] for p in poses if p.get("missing")], "fit": res["fit"],
                 **({"facing_unsure": doubt} if doubt else {}),
-                "note": "척추 · 팔 · 다리 방향만 맞춘 블로킹 초안이다(1 = 영상 방향과 꼭 맞음 — 직접 돌려 맞췄으니 늘 1 에 가깝다, 눈금 아님). "
-                        "손 · 발끝 · 머리 · 몸 위치는 사람이 다듬는다. facing_unsure 의 장면은 몸 방향이 뒤집혔을 수 있다 — 사람이 영상과 견줘 확인."}
+                "note": "몸통 · 팔다리와 133점에서 읽은 목 · 머리 · 손목 · 발목을 맞춘 블로킹 초안이다. "
+                        "손가락 · 표정 · 몸 위치는 사람이 다듬는다. facing_unsure 의 장면은 몸 방향이 뒤집혔을 수 있다 — 사람이 영상과 견줘 확인."}
+
+    def _blender_block_dense(self, blend: Path, d: Path, need: dict[str, Path], arguments: dict[str, Any]) -> dict[str, Any]:
+        """12-09 매 프레임 블로킹: 키포즈 몇 장만 맞춘 초안은 사이가 비고 무기 · 발 · 몸 방향이 엉성했다(시험 캐릭터 · 봉술 영상 실측).
+        구간의 모든 프레임 3D 관절 → 다듬기(메우기 · 떨림 · 옆모습 방향 잇기) → 매 프레임 키 + 발 붙이기 + (선택) 두 손 무기.
+        시트에서 고른 장면은 타임라인 마커로 남긴다(메인 키포즈만 남기기는 사람이 고른다)."""
+        import numpy as np
+
+        from .animator import blender_bridge as bb
+
+        sheet = json.loads((d / "pose_sheet.json").read_text(encoding="utf-8"))
+        picks = sheet.get("picks") or []
+        s0 = float(arguments["start_sec"]) if arguments.get("start_sec") is not None else (min(p["sec"] for p in picks) if picks else 0.0)
+        s1 = float(arguments["end_sec"]) if arguments.get("end_sec") is not None else (max(p["sec"] for p in picks) if picks else s0 + 3.0)
+        if s1 <= s0:
+            raise ValueError("end_sec 가 start_sec 보다 뒤여야 한다")
+        stride = max(1, int(arguments.get("stride") or 1))
+        got = refpose.run_isolated("lift_range", {"source": sheet["source"], "parts": {k: str(v) for k, v in need.items()},
+                                                  "start_sec": s0, "end_sec": s1, "stride": stride}, timeout=1800)
+        tr = refpose.clean_track(got["frames"])
+        J = tr["joints"]                                   # 두 손 간격 = 구간 중앙값(팔 길이 대비 · 0.3~0.9 로 묶음)
+        arm = (np.linalg.norm(J[:, 5] - J[:, 7], axis=1) + np.linalg.norm(J[:, 7] - J[:, 9], axis=1)
+               + np.linalg.norm(J[:, 6] - J[:, 8], axis=1) + np.linalg.norm(J[:, 8] - J[:, 10], axis=1)) / 2
+        grip_ratio = float(min(0.9, max(0.3, np.median(np.linalg.norm(J[:, 9] - J[:, 10], axis=1) / np.maximum(arm, 1e-6)))))
+        start, fps = int(arguments.get("start") or 1), float(arguments.get("fps") or 30)
+        poses, frames, seen = [], [], set()
+        for i, fr in enumerate(got["frames"]):
+            f = start + int(round((fr["sec"] - s0) * fps))
+            if f in seen:
+                continue
+            seen.add(f)
+            poses.append({"no": i, "joints": tr["joints"][i].round(4).tolist(), "yaw": round(tr["yaw"][i], 3)})
+            frames.append(f)
+        markers = [(start + int(round((p["sec"] - s0) * fps)), f"{p['no']}번") for p in picks if s0 - 1e-6 <= p["sec"] <= s1 + 1e-6]
+        spread = max(0.0, min(float(arguments.get("arm_spread") or 0.0), 60.0))
+        two = bool(arguments.get("two_hand"))
+        tag = "_매프레임" + (f"_팔{spread:g}" if spread > 0 else "") + ("_두손" if two else "")
+        save = blend.with_name(f"{blend.stem}_sonjari_블로킹{tag}.blend")
+        res = bb.run(blend, bb.BLOCK_PY, {"armature": arguments.get("armature") or "", "candidates": bb.bone_candidates(),
+                                          "poses": poses, "frames": frames, "save": str(save), "arm_spread": spread,
+                                          "two_hand": two, "weapon": str(arguments.get("weapon") or ""), "grip_ratio": grip_ratio,
+                                          "foot_plant": arguments.get("foot_plant", True) is not False, "markers": markers},
+                     self.root / "blender" / time.strftime("%Y%m%d_%H%M%S"), timeout=1800)
+        fit = res.get("fit") or []
+        hands = [r for r in fit if "off_hand_miss" in r]
+        return {"ok": True, "saved": res["saved"], "original_untouched": str(blend), "mode": "매 프레임",
+                "range_sec": [round(s0, 3), round(s1, 3)], "frames": len(frames), "markers": markers,
+                "cleanup": {"filled": tr["filled"], "side_view_frames": len(tr["side_view_frames"])},
+                "feet": res.get("feet"), "weapon": res.get("weapon"),
+                **({"two_hand": {"worst_off_hand_miss": max(r["off_hand_miss"] for r in hands),
+                                 "worst_axis_dot": min(r["axis_dot"] for r in hands)}} if hands else {}),
+                "note": "매 프레임 블로킹 초안 — 몸통 · 팔다리와 133점에서 읽은 목 · 머리 · 손목 · 발목 · 발 붙이기. "
+                        "두 손 무기를 켜면 주 손 자세는 무기에 맞춘다. 손가락과 표정은 사람이 다듬고 메인 키포즈는 마커를 보고 고른다."}
 

@@ -7,6 +7,7 @@ from io import BytesIO
 from threading import Event, RLock, Thread
 from types import SimpleNamespace
 from urllib.error import HTTPError
+from urllib.request import Request
 
 import pytest
 
@@ -68,6 +69,21 @@ def test_bad_hash_and_bad_origin_fail_without_retry(tmp_path):
         bad = assets.Asset("x", "https://example.com/x", 1, "0" * 64)
         assets.receive_with_retry(bad, tmp_path / "blocked.part", NoWait(), open_request=get)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(("target", "allowed"), [
+    ("https://us.aws.cdn.hf.co/xet-bridge-us/model.gguf", True),
+    ("https://us.aws.cdn.hf.co.example.com/model.gguf", False),
+    ("http://us.aws.cdn.hf.co/model.gguf", False),
+])
+def test_only_the_official_https_cdn_redirect_is_allowed(target, allowed):
+    redirect = assets._OfficialRedirect()
+    source = Request("https://huggingface.co/model/resolve/revision/model.gguf")
+    if allowed:
+        assert redirect.redirect_request(source, None, 302, "Found", {}, target).full_url == target
+    else:
+        with pytest.raises(assets.AssetError, match="blocked_origin"):
+            redirect.redirect_request(source, None, 302, "Found", {}, target)
 
 
 def test_runtime_install_cannot_enter_while_live_engine_owns_card(tmp_path, monkeypatch):

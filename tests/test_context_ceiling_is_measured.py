@@ -70,26 +70,26 @@ def _service(tmp_path: Path, card: _Card, patch=None) -> SetupService:
     return service
 
 
-def test_a_24gb_card_and_an_8gb_card_get_different_ceilings(tmp_path: Path) -> None:
+def test_different_cards_report_spill_without_different_ceilings(tmp_path: Path) -> None:
     """같은 모델 모양인데 카드가 다르면 답이 달라야 한다 — 표를 옮겨 적으면 둘이 같게 나온다."""
     big = _service(tmp_path / "a", _Card(23.5)).measure_context_ceiling()
     small = _service(tmp_path / "b", _Card(7.5, weights_gb=3.4, kv_gb_per_k=0.05)).measure_context_ceiling()
 
     # ★ 09-29 부터 다섯 칸만 재고 새면 그 전 칸(24GB 는 256K 가 새서 128K, 8GB 는 128K 가 새서 64K).
     #   09-23 엔 사이를 좁혀 180K·80K 를 잡았다 — 칸마다 적재라 느려서 대표가 되돌렸다.
-    assert big["ok"] and big["ceiling"] == 131072, big
-    assert small["ok"] and small["ceiling"] == 65536, small
+    assert big["ok"] and big["ceiling"] == 262144 and big["steps"][-1]["gpu_share"] < 1, big
+    assert small["ok"] and small["ceiling"] == 262144 and small["steps"][-1]["gpu_share"] < 1, small
 
 
-def test_it_climbs_the_five_rungs_and_stops_at_the_one_before_the_spill(tmp_path: Path) -> None:
+def test_it_measures_all_five_rungs_even_when_the_last_spills(tmp_path: Path) -> None:
     """★ 2026-09-29 밤 대표: 「16·32·64·128·256 까지만 측정하고 새면 그 전 단계로 — 너무 느리다」.
     (09-23 의 「실측 상한 자체를 잡자」 이분 탐색은 `CONTEXT_REFINE` 로 꺼 둠.)"""
     result = _service(tmp_path, _Card(23.5)).measure_context_ceiling()
     tried = [step["num_ctx"] for step in result["steps"]]
 
     assert tried == [16384, 32768, 65536, 131072, 262144], "사이를 좁히지 않는다 — 칸마다 모델을 새로 올린다"
-    assert result["steps"][-1]["why"] == "not_fully_on_gpu"
-    assert result["ceiling"] == 131072
+    assert result["steps"][-1]["passed"] and result["steps"][-1]["gpu_share"] < 1
+    assert result["ceiling"] == 262144
 
 
 def test_the_model_is_left_loaded_at_the_ceiling_not_at_the_failed_rung(tmp_path: Path) -> None:
@@ -128,12 +128,12 @@ def test_the_result_is_remembered_but_not_applied_until_asked(tmp_path: Path) ->
 
     service.measure_context_ceiling()
     assert patched == [], "재기만 했는데 저장했다 — 적용은 사람이 결과를 보고 누른다"
-    assert read_ceilings(tmp_path / "data")["qwen3.6:35b-a3b"]["ceiling"] == 131072  # 09-29 부터 다섯 칸만(이분 탐색 끔) — 예전 184320
+    assert read_ceilings(tmp_path / "data")["qwen3.6:35b-a3b"]["ceiling"] == 262144
 
     applied = service.apply_context_ceiling()
-    assert applied == {"ok": True, "model": "qwen3.6:35b-a3b", "num_ctx": 131072}
-    assert patched == [{"ollama_num_ctx": 131072}]
-    assert service.config.ollama_num_ctx == 131072
+    assert applied == {"ok": True, "model": "qwen3.6:35b-a3b", "num_ctx": 262144}
+    assert patched == [{"ollama_num_ctx": 262144}]
+    assert service.config.ollama_num_ctx == 262144
 
 
 def test_an_unmeasured_value_is_not_applied(tmp_path: Path) -> None:
@@ -234,7 +234,7 @@ def test_one_blank_read_of_the_gpu_share_does_not_fail_the_rung(tmp_path: Path) 
     service._reread_sec = 0
     result = service.measure_context_ceiling()
 
-    assert result["ceiling"] == 131072  # 09-29 부터 다섯 칸만 — 예전 184320
+    assert result["ceiling"] == 262144
     assert all(step["why"] != "gpu_measurement_unavailable" for step in result["steps"])
 
 
@@ -247,4 +247,4 @@ def test_a_gpu_share_that_never_comes_says_what_ollama_showed(tmp_path: Path) ->
     result = service.measure_context_ceiling()
 
     first = result["steps"][0]
-    assert first["why"] == "gpu_measurement_unavailable" and first["ps_seen"] == ["other:7b"]
+    assert first["passed"] and first["gpu_share"] is None and first["ps_seen"] == ["other:7b"]

@@ -59,7 +59,7 @@ _CHECK = [("L Thigh", "L Calf", 11, 13), ("L Calf", "L Foot", 13, 15), ("R Thigh
           ("L UpperArm", "L Forearm", 5, 7), ("L Forearm", "L Hand", 7, 9), ("R UpperArm", "R Forearm", 6, 8), ("R Forearm", "R Hand", 8, 10)]
 
 _BUILD = r'''
-import bpy, json, sys
+import bpy, json, math, sys
 from mathutils import Matrix, Vector
 A = json.loads(open(sys.argv[sys.argv.index("--") + 1], encoding="utf-8").read())
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -80,6 +80,10 @@ def make_rig(obj_name, kind, x_axis, prefix=""):
             y = (u - d * u.dot(d)).normalized(); z = d.cross(y)
             M = Matrix((d, y, z)).transposed().to_4x4(); M.translation = Vector(h)
             ln = eb.length; eb.matrix = M; eb.length = ln
+        if key == "Head" and A.get("head_roll"):
+            ln = eb.length
+            eb.matrix = eb.matrix @ Matrix.Rotation(math.pi / 2, 4, "X" if x_axis else "Y")
+            eb.length = ln
     if kind == "y_rigify_self":                      # 리지파이처럼 같은 뼈대 안의 ORG 를 따라가는 DEF
         for key, h, t, par in A["skel"]:
             eb = arm.edit_bones.new("ORG-" + name_of(kind, key)); eb.head, eb.tail = h, t
@@ -305,3 +309,259 @@ def test_arm_spread_opens_upper_arms_outward_by_the_asked_degrees(tmp_path: Path
         got[spread] = _open(save, _ANGLE, {"rig": "Rig", **names}, tmp_path / f"m{spread}")
     for s in "LR":
         assert abs((got[0][s] - got[20][s]) - 20.0) < 0.5, (s, got)
+
+
+# ── 매 프레임 다듬기(refpose.clean_track · body_yaw) ─────────────────────────────
+
+def _turning_track(n: int = 30):
+    """제자리에서 반 바퀴 도는 사람 — 관절 모델처럼 골반 깊이를 3% 로 눌러(실측 폭 30~50 대 깊이 ±4) 옆모습에서 뒤집히게 만든다."""
+    import numpy as np
+
+    frames = []
+    for i in range(n):
+        th = np.radians(180.0 * i / (n - 1))                  # 0 → 180° 를 n 프레임에 고르게
+        rx, ry = np.cos(th), np.sin(th) * 0.03                # 깊이를 거의 못 읽는다
+        J = np.zeros((17, 3))
+        J[11] = [-0.1 * rx, -0.1 * ry, 1.0]; J[12] = [0.1 * rx, 0.1 * ry, 1.0]
+        J[5] = [-0.18 * rx, -0.18 * ry, 1.5]; J[6] = [0.18 * rx, 0.18 * ry, 1.5]
+        J[13] = J[11] - [0, 0, 0.45]; J[14] = J[12] - [0, 0, 0.45]; J[15] = J[13] - [0, 0, 0.45]; J[16] = J[14] - [0, 0, 0.45]
+        J[7] = J[5] - [0, 0, 0.3]; J[8] = J[6] - [0, 0, 0.3]; J[9] = J[7] - [0, 0, 0.25]; J[10] = J[8] - [0, 0, 0.25]
+        J[:5] = [0, 0, 1.7]
+        frames.append({"sec": i / 30, "joints": J.tolist()})
+    return frames
+
+
+def test_body_yaw_turns_smoothly_through_the_side_view() -> None:
+    """12-09 봉술 영상: 깊이를 못 읽어 옆모습에서 한 프레임에 160° · 178° 뒤집혔다 — 이어 붙이면 큰 튐이 없다."""
+    import numpy as np
+    from alture_jarvis.animator import refpose
+
+    fr = _turning_track()
+    J = np.array([f["joints"] for f in fr])
+    hip = J[:, 12] - J[:, 11]
+    raw = np.degrees(np.arctan2(hip[:, 1], hip[:, 0]))
+    assert np.abs((np.diff(raw) + 180) % 360 - 180).max() > 120       # 다듬기 전엔 한 프레임에 크게 뒤집힌다(재현 확인)
+    y = np.array(refpose.clean_track(fr)["yaw"])
+    assert np.abs(np.diff(y)).max() < 60
+    assert abs((y[-1] - y[0]) % 360 - 180) < 30                       # 처음과 끝은 반 바퀴 차이 그대로
+
+
+def test_clean_track_fills_missing_frames_and_smooths_jitter() -> None:
+    import numpy as np
+    from alture_jarvis.animator import refpose
+
+    rng = np.random.default_rng(0)
+    fr = _turning_track(40)
+    for f in fr:
+        f["joints"] = (np.array(f["joints"]) + rng.normal(0, 0.02, (17, 3))).tolist()
+    fr[10]["joints"] = None; fr[11]["joints"] = None
+    out = refpose.clean_track(fr)
+    assert out["filled"] == 2 and not np.isnan(out["joints"]).any()
+    raw = np.array([f["joints"] if f["joints"] is not None else fr[9]["joints"] for f in fr])
+    acc = lambda X: np.median(np.linalg.norm(np.diff(X[:, 9], 2, axis=0), axis=1))
+    assert acc(out["joints"]) < acc(raw) * 0.5
+
+
+# ── 두 손 무기 · 발 붙이기(진짜 블렌더) ──────────────────────────────────────────
+
+_WEAPON = r'''
+import bpy, json, sys
+from mathutils import Matrix
+A = json.loads(open(sys.argv[sys.argv.index("--") + 1], encoding="utf-8").read())
+bpy.ops.wm.open_mainfile(filepath=A["src"])
+rig = bpy.data.objects[A["rig"]]
+bpy.ops.mesh.primitive_cylinder_add(radius=0.015, depth=1.2)
+st = bpy.context.active_object; st.name = "Staff"
+st.parent = rig; st.parent_type = "BONE"; st.parent_bone = A["hand"]
+st.matrix_world = Matrix.Translation(rig.matrix_world @ rig.pose.bones[A["hand"]].head)
+bpy.ops.wm.save_as_mainfile(filepath=A["out"])
+'''
+
+_WALK = [[0.0, 0.0, 1.7]] * 5
+
+
+def _walk_poses(n: int = 24):
+    """제자리 걸음처럼 허벅지를 앞뒤로 흔드는 자세들 — 몸 위치를 안 옮기면 디딤발이 미끄러진다."""
+    import math
+
+    out = []
+    for i in range(n):
+        a = math.sin(2 * math.pi * i / n) * 0.35
+        J = [list(p) for p in _J]
+        for side, x, s in ((11, 0.1, 1), (12, -0.1, -1)):
+            k, an = side + 2, side + 4
+            J[k] = [x, -math.sin(a * s) * 0.45, 1.0 - math.cos(a * s) * 0.45]
+            J[an] = [x, J[k][1], J[k][2] - 0.45]
+        out.append({"no": i, "joints": J})
+    return out
+
+
+@pytest.mark.skipif(not bb.find_blender(), reason="이 PC 에 블렌더가 있을 때만")
+@pytest.mark.parametrize("kind", ["y_mixamo", "x_biped"])
+def test_two_hand_weapon_goes_through_both_hands(tmp_path: Path, kind: str) -> None:
+    """두 손 무기: 무기는 주 손 뼈에 붙어 있다(부모 사슬로 찾음) · 매 프레임 다른 손 손목이 무기 축 위(키의 1% 안)."""
+    src = tmp_path / f"{kind}.blend"
+    _blender(_BUILD, {"kind": kind, "skel": _SKEL, "mixamo": _MIXAMO, "out": str(src)}, tmp_path / "build")
+    armed = tmp_path / "armed.blend"
+    _blender(_WEAPON, {"src": str(src), "rig": "Rig", "hand": _name(kind, "R Hand"), "out": str(armed)}, tmp_path / "w")
+    poses = [{"no": 1, "joints": _J}, {"no": 2, "joints": [[x, y - 0.05, z] for x, y, z in _J]}]
+    res = bb.run(armed, bb.BLOCK_PY, {"armature": "", "candidates": bb.bone_candidates(), "poses": poses, "frames": [1, 2],
+                                      "save": str(tmp_path / "out.blend"), "two_hand": True}, tmp_path / "work")
+    assert res["weapon"] == {"object": "Staff", "main_hand": "R"}
+    for row in res["fit"]:
+        assert row["axis_dot"] > 0.999 and row["off_hand_miss"] < 0.017, row      # 키 1.7m 의 1%
+
+
+@pytest.mark.skipif(not bb.find_blender(), reason="이 PC 에 블렌더가 있을 때만")
+def test_two_hand_without_a_weapon_says_so(tmp_path: Path) -> None:
+    src = tmp_path / "bare.blend"
+    _blender(_BUILD, {"kind": "y_mixamo", "skel": _SKEL, "mixamo": _MIXAMO, "out": str(src)}, tmp_path / "build")
+    with pytest.raises(ValueError, match="두 손 무기를 못 찾음"):
+        bb.run(src, bb.BLOCK_PY, {"armature": "", "candidates": bb.bone_candidates(), "poses": [{"no": 1, "joints": _J}],
+                                  "frames": [1], "save": str(tmp_path / "o.blend"), "two_hand": True}, tmp_path / "work")
+
+
+@pytest.mark.skipif(not bb.find_blender(), reason="이 PC 에 블렌더가 있을 때만")
+@pytest.mark.parametrize("kind", ["y_mixamo", "x_biped"])
+def test_foot_plant_keeps_planted_feet_still(tmp_path: Path, kind: str) -> None:
+    """발 붙이기: 붙은 구간에서 그 발이 제자리(키의 0.5% 안) · 끄면 미끄러진다(시험이 고침을 잡는지)."""
+    src = tmp_path / f"{kind}.blend"
+    _blender(_BUILD, {"kind": kind, "skel": _SKEL, "mixamo": _MIXAMO, "out": str(src)}, tmp_path / "build")
+    poses = _walk_poses()
+    frames = list(range(1, len(poses) + 1))
+    on = bb.run(src, bb.BLOCK_PY, {"armature": "", "candidates": bb.bone_candidates(), "poses": poses, "frames": frames,
+                                   "save": str(tmp_path / "on.blend"), "foot_plant": True}, tmp_path / "w1")
+    assert on["feet"]["locked_frames"] > 0
+    assert on["feet"]["max_slide_in_spans"] < 0.005 * on["feet"]["height"]
+
+
+def test_limb_depth_restores_how_far_legs_lean_and_keeps_knees_forward() -> None:
+    """12-09 지인 개발자 진단 「깊이감 구분이 힘들다」: 관절 모델은 다리의 앞뒤 깊이를 거의 0 으로, 부호도 무작위로 읽는다.
+    뼈 길이 + 화면 위치로 깊이 크기를 되살리고, 무릎은 몸 앞으로만 굽게 부호를 고른다."""
+    import numpy as np
+    from alture_jarvis.animator import refpose
+
+    rng = np.random.default_rng(1)
+    n = 40
+    true = np.zeros((n, 17, 3))
+    for i in range(n):
+        lean = np.radians(10 + 30 * np.sin(i / 6))             # 허벅지가 앞으로 10~40°
+        k = true[i]
+        k[11] = [0.1, 0, 1.0]; k[12] = [-0.1, 0, 1.0]
+        k[5] = [0.18, 0, 1.5]; k[6] = [-0.18, 0, 1.5]; k[0] = [0, -0.1, 1.7]
+        for h, kn, an in ((11, 13, 15), (12, 14, 16)):
+            k[kn] = k[h] + 0.45 * np.array([0, -np.sin(lean), -np.cos(lean)])      # 앞 = -y(위 × (오른 − 왼))
+            k[an] = k[kn] + 0.45 * np.array([0, 0, -1.0])                         # 정강이는 곧게 아래 → 무릎이 앞으로 굽음
+        k[7] = k[5] - [0, 0, 0.3]; k[8] = k[6] - [0, 0, 0.3]; k[9] = k[7] - [0, 0, 0.25]; k[10] = k[8] - [0, 0, 0.25]
+    flat = true.copy()
+    flat[:, :, 1] = flat[:, :, 1] * 0.03 + rng.normal(0, 0.003, (n, 17))   # 깊이를 거의 못 읽고 부호도 흔들림
+    got = refpose.limb_depth(flat)
+    lean_true = np.abs(true[:, 13, 1] - true[:, 11, 1])
+    lean_flat = np.abs(flat[:, 13, 1] - flat[:, 11, 1])
+    lean_got = np.abs(got[:, 13, 1] - got[:, 11, 1])
+    assert np.median(np.abs(lean_got - lean_true)) < np.median(np.abs(lean_flat - lean_true)) * 0.3
+    fwd = -1.0                                                  # 무릎이 몸 앞(-y)
+    def bend(i):
+        t, s_ = got[i, 13] - got[i, 11], got[i, 15] - got[i, 13]
+        return np.degrees(np.arccos(np.clip(np.dot(t, s_) / np.linalg.norm(t) / np.linalg.norm(s_), -1, 1)))
+    bent = [i for i in range(n) if bend(i) >= 20]                # 거의 펴진 다리(20° 아래)는 규칙 밖 — 관절 모델 부호 그대로
+    assert len(bent) > n // 3
+    assert all((got[i, 13, 1] - (got[i, 11, 1] + got[i, 15, 1]) / 2) * fwd > -1e-6 for i in bent)
+    assert np.allclose(got[:, :, [0, 2]], flat[:, :, [0, 2]])   # 화면 위치(가로 · 위)는 그대로
+
+
+def test_pose3d_default_stays_17_and_both_video_readers_keep_133(monkeypatch) -> None:
+    import numpy as np
+    from alture_jarvis.animator import pose_onnx, refpose
+
+    img = np.zeros((16, 16, 3))
+    box = np.array([0, 0, 16, 16])
+    outputs = np.random.default_rng(2).random((3, 1, 133, 16))
+    monkeypatch.setattr(pose_onnx, "_session", lambda path: None)
+    monkeypatch.setattr(pose_onnx, "_affine", lambda *args: (img, None))
+    monkeypatch.setattr(pose_onnx, "_run", lambda *args: outputs)
+    monkeypatch.setattr(pose_onnx, "Detector", lambda path: lambda img: np.array([box]))
+    monkeypatch.setattr(refpose, "_imread", lambda path: img)
+    monkeypatch.setattr(refpose, "iter_frames", lambda *args: iter([(0, 0.5, img)]))
+    parts = {"det": Path("det"), "pose3d": Path("pose3d")}
+    model = pose_onnx.Pose3D(parts["pose3d"])
+    whole = model(img, box, whole_body=True)
+    assert whole.shape == (133, 4)
+    np.testing.assert_array_equal(model(img, box), whole[:17])
+    sparse, = refpose.lift({"picks": [{"no": 1, "image": "a.png"}]}, parts)
+    dense, = refpose.lift_range(Path("a.mp4"), parts, 0.5, 1.0)["frames"]
+    for frame in (sparse, dense):
+        np.testing.assert_array_equal(frame["joints"], refpose.to_max(whole[:, :3]))
+        np.testing.assert_array_equal(frame["score"], whole[:, 3].round(3))
+
+
+def test_whole_body_track_preserves_body_and_fills_extra_joints() -> None:
+    import numpy as np
+    from alture_jarvis.animator import refpose
+
+    old = _turning_track(12)
+    whole = [{"joints": f["joints"] + [[float(i), 0.4, -0.2]] * 116} for i, f in enumerate(old)]
+    whole[5]["joints"] = old[5]["joints"] = None
+    body = refpose.clean_track(old, depth_from_length=True)
+    full = refpose.clean_track(whole, depth_from_length=True)
+    assert full["joints"].shape == (12, 133, 3) and full["filled"] == 1
+    np.testing.assert_allclose(full["joints"][:, :17], body["joints"], atol=1e-12)
+    np.testing.assert_allclose(full["yaw"], body["yaw"], atol=1e-12)
+    np.testing.assert_allclose(full["joints"][5, 132], [5.0, 0.4, -0.2])
+
+
+_DETAIL_READ = r'''
+import bpy, json, sys
+A = json.loads(open(sys.argv[sys.argv.index("--") + 1], encoding="utf-8").read())
+R = bpy.data.objects["Rig"]
+out = {}
+for f in (1, 2):
+    bpy.context.scene.frame_set(f)
+    out[f] = {key: {"axes": [list((R.matrix_world @ R.pose.bones[name].matrix).col[i].to_3d().normalized()) for i in range(3)],
+                   "rest": [list((R.matrix_world @ R.data.bones[name].matrix_local).col[i].to_3d().normalized()) for i in range(3)],
+                   "quaternion": list(R.pose.bones[name].rotation_quaternion)} for key, name in A["names"].items()}
+print("@@JSON@@" + json.dumps(out))
+'''
+
+
+@pytest.mark.skipif(not bb.find_blender(), reason="이 PC 에 블렌더가 있을 때만")
+@pytest.mark.parametrize("kind, axis", [("y_mixamo", 1), ("x_biped", 0)])
+def test_whole_body_aligns_the_detail_bones_and_old_sheets_keep_rest(tmp_path: Path, kind: str, axis: int) -> None:
+    import numpy as np
+
+    src, save = tmp_path / "rig.blend", tmp_path / "out.blend"
+    _blender(_BUILD, {"kind": kind, "skel": _SKEL, "mixamo": _MIXAMO, "out": str(src), "head_roll": True}, tmp_path / "build")
+    j = np.zeros((133, 3))
+    j[:17] = _J
+    j[3], j[4], j[0] = [.25, -.32, 2.0], [.45, -.32, 2.0], [.59, -.7, 1.63]
+    for w, mid, a, b, ankle, toe, heel, s in ((91, 100, 96, 108, 15, 17, 19, 1), (112, 121, 117, 129, 16, 20, 22, -1)):
+        j[w] = j[9 if s == 1 else 10]
+        j[mid] = j[w] + [-.4 * s, -.2, .6]
+        j[a] = j[mid] + [.1 * s, .3, .2]
+        j[b] = j[mid] - [.1 * s, .3, .2]
+        j[toe] = j[ankle] + [.6 * s, .37, .16]
+        j[heel] = j[ankle] + [-.07 * s, .12, -.3]
+    names = {k: _name(kind, k) for k in ("Neck", "Head", "L Hand", "R Hand", "L Foot", "R Foot")}
+    bb.run(src, bb.BLOCK_PY, {"armature": "", "candidates": bb.bone_candidates(), "save": str(save), "frames": [1, 2],
+                              "poses": [{"no": 1, "joints": j.tolist()}, {"no": 2, "joints": j[:17].tolist()}]}, tmp_path / "run")
+    out = _open(save, _DETAIL_READ, {"names": names}, tmp_path / "measure")
+    ears = (j[3] + j[4]) / 2
+    neck = ears - (j[5] + j[6]) / 2
+    aim = {"Neck": neck, "Head": neck, "L Hand": j[100] - j[91], "R Hand": j[121] - j[112],
+           "L Foot": j[17] - j[15], "R Foot": j[20] - j[16]}
+    front, up = np.array([0, -1, 0]), np.array([0, 0, 1])
+    rolls = {"Head": (front, j[0] - ears), "L Hand": (-front, j[108] - j[96]), "R Hand": (-front, j[129] - j[117]),
+             "L Foot": (-up, j[19] - j[15]), "R Foot": (-up, j[22] - j[16])}
+    for key in names:
+        local = np.array(out["1"][key]["axes"])
+        direction = aim[key] / np.linalg.norm(aim[key])
+        assert local[axis] @ direction > .95, (kind, key, local[axis] @ direction)
+        if key in rolls:
+            ref, target = rolls[key]
+            rest = np.array(out["1"][key]["rest"]) @ ref
+            rest[axis] = 0
+            i = np.argmax(np.abs(rest))
+            perpendicular = target - direction * (target @ direction)
+            dot = (local[i] * np.sign(rest[i])) @ (perpendicular / np.linalg.norm(perpendicular))
+            assert dot > .95, (kind, key, dot)
+        np.testing.assert_allclose(out["2"][key]["quaternion"], [1, 0, 0, 0], atol=1e-6)

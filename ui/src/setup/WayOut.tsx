@@ -39,25 +39,34 @@ function MemoryBar({ info }: { info: WayOutInfo }) {
   );
 }
 
-export function WayOut({ info, busy, onRetry, onSmaller }: {
+export function WayOut({ info, busy, memoryFailure, onRetry, onSmaller }: {
   info: WayOutInfo;
   busy?: boolean;
+  memoryFailure?: boolean;
   onRetry?: () => void;
   onSmaller?: (smaller: NonNullable<WayOutInfo["smaller"]>) => void;
 }) {
   const { close, smaller } = info;
-  const cannotFit = close.would_fit === false;
+  const cannotFit = !memoryFailure && close.would_fit === false;
   return (
     <section className="wayout" role="alert" data-testid="way-out">
       <header className="wayout-head">
-        <b>{t("「{0}」 모델을 그래픽카드에 다 올리지 못했습니다", info.model_name)}</b>
+        <b>{memoryFailure
+          ? t("그래픽카드 메모리와 시스템 램에 「{0}」 모델을 올리지 못했습니다.", info.model_name)
+          : t("「{0}」 모델을 그래픽카드에 다 올리지 못했습니다", info.model_name)}</b>
         <span>{t("기존 모델은 그대로 두었습니다. 아래 둘 가운데 하나로 이어 갈 수 있습니다.")}</span>
       </header>
-      <MemoryBar info={info} />
+      {!memoryFailure && <MemoryBar info={info} />}
       <div className="wayout-ways">
         <article className="wayout-way" data-testid="way-out-close">
-          <h4>{cannotFit ? t("프로그램을 닫아도 들어가지 않습니다") : t("그래픽카드를 비우고 다시 재기")}</h4>
-          {cannotFit ? (
+          <h4>{memoryFailure ? t("메모리를 비우고 다시 시도하기")
+            : cannotFit ? t("프로그램을 닫아도 들어가지 않습니다") : t("그래픽카드를 비우고 다시 재기")}</h4>
+          {memoryFailure ? (
+            <>
+              <p>{t("작업을 저장하고 메모리를 쓰는 앱을 닫은 뒤 같은 모델을 다시 올려 보세요.")}</p>
+              {onRetry && <button type="button" className="wayout-btn" disabled={busy} onClick={onRetry}>{t("다시 시도")}</button>}
+            </>
+          ) : cannotFit ? (
             <p>{t("이 모델은 가장 작은 창으로도 {0}GB 가 필요한데, 이 그래픽카드는 {1}GB 입니다.", gb(info.needs_gb), gb(info.card.total_gb))}</p>
           ) : (
             <>
@@ -107,7 +116,8 @@ export function WayOut({ info, busy, onRetry, onSmaller }: {
               ) : null}
             </>
           ) : (
-            <p>{t("지금 빈 자리에 들어가는 더 작은 모델을 찾지 못했습니다. 그래픽카드를 비운 뒤 다시 재 보세요.")}</p>
+            <p>{memoryFailure ? t("모델 목록에서 더 작은 모델을 직접 고를 수 있습니다.")
+              : t("지금 빈 자리에 들어가는 더 작은 모델을 찾지 못했습니다. 그래픽카드를 비운 뒤 다시 재 보세요.")}</p>
           )}
         </article>
       </div>

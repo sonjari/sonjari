@@ -481,6 +481,8 @@
  "Sonjari가 이 모델로 사슬 벤치를 돌린 적이 없습니다 — 나쁘다는 뜻이 아니라 모른다는 뜻입니다.": "Sonjari has never run the chain benchmark on this model — that doesn't mean it's bad; it means unknown.",
  "Sonjari가 파일을 만들거나 고치는 곳. 이 밖에 쓰려면 승인 카드를 받아야 한다.": "Where Sonjari makes or edits files. Writing outside this requires an approval card.",
  "Sonjari는 그래픽카드에서 도는 로컬 AI 가 필요합니다 — 그래픽카드 메모리 {0}GB 이상을 권합니다.": "Sonjari needs a local AI that runs on the GPU — {0}GB or more of VRAM is recommended.",
+ "Ollama에서 고른 모델은 시스템 램으로 시험할 수 있습니다. 더 빠른 실행에는 그래픽카드 메모리 {0}GB 이상을 권합니다.": "Ollama can try your chosen model using system RAM. For faster performance, {0} GB or more of GPU memory is recommended.",
+ "애플 칩은 그래픽카드 메모리가 따로 없고 앱과 같은 메모리를 씁니다 — 표의 메모리 값은 NVIDIA 에서 잰 것이라, 받은 뒤 이 맥에서 고른 창으로 실제 생성을 확인합니다.": "Apple silicon shares memory with apps. The table uses NVIDIA measurements, and the selected context is tested on this Mac after download.",
  "UIA ref에 실행할 클릭·입력·토글 동작을 실제 실행하지 않고 미리보기로 만든다.": "Makes a preview, without actually running it, of the click/type/toggle action to run on a UIA ref.",
  "URL 의 PDF·문서·파일을 **지금 브라우저 세션 그대로** 받아 저장한다(로그인 뒤 자료도 된다). 받은 path 는 local_read_document 로 바로 읽어라. 화면에 띄워 눈으로 읽지 마라.": "Downloads and saves the PDF/document/file at a URL **using the current browser session as is** (works for post-login material too). Read the returned path right away with local_read_document. Don't display it on screen and read it by eye.",
  "UTF-8로 저장할 전체 내용": "Full content to save as UTF-8",
@@ -1899,6 +1901,7 @@
  "저장소 지도를 만드는 중입니다 — 파일 {0}개 훑음 · 바뀐 것 {1}개 새로 읽음": "Building the repository map — scanned {0} files · re-read {1} changed",
  "모델이 {0}초 동안 답이 없어 한 번 다시 이어 갑니다": "The model gave no reply for {0} seconds, so I am picking the task up once more",
  "모델이 제한 시간 동안 답이 없어 한 번 다시 이어 갑니다": "The model gave no reply within its time limit, so I am picking the task up once more",
+ "모델 일부({0}GiB)가 CPU 램으로 넘쳤습니다. 느려질 수 있습니다.": "{0} GiB of the model spilled into system RAM. This may be slower.",
  "모델 일부({0}%)가 그래픽카드에 안 들어가 느릴 수 있습니다 — 그래픽카드를 쓰는 다른 프로그램을 닫거나, 모델 이름 버튼의 「상한 재기」 · 더 작은 모델을 써 보세요. 손자리는 다른 프로그램을 끄지 않습니다": "Part of the model ({0}%) does not fit on the graphics card, so it may be slow - close other programs that use the graphics card, or use \"Measure limit\" under the model name button, or a smaller model. I do not close other programs",
  "그래픽카드 메모리가 거의 가득 찼습니다({0}/{1}GB) — 모델이 아주 느려질 수 있습니다. 다른 프로그램(3ds Max · 유니티 등)을 닫거나 모델 이름 버튼에서 더 작은 모델을 써 보세요. 손자리는 다른 프로그램을 끄지 않습니다": "Graphics card memory is nearly full ({0}/{1}GB), so the model may run very slowly - close other programs that use it (3ds Max, Unity, and so on), or pick a smaller model under the model name button. I do not close other programs",
  "그래픽카드가 모자라 빠른 모델(Qwen 3.6 2비트)로 바꿔 진행합니다 — 「원래 모델로」라고 하시면 돌아갑니다": "Graphics card memory is short, so I switched to the faster model (Qwen 3.6 2-bit) for this job - say \"go back to the usual model\" to switch back",
@@ -2830,5 +2833,9 @@
  "엔비디아가 아닌 그래픽카드(AMD · 인텔)와 맥에서도 Qwen4 를 쓰는 길입니다. 시험판 — 손자리에서 아직 안 쟀습니다.": "The way to use Qwen4 on non-NVIDIA graphics cards (AMD · Intel) and on Mac. Preview: not yet measured in Sonjari.",
  "맥에서 Qwen4 를 쓰는 길입니다. 받는 크기가 약 37GB 라 통합 메모리 48GB 이상에서만 권합니다. 시험판 — 아직 안 쟀습니다.": "The way to use Qwen4 on a Mac. The download is about 37 GB, so we only recommend it with 48 GB or more of unified memory. Preview: not yet measured.",
  "Ollama 공식 라이브러리 qwen4:35b-a3b (약 37GB) · Ollama 0.40.21 릴리스 노트에 Qwen4-35B-A3B 지원": "Official Ollama library qwen4:35b-a3b (about 37 GB) · Qwen4-35B-A3B support in the Ollama 0.40.21 release notes",
- "시험판: 손자리 과제로 속도 · 성공률을 아직 안 쟀습니다. 그래픽카드에 다 안 들어가면 일부를 램으로 돌려 느릴 수 있습니다(램 48GB 이상 권장). Ollama 0.40.21 이상이 필요합니다. 엔비디아 RTX 30 · 40 · 50 은 llama.cpp 엔진의 Qwen4 가 더 빠릅니다.": "Preview: speed and success rate on Sonjari tasks are not measured yet. If it doesn't fit on the graphics card, part of it runs in RAM and may be slow (48 GB RAM or more recommended). Requires Ollama 0.40.21 or later. On NVIDIA RTX 30 · 40 · 50, the Qwen4 in the llama.cpp engine is faster."
+ "시험판: 손자리 과제로 속도 · 성공률을 아직 안 쟀습니다. 그래픽카드에 다 안 들어가면 일부를 램으로 돌려 느릴 수 있습니다(램 48GB 이상 권장). Ollama 0.40.21 이상이 필요합니다. 엔비디아 RTX 30 · 40 · 50 은 llama.cpp 엔진의 Qwen4 가 더 빠릅니다.": "Preview: speed and success rate on Sonjari tasks are not measured yet. If it doesn't fit on the graphics card, part of it runs in RAM and may be slow (48 GB RAM or more recommended). Requires Ollama 0.40.21 or later. On NVIDIA RTX 30 · 40 · 50, the Qwen4 in the llama.cpp engine is faster.",
+ "글 작업용 Qwen4입니다. 손자리 엔진과 같은 Unsloth IQ3_XXS 파일을 Ollama에 넣습니다.": "Qwen4 for text tasks. Ollama uses the same Unsloth IQ3_XXS files as the Sonjari engine.",
+ "Unsloth UD-IQ3_XXS · 두 파일의 출처와 SHA-256을 고정했습니다.": "Unsloth UD-IQ3_XXS, with the source and SHA-256 pinned for both files.",
+ "시험판 · Ollama 0.40.21 이상이 필요합니다. 그래픽카드에 다 안 들어가면 일부가 CPU 램에서 돌아 느릴 수 있습니다.": "Preview. Requires Ollama 0.40.21 or later. Weights that do not fit on the GPU run from system RAM and may be slower.",
+ "RTX 3060 12GB 실측 · 창 32K / 64K / 100K에서 VRAM 9.64 / 9.30 / 8.93 GiB · 나머지는 CPU 램": "Measured on a 12 GB RTX 3060: 9.64 / 9.30 / 8.93 GiB VRAM at 32K / 64K / 100K context; the rest is in system RAM."
 }

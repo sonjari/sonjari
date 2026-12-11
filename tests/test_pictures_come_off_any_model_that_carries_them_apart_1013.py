@@ -146,7 +146,7 @@ def test_an_unlisted_model_is_applied_without_its_pictures_part(tmp_path: Path) 
     assert rig.created[0]["model"] == PICKED_PLAIN and rig.created[0]["files"] == {"model.gguf": "sha256:" + MODEL_BLOB}
     # accept_spill · split_min_tps(12-05): 카드보다 큰 MoE 만 램과 나눠 받는다 — 이 시험의 모델은 아니다.
     assert seen == [{"tag": PICKED_PLAIN, "ctx": 49152, "catalog_key": "", "vision": False, "status": "unlisted",
-                     "remembered_first": False, "accept_spill": False, "split_min_tps": 0.0}]
+                     "remembered_first": False}]
     assert read_text_only_sources(tmp_path / "data") == {PICKED_PLAIN: PICKED}, "돌아갈 길을 적어 둔다"
 
 

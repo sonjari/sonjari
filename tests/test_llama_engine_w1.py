@@ -423,6 +423,7 @@ def card(tmp_path, monkeypatch):
     def spawn(command, **kwargs):
         assert command == argv
         assert not kwargs.get("shell")
+        host.restarted_model_location = kwargs["env"].get("OLLAMA_MODELS")
         events.append("spawn")
         host.daemon = True
         return SimpleNamespace(pid=123)
@@ -437,6 +438,7 @@ def card(tmp_path, monkeypatch):
     proc.name.return_value = "ollama.exe"
     proc.exe.return_value = argv[0]
     proc.cmdline.return_value = argv
+    proc.environ.return_value = {}
     proc.create_time.return_value = 5.0
     proc.children.return_value = []
     proc.terminate.side_effect = lambda: stop("daemon")
@@ -513,6 +515,16 @@ def test_switch_progress_follows_the_daemon_operations(card):
         assert events.index("unload") < events.index("stop_ollama") < events.index("stop_daemon")
     finally:
         lease.restore()
+
+
+@pytest.mark.parametrize("original", [r"X:\modelo", None])
+def test_restore_preserves_the_old_servers_model_location(card, monkeypatch, original):
+    lease, _, host, proc, _ = card
+    monkeypatch.setenv("OLLAMA_MODELS", r"X:\different-models")
+    proc.environ.return_value = {} if original is None else {"OLLAMA_MODELS": original}
+    lease.acquire()
+    lease.restore()
+    assert host.restarted_model_location == original
 
 
 def test_engine_does_not_wake_previously_absent_daemon(card):

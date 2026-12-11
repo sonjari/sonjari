@@ -1,3 +1,4 @@
+import { appliedModelSpeed, appliedModelSpill } from "../setup/setupApi";
 /**
  * 머리에 적힌 모델 이름 — **누르면 바꾸는 버튼** (2026-09-21 제품 요청).
  *
@@ -110,6 +111,7 @@ export function LocalModelPicker({ api, role, label, context, contextLength, onC
   const [view, setView] = useState<ModelPickerView | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [applyNotice, setApplyNotice] = useState("");
   // 30분 감시(백엔드)가 「잴 때와 카드 사정이 바뀌었다」고 하면 칩에 작은 점 — 깜빡이지 않는다(제품 결정).
   const [cardChanged, setCardChanged] = useState(false);
   const shell = useRef<HTMLDivElement>(null);
@@ -176,13 +178,16 @@ export function LocalModelPicker({ api, role, label, context, contextLength, onC
     if (!api || row.blocked || row.current) return;
     setBusy(row.tag);
     setError("");
+    setApplyNotice("");
     try {
       const done = await api.selectModel(row.tag, role, row.num_ctx ?? 0);
       if (!done.ok) throw new Error(reasonText(done.error, row));
       await load();
       onChanged?.();
       claude?.onPick("local");
-      setOpen(false);
+      const notice = [appliedModelSpeed(done), appliedModelSpill(done)].filter(Boolean).join(" · ");
+      setApplyNotice(notice);
+      if (!notice) setOpen(false);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -320,6 +325,7 @@ export function LocalModelPicker({ api, role, label, context, contextLength, onC
                       </strong>
                       {row.blocked && <small>{row.blocked}</small>}
                       {!row.blocked && row.note && <small>{row.note}</small>}
+                      {!row.blocked && row.spill_possible && <small>{t("CPU 램과 나눠 쓸 수 있습니다.")}</small>}
                     </span>
                     <span className="pilot-model-meta">
                       {busy === row.tag
@@ -364,6 +370,7 @@ export function LocalModelPicker({ api, role, label, context, contextLength, onC
               </div>
             </div>
           )}
+          {applyNotice && <p role="status">{applyNotice}</p>}
           {error && <p className="local-model-error">{error}</p>}
           {/* 머리의 「· 128K」를 누른 자리에서 그 숫자를 잰다(2026-09-23). Code 탭은 같은 모델이면 대화와 같은
               컨텍스트를 쓴다(`num_ctx_for`) — 두 곳에서 따로 재면 러너가 둘이 된다.
@@ -453,7 +460,7 @@ function reasonText(error: string | undefined, row: PickerModel): string {
     case "model_load_timeout":
       return t("{0} 을(를) 올리는 데 시간이 너무 오래 걸렸습니다", row.name);
     case "model_out_of_memory":
-      return t("그래픽카드 메모리가 모자라 {0} 을(를) 올리지 못했습니다 — 그래픽카드를 쓰는 다른 프로그램을 닫고 다시 시도해 주세요", row.name);
+      return t("그래픽카드 메모리와 시스템 램에 모델을 올리지 못했습니다. 메모리를 쓰는 앱을 닫고 다시 시도하거나 다른 모델을 고르세요.");
     case "model_load_failed":
       return t("{0} 을(를) 올리다 Ollama 가 멈췄습니다", row.name);
     case "ollama_runner_missing":

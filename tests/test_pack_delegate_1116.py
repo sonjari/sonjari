@@ -248,8 +248,8 @@ def test_docs_placeholder_is_localized_per_machine() -> None:
 def test_tool_count_is_what_this_machine_has(tmp_path: Path) -> None:
     registry = PackRegistry(REPO / "packs", tmp_path / "data")
     animator = registry.packs["animator"]
-    assert len(tools_here(animator, "win32")) == len(animator.tools) == 18  # 11-18 anim_blender_setup · 11-19 균형 점검 · 키 정렬
-    assert len(tools_here(animator, "darwin")) == 16, "맥에 없는 영상 자세 도구 둘을 빼야 한다"
+    assert len(tools_here(animator, "win32")) == len(animator.tools) == 19  # 11-18 anim_blender_setup · 11-19 균형 점검 · 키 정렬 · 12-09 겹친 그림
+    assert len(tools_here(animator, "darwin")) == 16, "맥에 없는 영상 도구 셋(포즈 시트 · 바이페드 옮기기 · 겹친 그림)을 빼야 한다"
 
 
 # ── 7. 창을 다시 열어도 팩 카드 그대로(11-16 맥 실측) ───────────────────────────

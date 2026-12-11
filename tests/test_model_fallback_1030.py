@@ -135,35 +135,29 @@ def test_other_sentences_are_not_commands(text: str) -> None:
     assert not mf.restore_command(text) and not mf.pull_command(text)
 
 
-def test_the_agent_asks_the_hand_at_the_start_of_a_spilled_job() -> None:
-    """판 시작 경고 자리가 손을 부르고, 넘겨도 되는 역할인지(`_fallback_covers`)를 먼저 본다 — 구조를 잠근다."""
-    import inspect
-
-    from alture_jarvis.agent import BrowserAgent
-
-    source = inspect.getsource(BrowserAgent._warn_if_model_spills)
-    assert 'getattr(self, "model_fallback", None)' in source and "self._fallback_covers(model_role)" in source
-    assert "switched_line(False)" in source and "missing_line(False)" in source
-
-
-@pytest.mark.parametrize("roles, role, expected", [
-    ({"chat": SWIFT, "code": SWIFT}, "chat", True),
-    ({"chat": SWIFT, "code": SWIFT}, "code", True),        # 같은 모델이면 코드 판도 넘긴다(10-30 16GB: 넘친 Swift 코드 0/3)
-    ({"chat": SWIFT}, "code", True),                       # 코드 칸이 비면 대화 모델을 쓴다 — 같은 모델이다
-    ({"chat": SWIFT, "code": "qwen-coder:30b"}, "code", False),  # 따로 고른 코드 모델은 사람의 선택 — 덮지 않는다
-    ({"chat": SWIFT, "code": "qwen-coder:30b"}, "chat", True),
-])
-def test_which_jobs_may_fall_back(roles: dict, role: str, expected: bool) -> None:
+def test_the_agent_reports_spill_without_calling_a_replacement() -> None:
     from types import SimpleNamespace
 
     from alture_jarvis.agent import BrowserAgent
-    from alture_jarvis.config import JarvisConfig
 
-    agent = SimpleNamespace(config=JarvisConfig(model_roles=roles))
-    assert BrowserAgent._fallback_covers(agent, role) is expected
+    def unexpected(*_args):
+        raise AssertionError("spill must not change the model")
 
+    seen = []
+    agent = SimpleNamespace(
+        _gpu_facts=lambda role: {"gpu_share": 0.78},
+        _remember_gpu_facts=lambda *_args: None,
+        _gpu_warning=lambda *_args: "spill",
+        _progress=lambda *args: seen.append(args),
+        events=SimpleNamespace(publish=lambda *_args: None),
+        store=SimpleNamespace(add_audit=lambda *_args: None),
+        model_fallback=unexpected,
+        model_keep_free=unexpected,
+    )
+    for role in ("chat", "code"):
+        BrowserAgent._warn_if_model_spills(agent, "job", role)
+    assert seen == [("job", "planning", "spill")] * 2
 
-# ── 2026-11-02: 큰 카드에서는 넘기지 않는다(판 28168caf — 24GB 3090 이 잠깐 23.62GB 차서 선택이 영구히 바뀜) ──
 
 def test_a_big_card_that_is_briefly_full_keeps_the_chosen_model(tmp_path: Path) -> None:
     hands, service, _ = _hands(tmp_path)

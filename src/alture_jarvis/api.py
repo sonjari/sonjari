@@ -1788,8 +1788,6 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
             installed=_installed_tags, fast_tag=_fast_tag, is_fast=_is_fast, booster=_booster,
             tag_of=_tag_of, gpu_mode=lambda: _gpu_mode.read_mode(runtime.config.data_dir),
         )
-        runtime.agent.model_fallback = runtime.model_fallback.on_spill
-        runtime.agent.model_keep_free = runtime.model_fallback.keep_free
 
     # ── 업데이트 뒤 「바뀐 것 · 이미 되는 것」 (2026-10-20 대표 · `whats_new`) ──────────────────────
     from . import whats_new as _whats_new
@@ -2677,8 +2675,24 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
     @app.post("/v1/self-check/heal", dependencies=[Depends(require_token)])
     def self_check_heal(body: dict[str, Any]) -> dict[str, Any]:
         result = runtime.self_care.heal({"action": str(body.get("action") or "")})
-        runtime.self_care.boot_check(include_model=True)
-        return result
+        boot = runtime.self_care.boot_check(include_model=True)
+        from .self_care import confirm_by_recheck  # 12-10: 바로 뒤 점검이 실제 생성을 통과하면 고쳐진 것(까닭은 함수에)
+
+        return confirm_by_recheck(result, boot)
+
+    # 「Ollama 고치기」를 누르기 전에 보일 것 — 다시 받는지 · 크기 · 판이 바뀌는지(12-10). 아무것도 바꾸지 않는다.
+    @app.get("/v1/self-check/heal-plan", dependencies=[Depends(require_token)])
+    def self_check_heal_plan(action: str = "") -> dict[str, Any]:
+        if action != "repair_ollama":
+            return {"action": action}
+        return {"action": action, **runtime.ollama_installer.repair_plan()}
+
+    # 고치는 동안 화면이 묻는 진행 — 단계 · 받은 바이트 · 전체 바이트 · 받는 판(설치기 상태의 `install` 칸 그대로).
+    @app.get("/v1/self-check/heal-progress", dependencies=[Depends(require_token)])
+    def self_check_heal_progress() -> dict[str, Any]:
+        install = runtime.ollama_installer.install_state()  # 판 묻기 · 프로세스 목록 없이 — 화면이 2초마다 묻는다
+        return {key: install.get(key) for key in ("phase", "received", "total", "version", "started_at", "repair", "error")
+                if key in install}
 
     @app.post("/v1/setup/ollama/repair", dependencies=[Depends(require_token)])
     def setup_ollama_repair() -> dict[str, Any]:
@@ -2697,9 +2711,7 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
         key, ctx = str(body.get("model_key") or ""), int(body.get("num_ctx") or 0)
         # 「램 부스트」 카드(2026-11-11) — 남이 쥔 카드 몫을 재서 엔진에 비워 두라 하고, 나머지는 램으로 올린다.
         booster = getattr(runtime, "ram_booster", None)
-        if body.get("ram_boost") is True:
-            if booster is None:
-                return {"ok": False, "error": "ram_boost_unavailable"}
+        if body.get("ram_boost") is True and booster is not None:
             from .gpu_pressure import read_card as _read_card
 
             try:
@@ -2708,11 +2720,9 @@ def create_app(config: JarvisConfig | None = None, *, start_services: bool = Tru
                 card = None
             facts = {"card_used_gb": card["used_gb"], "card_total_gb": card["total_gb"]} if card else {}
             outcome = booster.engage(key, ctx, facts, reason="wizard")
-            if outcome.get("action") != "boosted":
-                return {"ok": False, "error": f"ram_boost_{outcome.get('why') or outcome.get('error') or 'failed'}",
-                        "ram_boost": outcome}
-            return {**(outcome.get("applied") or {"ok": True}), "ram_boost": outcome}
-        # 보통 카드를 고르면 켜져 있던 램 부스트는 끈다 — 그 카드는 그래픽카드에 통째로 들어간다고 잰 것이다.
+            if outcome.get("action") == "boosted":
+                return {**(outcome.get("applied") or {"ok": True}), "ram_boost": outcome}
+        # 부스트가 필요 없거나 실패해도 같은 모델과 창을 Ollama의 기본 배치로 적용한다.
         if booster is not None and booster.active:
             booster.release()
         return setup_service.apply(key, ctx, eyes=eyes if isinstance(eyes, bool) else None)

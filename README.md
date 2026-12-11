@@ -178,13 +178,13 @@ Every caveat: [What we measured](docs/guide/measurements.md#with-claude-code--sa
 
 ## Will it run on my machine?
 
-It picks a model for your hardware on first launch. Here is what it usually lands on.
+It picks a model for your hardware on first launch. On 12 and 16 GB cards in 0.4.77, pick Qwen4 in Settings › Model; the first-launch pick moves to it in the next update.
 
 | Your machine | What Sonjari recommends |
 |---|---|
-| RTX 3090 · 4090 · 5090 (24 GB or more) | the largest model (27B) |
-| 16 GB cards (4060 Ti 16GB · 4070 Ti Super · 4080 · 5070 Ti · 5080) | a compressed build of the same model |
-| 12 GB cards (3060 12GB · 4070 · 5070) | the mid-size model (9B) |
+| RTX 3090 · 4090 · 5090 (24 GB or more) | Qwen4 35B-A3B on Sonjari's own engine (llama.cpp): 97–102 tokens/s on an RTX 3090 |
+| 16 GB cards (4060 Ti 16GB · 4070 Ti Super · 4080 · 5070 Ti · 5080) | Qwen4 35B-A3B through Ollama, part of it in system RAM. Running on an RTX 5070 Ti 16GB (one user, not yet timed) |
+| 12 GB cards (3060 12GB · 4070 · 5070) | Qwen4 35B-A3B through Ollama, about 17 GB of it in system RAM: 34–39 tokens/s, an 18K-token page read in about 54 s on an RTX 3060 12GB. 32 GB of RAM recommended |
 | 8 GB cards | 9B, compressed, text only |
 | 6 GB laptops | 4B, compressed, text only — weak; best shared with the AI you already use |
 | **Mac, 16 GB, on its own** | 9B, compressed, text only. The first question takes about two minutes; after that about ten seconds |

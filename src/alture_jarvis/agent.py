@@ -75,6 +75,7 @@ from .code_scout import format_scout_handoff
 from .thinking_ko import ThinkingTranslator
 from .page_sections import (
     SECTION_PICKER, page_sections_note, reads_page_section as _reads_page_section, sections_from_content,
+    section_picker_for,
     unread_page_sections as _unread_page_sections,
 )
 from .truncated_call import (
@@ -2868,7 +2869,7 @@ class BrowserAgent:
             try:
                 raw = json.loads(raw)
             except json.JSONDecodeError:
-                # ★ 윈도우 경로의 외톨이 역슬래시(`"E:\UnityProjects"` 의 `\U`)는 JSON 이스케이프로 틀려 인자 **전체**가
+                # ★ 윈도우 경로의 외톨이 역슬래시(`"work\UnityProjects"` 의 `\U`)는 JSON 이스케이프로 틀려 인자 **전체**가
                 #   사라졌다(2026-09-27 게임 팩 벤치: unity_run_recipe 가 `{}` 로 불려 승인 대기로 섰다). 한 번만 살려 읽는다.
                 try:
                     raw = json.loads(re.sub(r'\\(?![\\/"bfnrtu])', r"\\\\", raw))
@@ -4063,6 +4064,7 @@ class BrowserAgent:
                     if size > 0:
                         facts["gpu_share"] = round(max(0.0, min(1.0, size_vram / size)), 3)
                         facts["model_gb"] = round(size_vram / 2**30, 2)
+                        facts["cpu_spill_gib"] = round(max(0, size - size_vram) / 2**30, 2)
                     pushed = int(info.get("card_pushed_mib") or 0)
                     if pushed > 0:
                         facts["card_pushed_gb"] = round(pushed / 1024, 2)
@@ -4115,6 +4117,11 @@ class BrowserAgent:
                             "may be slow. It speeds up again once that program lets go. I do not close other programs")
                 return (f"그래픽카드를 다른 프로그램이 같이 써서 모델 일부({pct}%)가 카드 밖으로 밀렸습니다 — 읽기가 느릴 수 있고, "
                         "그 프로그램이 카드를 놓으면 다시 빨라집니다. 손자리는 다른 프로그램을 끄지 않습니다")
+            cpu_gib = facts.get("cpu_spill_gib")
+            if cpu_gib:
+                if english:
+                    return f"{cpu_gib:g} GiB of the model spilled into system RAM. This may be slower."
+                return f"모델 일부({cpu_gib:g}GiB)가 CPU 램으로 넘쳤습니다. 느려질 수 있습니다."
             if english:
                 return (
                     f"Part of the model ({pct}%) does not fit on the graphics card, so it may be slow - close other programs that use the "
@@ -4187,13 +4194,6 @@ class BrowserAgent:
                     return bool(previous)
         return bool(think)
 
-    def _fallback_covers(self, model_role: str) -> bool:
-        """이 역할의 판이 넘쳤을 때 빠른 모델로 넘겨도 되는가 — 대화 판은 늘, 코드 판은 코드 모델이 대화 모델과 같을 때만."""
-        if model_role != "code":
-            return True
-        chat = str(self.config.model_for("chat") or "").strip()
-        return bool(chat) and str(self.config.model_for("code") or "").strip() == chat
-
     def _warn_if_model_spills(self, job_id: str, model_role: str) -> None:
         """판이 시작될 때 모델이 그래픽카드에 안 들어갈 것 같으면 **300초를 기다리지 말고** 곧바로 진행 줄에 알린다 (2026-10-27).
 
@@ -4209,57 +4209,14 @@ class BrowserAgent:
             if busy:
                 facts["heavy_running"] = list(busy)
         self._remember_gpu_facts(job_id, facts)
-        # ★ 「그래픽카드 비워 두기」를 고른 사람(gpu_mode keep_free · 2026-11-11 대표) — 넘치기 **전에** 램 부스트를 건다.
-        #   3ds Max · 유니티는 작업 중에 그래픽 메모리를 더 잡기도 해서, 넘친 뒤에 비키면 늦다.
-        keeper = getattr(self, "model_keep_free", None)
-        if callable(keeper) and self._fallback_covers(model_role):
-            try:
-                kept = keeper(job_id, facts) or {}
-            except Exception:  # noqa: BLE001 — 못 걸면 예전처럼 아래 넘침 검사만
-                kept = {}
-            if kept.get("action") == "boosted":
-                from .gpu_mode import kept_free_line
-
-                facts = {**facts, "ram_boost": True, "keep_free": True, "fit_target_mib": kept.get("fit_target_mib"),
-                         "ram_free_gb": kept.get("ram_free_gb")}
-                self._remember_gpu_facts(job_id, facts)
-                self._progress(job_id, "planning", kept_free_line(False))
-                payload = {"job_id": job_id, **facts}
-                self.events.publish("agent_model_spill", payload)
-                self.store.add_audit("agent_model_spill", job_id, payload)
-                return
         text = self._gpu_warning(facts, False)
-        if not text:
+        # 앱이 열려 있다는 사실만 반복되면 한 번만 알린다. 실제 메모리의 경고는 매번 보낸다.
+        heavy = facts.get("heavy_running")
+        open_apps = tuple(sorted(heavy)) if heavy and not self._gpu_warning({**facts, "heavy_running": None}, False) else ()
+        previous_apps = getattr(self, "_last_heavy_gpu_warning", ())
+        self._last_heavy_gpu_warning = open_apps
+        if not text or (open_apps and open_apps == previous_apps):
             return
-        only_busy = bool(facts.get("heavy_running")) and not self._gpu_warning({**facts, "heavy_running": None}, False)
-        # ★ 넘쳤으면 경고만 하지 않고 빠른 모델로 넘긴다(2026-10-30 대표 결정 · `model_fallback`).
-        #   깔려 있으면 묻지 않고 바꾸고, 없으면 받는 법을 알린다. 손이 없으면(시험 · 위성) 예전처럼 경고만.
-        #   코드 판도 넘긴다 — 단 코드 모델이 대화 모델과 **같을 때만**(따로 고른 코드 모델은 사람의 선택이라 덮지 않는다).
-        #   (같은 날 16GB 시험: 넘친 Swift 코드 0/3 · 한 걸음 생각 19분, 3.6 2비트는 같은 조건 코드 10/12.)
-        fallback = getattr(self, "model_fallback", None)
-        if callable(fallback) and self._fallback_covers(model_role):
-            from .model_fallback import missing_line, switched_line
-
-            try:
-                outcome = fallback(job_id, facts) or {}
-            except Exception:  # noqa: BLE001 — 바꾸지 못하면 예전처럼 경고만
-                outcome = {}
-            action = outcome.get("action")
-            if only_busy and outcome.get("why") == "already_fast":
-                return  # 이미 빠른 모델이다 — 프로그램이 켜져 있다는 말만으로 판마다 경고하지 않는다
-            if action == "switched":
-                text = switched_line(False)
-                facts = {**facts, "fell_back_to": outcome.get("to"), "fell_back_from": outcome.get("from")}
-                self._remember_gpu_facts(job_id, facts)
-            elif action == "boosted":
-                from .ram_boost import boosted_line
-
-                text = boosted_line(False)
-                facts = {**facts, "ram_boost": True, "fit_target_mib": outcome.get("fit_target_mib"),
-                         "ram_free_gb": outcome.get("ram_free_gb")}
-                self._remember_gpu_facts(job_id, facts)
-            elif action == "missing":
-                text = missing_line(False)
         # 진행 줄은 나가는 순간 화면 언어로 바뀐다(`ui_i18n`) — 한국어로 보낸다.
         self._progress(job_id, "planning", text)
         payload = {"job_id": job_id, **facts}
@@ -4335,13 +4292,9 @@ class BrowserAgent:
     ) -> bool:
         """모델이 멈춘 뒤 **자동으로 한 번** 이어 가도 되는가. 한 판 안에서 딱 한 번 · 판 전체 시간 상한 안에서만 · 취소된 판은 안 한다.
 
-        `card_full is True`(멈춘 그때 `nvidia-smi` 로 본 카드가 가득)면 하지 않는다 — 다른 프로그램(3ds Max · 유니티)이 카드를 쥔 채라
-        윈도우가 넘친 몫을 시스템 메모리로 밀어 둔 상태이니 다시 불러도 또 `limit_sec` 를 기다리기 쉽다(2026-10-23 기록). 사용자가 프로그램을
-        닫는 것이 먼저다. **모르면(None) 지금처럼 한 번 한다** — 카드를 못 본 것이 재시도를 막을 까닭은 아니다.
+        카드 사용량은 진단에 남긴다. 재시도 여부는 취소, 횟수, 시간 상한으로 정한다.
         """
         if self._cancelled(job_id):
-            return False
-        if card_full is True:
             return False
         if self.__dict__.get("_stall_resumes", {}).get(job_id):
             return False
@@ -4374,17 +4327,6 @@ class BrowserAgent:
             wait = self._note_model_stall(first, job_id, model_role, resumed=False)
             card_full = wait.get("card_full") if isinstance(wait.get("card_full"), bool) else None
             if not self._may_resume_after_stall(job_id, run_started, float(wait.get("limit_sec") or 0), card_full):
-                if card_full is True:
-                    # 재시도를 안 한 까닭을 남긴다(2026-10-27) — 끝맺음 문장이 「할 일」을 먼저 말하고, 판 실패 기록(diagnosis.model_wait)에 남는다.
-                    wait["resume_skipped"] = "card_full"
-                    skipped = {"job_id": job_id, "reason": "card_full", "phase": wait.get("phase"), "waited_sec": wait.get("waited_sec"),
-                               "card_used_gb": wait.get("card_used_gb"), "card_total_gb": wait.get("card_total_gb")}
-                    kept = self.__dict__.setdefault("_stall_resume_skipped", {})
-                    for other in [key for key in kept if key != job_id]:
-                        del kept[other]
-                    kept[job_id] = skipped
-                    self.events.publish("agent_model_stall_not_resumed", skipped)
-                    self.store.add_audit("agent_model_stall_not_resumed", job_id, skipped)
                 raise
         resumes = self.__dict__.setdefault("_stall_resumes", {})
         for other in [key for key in resumes if key != job_id]:
@@ -8512,7 +8454,7 @@ class BrowserAgent:
                     # ★ 12-08: 고정 5,000자 → 잰 읽기 속도로 30초어치(맥 9B 실측 146~186 tok/s → 약 9천 자). 모르면 5,000자.
                     excerpt_limit = min(limit, slow_page_chars(rate or (MAC_SMALL_PREFILL_TOK_S if use_mac_default else None))
                                         - len(followup))
-            picker = SECTION_PICKER.get() if name in PAGE_TEXT_TOOLS else None
+            picker = section_picker_for(name, str(observation.get("url") or evidence.get("url") or url or ""))
             picked_note: dict[str, Any] = {}
             if picker is not None:
                 inner_picker = picker

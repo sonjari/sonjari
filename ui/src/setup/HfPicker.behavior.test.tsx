@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * 허깅페이스에서 직접 고르기 (2026-10-01 밤) — 이 카드에 들어가는 양자화만 누를 수 있고, 막히면 직접 입력을 안내한다.
+ * 허깅페이스에서 직접 고르기 — CPU 램을 함께 쓰는 파일도 고를 수 있다.
  */
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -44,7 +44,7 @@ async function render(api: SetupApi, onPick: (p: HfPick | null) => void, picked:
   return root;
 }
 
-it("lists models that fit and only lets you pick quants that fit", async () => {
+it("allows choosing a quant that spills into system RAM", async () => {
   const onPick = vi.fn();
   await render(fakeApi(), onPick);
   expect(host!.textContent).toContain("Qwen3.8-27B-GGUF");
@@ -52,15 +52,18 @@ it("lists models that fit and only lets you pick quants that fit", async () => {
   await act(async () => {
     (host!.querySelector(".hf-row-head") as HTMLButtonElement).click();
   });
-  const chips = [...host!.querySelectorAll<HTMLButtonElement>(".quant-chip")].map((b) => b.textContent);
-  expect(chips.some((c) => c?.startsWith("UD-IQ3_S"))).toBe(true);
-  expect(chips.some((c) => c?.startsWith("UD-IQ4_XS"))).toBe(true);
-  expect(chips.some((c) => c?.startsWith("UD-Q4_K_M"))).toBe(false);
+  const chips = [...host!.querySelectorAll<HTMLButtonElement>(".quant-chip")];
+  expect(chips.some((c) => c.textContent?.startsWith("UD-IQ3_S"))).toBe(true);
+  expect(chips.some((c) => c.textContent?.startsWith("UD-IQ4_XS"))).toBe(true);
+  const spill = chips.find((c) => c.textContent?.startsWith("UD-Q4_K_M"))!;
+  expect(spill.disabled).toBe(false);
   expect(host!.textContent).toContain("더 큰 1개");
   await act(async () => {
-    (host!.querySelector(".quant-chip") as HTMLButtonElement).click();
+    spill.click();
   });
-  expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ repo: "unsloth/Qwen3.8-27B-GGUF" }));
+  expect(onPick).toHaveBeenCalledWith(expect.objectContaining({
+    repo: "unsloth/Qwen3.8-27B-GGUF", file: expect.objectContaining({ quant: "UD-Q4_K_M" }),
+  }));
 });
 
 it("tells the person what to do when Hugging Face cannot be reached", async () => {

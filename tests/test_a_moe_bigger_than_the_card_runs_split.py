@@ -92,24 +92,24 @@ def _rows(service: SetupService) -> dict[str, dict[str, Any]]:
 def test_a_moe_bigger_than_the_card_can_be_picked(tmp_path, monkeypatch, ram) -> None:
     row = _rows(_service(tmp_path, Rig(), monkeypatch))[BIG_MOE]
     assert row["blocked"] == "" and row["fits"] is True, row
-    assert "램과 나눠" in row["note"]
+    assert row["spill_possible"]
 
 
-def test_a_dense_model_bigger_than_the_card_stays_blocked(tmp_path, monkeypatch, ram) -> None:
+def test_a_dense_model_bigger_than_the_card_can_be_picked(tmp_path, monkeypatch, ram) -> None:
     row = _rows(_service(tmp_path, Rig(), monkeypatch))[BIG_DENSE]
-    assert "GB" in row["blocked"] and row["note"] == "", row
+    assert row["spill_possible"] and not row["blocked"], row
 
 
-def test_a_moe_whose_overflow_does_not_fit_the_ram_stays_blocked(tmp_path, monkeypatch, ram) -> None:
+def test_a_ram_estimate_is_advisory_until_an_actual_load(tmp_path, monkeypatch, ram) -> None:
     ram(4.0)  # 넘치는 몫 + 여유 4GB 가 4GB 램에 안 들어간다
     row = _rows(_service(tmp_path, Rig(), monkeypatch))[BIG_MOE]
-    assert row["blocked"] and row["note"] == "", row
+    assert row["spill_possible"] and not row["blocked"], row
 
 
-def test_unknown_ram_keeps_the_old_rule(tmp_path, monkeypatch, ram) -> None:
-    """램을 못 재면(맥 등) 예전처럼 막는다 — 모르는 것을 된다고 하지 않는다."""
+def test_unknown_ram_allows_an_actual_load(tmp_path, monkeypatch, ram) -> None:
+    """Loading the model resolves an unknown memory estimate."""
     ram(None)
-    assert _rows(_service(tmp_path, Rig(), monkeypatch))[BIG_MOE]["blocked"]
+    assert not _rows(_service(tmp_path, Rig(), monkeypatch))[BIG_MOE]["blocked"]
 
 
 # ── 적용 ────────────────────────────────────────────────────────────────────
@@ -122,17 +122,17 @@ def test_a_split_moe_that_runs_fast_enough_is_applied_without_shrinking(tmp_path
     assert (saved["chat_model"], saved["num_ctx"]) == (BIG_MOE, 65536)
     tried = [c for c in rig.calls if c.get("prompt") and c.get("keep_alive") != 0]
     assert len(tried) == 1, "카드보다 큰 모델인데 창을 줄여 가며 다시 쟀다"
-    assert any("램" in w for w in result["warnings"]), result["warnings"]
+    assert result["spill"]["gpu_share"] == pytest.approx(0.8)
 
 
-def test_a_split_moe_that_is_too_slow_is_refused(tmp_path, monkeypatch, ram) -> None:
+def test_slow_but_successful_split_model_is_kept(tmp_path, monkeypatch, ram) -> None:
     rig = Rig(share=0.8, tps=ram_boost.SPLIT_MIN_TOKENS_PER_SEC - 3)
     service = _service(tmp_path, rig, monkeypatch)
     result = service.apply_tag(BIG_MOE, 65536)
-    assert not result["ok"] and result["error"] == "split_too_slow", result
-    assert read_selection(service.config.data_dir) is None
+    assert result["ok"] and result["spill"]["gpu_share"] == pytest.approx(0.8), result
+    assert read_selection(service.config.data_dir)["chat_model"] == BIG_MOE
 
 
-def test_a_big_dense_model_still_needs_the_whole_card(tmp_path, monkeypatch, ram) -> None:
+def test_a_big_dense_model_runs_with_cpu_spill(tmp_path, monkeypatch, ram) -> None:
     result = _service(tmp_path, Rig(share=0.8, tps=40.0), monkeypatch).apply_tag(BIG_DENSE, 32768)
-    assert not result["ok"] and result["error"] == "model_not_fully_on_gpu", result
+    assert result["ok"] and result["spill"]["gpu_share"] == pytest.approx(0.8), result

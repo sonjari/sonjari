@@ -15,6 +15,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
+
+from . import engine_http
 from collections import OrderedDict, deque
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -145,8 +147,14 @@ class Slot:
 
 class EngineBridge:
     def __init__(self, upstream, data, model_sha, build, kv, context, slots, *, size=0, cache_dir=None,
-                 model=MODEL, family="qwen4exp"):
+                 model=MODEL, family="qwen4exp", ram_swap=False):
         self.upstream = upstream
+        #: 12-10 시험 스위치 — 참이면 칸 교대 때 디스크 저장 · 되살리기를 건너뛰고 엔진 램 캐시에 맡긴다
+        #:   (`engine_runtime.ram_swap_enabled` · 램 캐시가 켜진 엔진에서만). 쉬는 틈 저장(`checkpoint`)은 그대로 — 재시작 예비.
+        self.ram_swap = bool(ram_swap)
+        #: 이번 엔진 실행 중 칸에 올라온 적 있는 앞부분 — 이것만 램 캐시에 있을 수 있다. 처음 보는 앞부분(재시작 직후 등)은
+        #:   디스크 예비에서 되살린다(12-10 운영 첫 데우기: 스위치만 보고 디스크를 건너뛰어 1.9만 토큰을 처음부터 읽었다).
+        self.ram_seen: set[str] = set()
         self.model, self.family = model, family
         self.data = Path(data)
         self.folder = Path(cache_dir) if cache_dir is not None else self.data / "engine_slots"
@@ -241,7 +249,7 @@ class EngineBridge:
     def _open(self, path, body=None, timeout=900):
         data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
         req = urllib.request.Request(self.upstream + path, data, {"Content-Type": "application/json"})
-        return urllib.request.urlopen(req, timeout=timeout)
+        return engine_http.urlopen(req, timeout=timeout)
 
     def ready(self):
         try:
@@ -577,7 +585,12 @@ class EngineBridge:
                         self.prime_running = True
                         self.prime_cancelled.clear()
             if index is not None and not metrics["slot_hit"]:
-                if not scratch and not metrics.get("tools_prefix_hit") and not ticket:
+                if (self.ram_swap and key in self.ram_seen
+                        and not scratch and not metrics.get("tools_prefix_hit") and not ticket):
+                    # 12-10 시험: 디스크를 건너뛰고 엔진 램 캐시에 맡긴다 — 영수증에 길을 남겨 운영 맞대기에서 가른다.
+                    metrics["swap_path"] = "ram"
+                elif not scratch and not metrics.get("tools_prefix_hit") and not ticket:
+                    metrics["swap_path"] = "disk"
                     waiting = time.perf_counter()
                     with self.disk_lock:
                         metrics["queue_s"] += time.perf_counter() - waiting
@@ -603,6 +616,8 @@ class EngineBridge:
                     # verifies the token prefix before reuse on the following call.
                     slot.dirty = success
                     slot.warm = success
+                    if success and slot.key:
+                        self.ram_seen.add(slot.key)
                     slot.tools_prefix = metrics.get("tools_prefix", "") if success else ""
                     if prime:
                         self.prime_running = False

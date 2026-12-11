@@ -46,13 +46,14 @@ const requirementLabels: Record<string, string> = {
   gpu_memory: "지원되는 NVIDIA 그래픽카드가 필요합니다.",
   gpu_generation: "현재 NVIDIA 카드 세대는 이 엔진에서 지원하지 않습니다.",
   driver_unknown: "NVIDIA 드라이버 버전을 확인하지 못했습니다.",
-  driver_old: "NVIDIA 드라이버를 표시된 버전 이상으로 올려 주세요.",
-  ram: "엔진에 필요한 여유 RAM이 부족합니다.",
+  driver_old: "NVIDIA 드라이버를 업데이트한 뒤 다시 확인하세요.",
+  ram: "큰 앱을 닫아 메모리를 확보한 뒤 다시 시도하세요.",
   commit: "Windows 커밋 여유가 부족합니다. 다른 앱을 닫거나 페이지 파일 설정을 확인하세요.",
   disk_space: "받기에 필요한 디스크 공간이 부족합니다.",
   runtime_integrity: "엔진 실행 파일 검증에 실패했습니다.",
   model_integrity: "엔진 모델 파일 검증에 실패했습니다.",
   files_missing: "엔진을 쓰려면 먼저 파일을 받아 주세요.",
+  ollama_model_location_unavailable: "기존 Ollama의 모델 위치를 읽을 수 없어 엔진을 바꾸지 않았습니다. Ollama로 계속 쓰거나, Ollama를 시작한 계정에서 다시 시도하세요.",
 };
 
 // 12-10: 「커밋 여유 부족」일 때 가상 메모리 상태에 맞춘 다음 한 걸음(지인 PC · 램 64GB · RTX 5080).
@@ -297,15 +298,20 @@ export function EngineSection({ api, children, onChanged, onStatus, wizard = fal
   const needsFiles = !data.installed || !data.executable || integrityError || downloading;
   const tuning = data.tuning;
   const measuring = wizard && (tuning?.state === "waiting" || tuning?.state === "measuring");
+  const measuredCard = (data.total_mib ?? 0) >= 24000 && /\bRTX 3090$/i.test(data.card ?? "")
+    || (data.total_mib ?? 0) >= 11700 && /\bRTX 3060$/i.test(data.card ?? "");
   const percent = assets?.total ? Math.min(100, Math.floor(100 * assets.completed / assets.total)) : 0;
   return <><section className="engine-settings">
     <h3>{t("엔진")}</h3>
     <div className="engine-card engine-line"><div><strong>{t("글 엔진")}</strong>
-      <small>{t(physicalBlocked ? requirementLabels.physical_ram : "llama.cpp는 읽은 앞부분을 슬롯에 보관해 다음 요청에 다시 씁니다.")}</small></div>
+      <small>{t(physicalBlocked ? requirementLabels.physical_ram : "llama.cpp는 읽은 앞부분을 슬롯에 보관해 다음 요청에 다시 씁니다.")}</small>
+      {physicalBlocked && requirements?.physical_ram_gib != null && <small>
+        {t("설치된 RAM · 이 PC {0}GiB · 32GB급 필요", count(requirements.physical_ram_gib))}
+      </small>}</div>
       <div role="group" className="engine-segment" aria-label={t("글 엔진")}>
         <button type="button" aria-pressed={!data.enabled} disabled={busy || removing || confirmRemoval}
           onClick={()=>data.enabled || data.fallback_error ? void change(false) : cancel()}>Ollama</button>
-        <button type="button" aria-pressed={data.enabled} disabled={cannotStart || data.enabled}
+        <button type="button" aria-pressed={data.enabled} disabled={cannotStart || data.enabled} hidden={blockedStart && !data.enabled}
           onClick={e=>ask(e.currentTarget)}>llama.cpp</button>
       </div></div>
     {confirm && <div className="engine-confirm" role="alertdialog" aria-labelledby="engine-confirm-title"
@@ -335,7 +341,8 @@ export function EngineSection({ api, children, onChanged, onStatus, wizard = fal
     {stepText && <p role="status" className="engine-progress">{stepText}</p>}
     {error && <p role="alert" className="settings-error">{error}</p>}
     {data.enabled && <StatusCard data={data} off={()=>void change(false)} toggleEyes={()=>void toggleEyes()} busy={busy}/>}
-    {data.fallback_error && !physicalBlocked && <p role="status">{t("엔진을 사용할 수 없어 Ollama로 돌아왔습니다.")}
+    {data.ollama_recovery_pending && <p role="status">{t("Ollama를 복구하는 중입니다. 복구가 끝나면 모델 응답을 확인하세요.")}</p>}
+    {data.fallback_error && !physicalBlocked && <p role="status">{t("llama.cpp를 사용할 수 없습니다. Ollama에서 모델 응답을 확인하세요.")}
       {requirementLabels[data.fallback_error] ? " " + t(requirementLabels[data.fallback_error]) : ""}</p>}
     {measuring && tuning && <div className="engine-card">
       <p role="status">{tuning.state === "waiting" ? t("PC 성능 측정을 준비하고 있습니다.")
@@ -351,6 +358,7 @@ export function EngineSection({ api, children, onChanged, onStatus, wizard = fal
     </div>}
     </section>{children(data.enabled, physicalBlocked ? undefined : <li className="engine-settings engine-card engine-model"><div className="engine-line"><div><strong>{model.name}</strong>
       <small>{model.vendor} · {model.license}</small></div><span className="engine-pill">{t("llama.cpp 전용")}</span>
+      {!measuredCard && <span className="engine-warn">{t("이 PC 모양은 시험")}</span>}
       {model.primary && <span className="engine-pill">{t("주력")}</span>}
       {/* 12-05: 고정 「과제 비교 전」 대신 카드 API 의 status — 손자리 과제로 잰 모델만 「검증됨」. */}
       {model.status === "verified" ? <span className="engine-pill">{t("검증됨")}</span>
@@ -360,18 +368,22 @@ export function EngineSection({ api, children, onChanged, onStatus, wizard = fal
       {assets?.total ? <small>{t("받기 합계 {0}GB", gb(assets.total))}
         {needsFiles && assets.required_free > 0 && <> · {t("디스크 여유 {0}GB 필요", gb(assets.required_free))}</>}</small> : null}
       {!!data.planned_window && <small>{t("슬롯마다 {0}토큰", count(data.planned_window))}
-        {!!data.min_free_ram_gib && <> · {t("여유 RAM {0}GiB 필요", data.min_free_ram_gib)}</>}</small>}
+        {(!requirements || data.enabled) && !!data.min_free_ram_gib && <> · {t("여유 RAM {0}GiB 필요", data.min_free_ram_gib)}</>}</small>}
       {data.planned_window === null && !requirements && <small>{t("지원되는 NVIDIA 그래픽카드가 필요합니다.")}</small>}
       {requirements && !data.enabled && <>
-        <small>{t("그래픽카드 {0}MiB 이상 · NVIDIA {1} 이상", count(requirements.gpu_mib), requirements.min_driver)}
+        <small>{t("그래픽카드 {0}MiB 필요 · 이 PC {1}", count(requirements.gpu_mib), data.total_mib == null ? t("확인 못 함") : t("{0}MiB", count(data.total_mib)))}
           {" · "}{requirements.gpu_generations.join(" / ")}</small>
-        <small>{t("여유 RAM {0}GiB · 커밋 여유 {1}GiB 필요", requirements.min_ram_gib, requirements.min_commit_gib)}</small>
+        <small>{t("NVIDIA 드라이버 · 이 PC {0} · {1} 이상 필요", requirements.driver ?? t("확인 못 함"), requirements.min_driver)}</small>
+        <small>{t("여유 RAM · 이 PC {0} · {1}GiB 필요", requirements.free_ram_gib == null ? t("확인 못 함") : t("{0}GiB", count(requirements.free_ram_gib)), count(requirements.min_ram_gib))}</small>
+        <small>{t("커밋 여유 · 이 PC {0} · {1}GiB 필요", requirements.free_commit_gib == null ? t("확인 못 함") : t("{0}GiB", count(requirements.free_commit_gib)), count(requirements.min_commit_gib))}</small>
         {needsFiles && <small>{t("현재 디스크 여유 {0}GB", gb(requirements.disk_free))}</small>}
         {requirements.blockers.map(reason => <small key={reason} className="engine-warn">{t(requirementLabels[reason] ?? reason)}</small>)}
         {requirements.blockers.includes("commit") && <>
           {requirements.pagefile && <small>{t(pagefileHints[requirements.pagefile])}</small>}
           {api.enginePagefileSettings && <button type="button" className="model-row-btn" onClick={() => {
-            void api.enginePagefileSettings?.().catch(() => undefined);
+            void api.enginePagefileSettings?.().then(result => {
+              if (!result.opened) setError(t("가상 메모리 설정을 열지 못했습니다. 아래 순서로 직접 열어 주세요."));
+            }).catch(() => setError(t("가상 메모리 설정을 열지 못했습니다. 아래 순서로 직접 열어 주세요.")));
           }}>{t("가상 메모리 설정 열기")}</button>}
           <small>{t("성능 옵션 → 고급 → 가상 메모리 「변경」에서 「모든 드라이브에 대한 페이징 파일 크기 자동 관리」를 켜고 다시 시작하세요.")}</small>
         </>}
@@ -396,11 +408,12 @@ export function EngineSection({ api, children, onChanged, onStatus, wizard = fal
         : assets?.error === "engine_busy" ? t("실행 중인 엔진을 끈 뒤 다시 받아 주세요.")
         : t("엔진 파일을 받지 못했습니다.")}</small>}
       <div className="engine-actions">{!needsFiles && <small>{t("받아 둠")}</small>}
-        {needsFiles && api.engineAssets ? <button type="button" className="model-row-btn"
+        {needsFiles && api.engineAssets ? <button type="button" className="model-row-btn" hidden={!downloading && blocked}
           disabled={busy || removing || confirmRemoval || downloadPending || assets?.status === "cancelling" || (!downloading && blocked)}
           onClick={event=> wizard && !downloading ? ask(event.currentTarget, true) : void download(downloading ? "cancel" : "start")}>
           {downloading ? t("취소") : (assets?.completed ?? 0) > 0 ? t("이어 받기") : t("받기")}
         </button> : <button type="button" className="model-row-btn" disabled={cannotStart || data.enabled}
+          hidden={!data.enabled && (!data.installed || !data.executable || blockedStart)}
           onClick={e=>ask(e.currentTarget)}>{!data.installed ? t("받기는 다음 판") : !data.executable ? t("실행 파일 없음")
           : data.running ? t("사용 중") : data.enabled ? t("선택됨") : t("llama.cpp 켜고 쓰기")}</button>}
       </div></li>)}</>;

@@ -5,7 +5,7 @@ import type { Observation, StepRow } from "./workspace/observation";
 import type { FilePreview, FolderListing } from "./workspace/folder";
 import type { HealthOllama } from "./workspace/readiness";
 import type { ModelLoading } from "./workspace/ModelLoadLine";
-import type { BackendBootstrap, BrowserFrame, BrowserStatus, LiveFrame, LiveInputEvent, LiveSelect, LiveState, Capabilities, ChatAttachment, ChatOrigin, CoworkTakeoverPrepared, JobOutput, UndoOffer, ConversationHistory, ConversationSummary, DiscoverPersonResult, ExternalActionPreview, GoogleStatus, GithubStatus, GithubLoginPoll, StrataStatus, StrataSwitchResult, McpFreshness, JarvisEvent, JarvisPublicConfig, JobDetail, JobSummary, PeopleStatus, PermissionModes, ScheduleList, ScheduleRow, SelfCheckStatus, SelfHealResult, UpdateStatus, UsageShowStatus, WhatsNewStatus, ExternalSearchStatus, LearnedFacts, WorkspaceMode, HandoffDirection, SettingsView, SettingsPatchResult, SettingValue, SkillDomainsView, ScribeStatus, BackupSummary, PackInfo, PackModelsStatus, PacksView, McpServerRow, UnitySetupView, UnityDraft, UnityEditorView, UnityRecipeCard, UnityRoom, UnitySchedule, UnityStageFrame, DiscordStatus, DiscordStepResult, DiscordRequestsView, ModelAliasesView, DiscordAliasItem, SavingsReceipt, WeeklyReceipt, ReceiptImageSaved } from "./types";
+import type { BackendBootstrap, BrowserFrame, BrowserStatus, LiveFrame, LiveInputEvent, LiveSelect, LiveState, Capabilities, ChatAttachment, ChatOrigin, CoworkTakeoverPrepared, JobOutput, UndoOffer, ConversationHistory, ConversationSummary, DiscoverPersonResult, ExternalActionPreview, GoogleStatus, GithubStatus, GithubLoginPoll, StrataStatus, StrataSwitchResult, McpFreshness, JarvisEvent, JarvisPublicConfig, JobDetail, JobSummary, PeopleStatus, PermissionModes, ScheduleList, ScheduleRow, SelfCheckStatus, SelfHealPlan, SelfHealProgress, SelfHealResult, UpdateStatus, UsageShowStatus, WhatsNewStatus, ExternalSearchStatus, LearnedFacts, WorkspaceMode, HandoffDirection, SettingsView, SettingsPatchResult, SettingValue, SkillDomainsView, ScribeStatus, BackupSummary, PackInfo, PackModelsStatus, PacksView, McpServerRow, UnitySetupView, UnityDraft, UnityEditorView, UnityRecipeCard, UnityRoom, UnitySchedule, UnityStageFrame, DiscordStatus, DiscordStepResult, DiscordRequestsView, ModelAliasesView, DiscordAliasItem, SavingsReceipt, WeeklyReceipt, ReceiptImageSaved } from "./types";
 
 declare global {
   interface Window {
@@ -34,6 +34,19 @@ export async function releaseForeground(): Promise<void> {
 /** 본체가 토큰을 아직 안 만든 것(파일·폴더 없음)인가 — 기다리면 풀리는 오류. */
 export function tokenNotYetWritten(error: unknown): boolean {
   return /os error (2|3)\b/.test(String(error ?? ""));
+}
+
+function packagedBackendError(error: unknown): Error | undefined {
+  const [tag, kind, log, code] = String(error).split("\n");
+  if (tag !== "SONJARI_BACKEND_START") return undefined;
+  const message = kind === "missing"
+    ? t("Sonjari 본체 실행 파일이 없습니다. Windows 보안의 보호 기록과 설정 › 설치된 앱 › Sonjari의 복구 옵션을 확인하세요.")
+    : kind === "denied"
+      ? t("Windows가 Sonjari 본체 실행을 차단했습니다. Windows 보안의 보호 기록이나 회사의 앱 실행 정책을 확인하세요.")
+      : kind === "exited"
+        ? t("Sonjari 본체가 실행 직후 종료됐습니다. 시작 로그를 확인하세요.")
+        : t("Sonjari 본체를 시작하지 못했습니다. 시작 로그를 확인하세요.");
+  return new Error([message, code && t("오류 코드 {0}", code), log && t("시작 로그 위치 {0}", log)].filter(Boolean).join(" "));
 }
 
 /** 맥 첫 실행: 앱이 본체를 까는 중(mac_setup.rs PREPARING_MARK) — 몇 분 걸리니 90초 제한 없이 기다린다(11-17). */
@@ -67,6 +80,8 @@ export async function loadBootstrap(waitMs = BOOTSTRAP_WAIT_MS, sleep = (ms: num
         syncUiLanguage(bootstrap);
         return bootstrap;
       } catch (error) {
+        const failure = packagedBackendError(error);
+        if (failure) throw failure;
         if (backendPreparing(error) && waitMs > 0) {
           if (Date.now() - prepareStarted >= PREPARE_WAIT_MS) throw new Error(String(error));
           wasPreparing = true;
@@ -1097,6 +1112,16 @@ eceipts` 에 저장한다 — 경로는 백엔드가 정한다. */
   /** 백엔드가 「이 버튼으로 고칠 수 있다」고 한 것만 누른다. 고장일 때만 돌고, 고친 뒤 다시 읽는다. */
   healSelf(action: string): Promise<SelfHealResult> {
     return this.request("/v1/self-check/heal", { method: "POST", body: JSON.stringify({ action }) }, true);
+  }
+
+  /** 누르기 전에 보일 것 — 다시 받나 · 크기 · 판이 바뀌나(아무것도 바꾸지 않는다). */
+  getHealPlan(action: string): Promise<SelfHealPlan> {
+    return this.request(`/v1/self-check/heal-plan?action=${encodeURIComponent(action)}`, {}, true);
+  }
+
+  /** 고치는 동안의 진행 — 단계 · 받은 바이트. */
+  getHealProgress(): Promise<SelfHealProgress> {
+    return this.request("/v1/self-check/heal-progress", {}, true);
   }
 
   checkUpdate(): Promise<UpdateStatus> {

@@ -64,6 +64,16 @@ it("does not tell a too-small card to close things", async () => {
   expect(button(host, "smaller")).not.toBeNull();
 });
 
+it("keeps retry available for a real memory error even if the model never fully fits on the card", async () => {
+  const onRetry = vi.fn();
+  const host = await mount(<ApplyLine pull={null} applying={false} onRetry={onRetry}
+    applied={{ ok: false, error: "model_out_of_memory", way_out: info({ close: { apps: [], would_fit: false } }) }} />);
+  expect(host.textContent).toContain("그래픽카드 메모리와 시스템 램");
+  expect(host.textContent).not.toContain("프로그램을 닫아도 들어가지 않습니다");
+  await act(async () => { button(host, "close")!.click(); });
+  expect(onRetry).toHaveBeenCalledTimes(1);
+});
+
 it("says so when it could not tell whether closing would be enough", async () => {
   const host = await mount(<WayOut info={info({ card: { total_gb: null, used_gb: null, free_gb: null }, close: { apps: [], would_fit: null }, smaller: null })}
     onRetry={() => undefined} onSmaller={() => undefined} />);

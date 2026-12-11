@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import zipfile
 from pathlib import Path
 
@@ -285,7 +286,7 @@ def test_repair_stops_our_old_server_moves_the_files_and_starts_from_the_new_pla
     fresh.stop()
 
 
-def test_repair_never_touches_an_ollama_the_person_installed(tmp_path: Path, monkeypatch) -> None:
+def test_repair_offers_official_installer_without_touching_external_ollama(tmp_path: Path, monkeypatch) -> None:
     fresh, _started, _ = _installer(tmp_path / "new", _zip_bytes())
     fresh.install_root = tmp_path / "home" / "engine" / "ollama"
     fresh.legacy_roots = (tmp_path / "appdata" / "ollama",)
@@ -295,8 +296,22 @@ def test_repair_never_touches_an_ollama_the_person_installed(tmp_path: Path, mon
 
     result = fresh.repair(find=lambda: [theirs], kill=killed.append)
 
-    assert result == {"ok": False, "error": "not_ours"}
+    expected = "manual_reinstall" if os.name == "nt" else "not_ours"
+    assert result == {"ok": False, "error": expected}
     assert killed == []
+
+
+def test_repair_reinstalls_managed_runtime_even_if_runner_file_exists(tmp_path: Path, monkeypatch) -> None:
+    installer, _started, _ = _installer(tmp_path, _zip_bytes())
+    monkeypatch.setattr(installer, "running_version", lambda: "")
+    monkeypatch.setattr(installer, "serve", lambda: {"ok": True})
+    installer.install()
+    assert installer.runner_exe() is not None
+    replaced = []
+    monkeypatch.setattr(installer, "install", lambda: replaced.append(True))
+    assert installer.repair(find=lambda: [])["ok"]
+    installer._thread.join(timeout=10)
+    assert replaced == [True]
 
 
 def test_status_calls_it_broken_when_only_our_old_server_is_running(tmp_path: Path, monkeypatch) -> None:

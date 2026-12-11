@@ -43,6 +43,8 @@ from typing import Any, Callable
 
 import httpx
 
+from . import engine_http
+
 from .config import JarvisConfig
 from .events import EventBus
 from .models import RiskLevel
@@ -57,6 +59,12 @@ _ORGAN_LABELS: dict[str, str] = {
     "gpu": "그래픽카드", "google": "구글 연결", "silent": "조용한 실패 감시",
 }
 
+def _repair_action(installer: Any) -> str:
+    """설치기가 고르는 고칠 단추 — 사람이 깐 Ollama 면 「공식 설치 파일로 다시 깔기」(12-10). 옛 설치기는 우리 고치기."""
+    pick = getattr(installer, "repair_action", None)
+    return pick() if callable(pick) else "repair_ollama"
+
+
 HEALERS: dict[str, str] = {
     "restart_tts": "tts",
     "reload_model": "model",
@@ -69,6 +77,22 @@ HEALERS: dict[str, str] = {
 # 복구가 아니라 폭주다 — 브라우저가 이미 같은 이유로 회로 차단기를 갖고 있다.
 HEAL_LIMIT_PER_ORGAN = 2
 HEAL_WINDOW_SEC = 15 * 60
+
+
+def confirm_by_recheck(result: dict[str, Any], boot: dict[str, Any] | None) -> dict[str, Any]:
+    """고치기 뒤 **바로 이어 돈 점검**이 모델의 실제 생성을 통과했으면 고쳐진 것으로 적는다(12-10 노트북).
+
+    ★ 그날: 고치기 안의 다시 읽기는 「안 됨」이었는데 바로 뒤 점검은 통과해, 띠가 「점검 통과 · 아직 그대로입니다」로 끝났다.
+      켤 때 점검(`boot_check`)도 모델이 토큰을 실제로 내는지로 보는 증거다. 다만 그 점검은 엔진 · 모델만 보므로
+      그 둘을 고친 판에만 쓴다(음성 · 브라우저 고치기는 이 점검이 안 본다). 모델을 실제로 재서 ok 일 때만 — 못 잰 것은 아니다.
+    """
+    if not (result.get("ran") and not result.get("fixed") and result.get("organ") in {"engine", "model"}):
+        return result
+    if not isinstance(boot, dict) or not boot.get("healthy") or boot.get("pending"):
+        return result
+    if not any(organ.get("organ") == "model" and organ.get("state") == "ok" for organ in boot.get("organs") or []):
+        return result
+    return {**result, "fixed": True, "confirmed_by": "recheck"}
 
 
 def _same_model(left: Any, right: Any) -> bool:
@@ -183,6 +207,7 @@ class SelfCare:
         """
         from .pack_ram import heavy_busy
         from .setup_profile import micro_bench
+        from .model_setup import why_apply_failed
 
         # ★ 굽는 동안은 재지 않는다(11-26 밤) — 재기가 모델을 올리고 토큰을 만들어, 굽기가 내린 모델을 카드에 도로 올린다.
         if heavy_busy():
@@ -191,7 +216,7 @@ class SelfCare:
         base = self.config.ollama_base_url
         data: dict[str, Any] = {}
         try:
-            with httpx.Client(timeout=180.0) as client:
+            with engine_http.client(base, timeout=180.0) as client:
                 resident = client.get(f"{base}/api/ps").json().get("models") or []
 
                 def _post(url: str, body: dict[str, Any], _timeout: float) -> dict[str, Any]:
@@ -248,33 +273,19 @@ class SelfCare:
             #   그 문장을 버리면 「토큰이 안 나왔다」만 남고, 다시 올리기(reload_model)를 헛되이 누르게 된다.
             reason = str(data.get("error") or "")[:300]
             evidence["error"] = reason
-            if "llama-server" in reason:
-                return self._organ("model", "down", "Ollama 설치가 덜 돼 모델을 못 올립니다 — 엔진을 고쳐야 합니다.",
-                                   evidence, "repair_ollama")
+            if self.installer is not None and why_apply_failed(data) in {"ollama_runner_missing", "model_load_failed"}:
+                return self._organ("model", "down", "Ollama의 모델 실행기가 응답을 만들지 못했습니다.",
+                                   evidence, _repair_action(self.installer))
             detail = "토큰이 하나도 안 나왔습니다." + (f" ({reason[:160]})" if reason else "")
             return self._organ("model", "down", detail, evidence, "reload_model")
+        # 생성에 성공하면 CPU 배치와 속도는 관측값으로 남긴다.
         if vram == 0:
-            # ★ 오늘 밤 3090 이 빠졌을 때의 모양이다. GPU 에 한 조각도 안 올라가
-            #   있으면 답은 나오지만 쓸 수 없을 만큼 느리다.
+            return self._organ("model", "ok", f"CPU · {tokens_per_sec:g} tok/s", evidence)
+        if usual and tokens_per_sec < usual * self.config.self_check_min_speed_ratio:
             return self._organ(
-                "model", "down", "모델이 GPU 에 안 올라가 있습니다(CPU 로 돌고 있습니다).",
-                evidence, "reload_model",
-            )
-        # ★ 속도는 **그 PC 의 평소**와 견준다(2026-09-18). 절대값 30 으로 판정했더니 15~20 이 정상인 노트북을
-        #   「너무 느립니다」라고 불렀고, 다시 올려도 그대로라 빨간 줄이 영원히 안 사라졌다. 사람에게는 절대 기준
-        #   숫자를 보이지 않는다 — 그 숫자는 다른 PC 의 것이다.
-        if usual is not None:
-            if tokens_per_sec < usual * self.config.self_check_min_speed_ratio:
-                return self._organ(
-                    "model", "down",
-                    f"평소(적용할 때 {usual:g} tok/s)보다 크게 느립니다 — 지금 {tokens_per_sec:g} tok/s.",
-                    evidence, "reload_model",
-                )
-        elif tokens_per_sec < self.config.self_check_min_tokens_per_sec:
-            return self._organ(
-                "model", "down",
-                f"쓸 수 없을 만큼 느립니다 — 지금 {tokens_per_sec:g} tok/s.",
-                evidence, "reload_model",
+                "model", "ok",
+                f"평소(적용할 때 {usual:g} tok/s)보다 크게 느립니다 — 지금 {tokens_per_sec:g} tok/s.",
+                evidence,
             )
         return self._organ("model", "ok", f"{tokens_per_sec:g} tok/s", evidence)
 
@@ -328,19 +339,17 @@ class SelfCare:
         evidence.update({k: status.get(k) for k in ("running", "version", "install_root", "runner_missing")})
         if status.get("runner_missing"):
             return self._organ("engine", "down", "Ollama 설치가 덜 됐습니다 — 모델을 돌리는 파일을 못 찾습니다.",
-                               evidence, "repair_ollama")
+                               evidence, _repair_action(installer))
         if not status.get("running"):
             return self._organ("engine", "down", "Ollama 가 꺼져 있습니다.", evidence,
-                               "repair_ollama" if status.get("bundled") else "")
+                                _repair_action(installer) if status.get("bundled") else "")
         return self._organ("engine", "ok", f"Ollama {status.get('version') or ''}".strip(), evidence)
 
     @staticmethod
     def _bridge_loaded(url: str) -> bool | None:
         """엔진 다리의 `/api/ps` — 모델이 올라와 있으면 True, 답은 하는데 비었으면 False, 답이 없으면 None."""
-        import httpx
-
         try:
-            response = httpx.get(f"{url}/api/ps", timeout=3.0)
+            response = engine_http.request("GET", f"{url}/api/ps", timeout=3.0)
             response.raise_for_status()
             return bool((response.json() or {}).get("models"))
         except (httpx.HTTPError, ValueError, AttributeError):
@@ -511,9 +520,7 @@ class SelfCare:
 
         # ③ 축출 — 자비스가 쓰려는 모델과 지금 GPU 에 올라온 것이 다른가.
         try:
-            import urllib.request as _url
-
-            with _url.urlopen(f"{self.config.ollama_base_url}/api/ps", timeout=5) as resp:
+            with engine_http.urlopen(f"{self.config.ollama_base_url}/api/ps", timeout=5) as resp:
                 loaded = [m.get("name", "") for m in (_json.loads(resp.read()).get("models") or [])]
             want = str(self.config.ollama_model or "")
             # ★ 우리 역할 모델은 전부 정당한 상주다. Code 잡이 도는 동안에는
@@ -683,7 +690,7 @@ class SelfCare:
 
         if heavy_busy():   # 굽는 중에 올리면 굽기와 한 카드를 다툰다(11-26 밤) — 끝난 뒤 데우기 반복이 한 번 올린다
             return {"skipped": "heavy_work", "reload_sec": 0.0, "num_ctx": self.config.ollama_num_ctx}
-        with httpx.Client(timeout=300.0) as client:
+        with engine_http.client(self.config.ollama_base_url, timeout=300.0) as client:
             body = {
                 "model": self.config.ollama_model,
                 "prompt": "1",
@@ -701,17 +708,36 @@ class SelfCare:
         installer = self.installer
         if installer is None:
             raise RuntimeError("installer_missing")
+        version_before = str((installer.status() or {}).get("version") or "")
         started = dict(installer.repair() or {})
         if not started.get("ok"):
-            return started
-        phase = ""
-        deadline = time.monotonic() + 300
-        while time.monotonic() < deadline:
-            phase = str((installer.status() or {}).get("install", {}).get("phase") or "")
+            return {**started, "version_before": version_before}
+        # ★ 12-10 노트북(RTX 3050): 다시 받기가 1.5GB 넘게 몇 분 걸렸다. 예전엔 **300초 고정**이라 받는 도중에 기다림을 접고
+        #   다시 읽어(아직 받는 중 → 「안 고쳐짐」) 띠가 「점검 통과 · 아직 그대로입니다」로 끝났다. 이제는 **진행이 있는 한** 기다린다 —
+        #   단계나 받은 바이트가 `REPAIR_STALL_SEC` 동안 그대로일 때만, 그리고 전체 `REPAIR_MAX_SEC` 를 넘으면 접는다.
+        phase, install = "", {}
+        began = last_move = time.monotonic()
+        mark: tuple[str, int] | None = None
+        while time.monotonic() - began < self.REPAIR_MAX_SEC:
+            install = dict((installer.status() or {}).get("install") or {})
+            phase = str(install.get("phase") or "")
             if phase in {"ready", "error"}:
                 break
-            time.sleep(2)
-        return {**started, "phase": phase}
+            now_mark = (phase, int(install.get("received") or 0))
+            if now_mark != mark:
+                mark, last_move = now_mark, time.monotonic()
+            elif time.monotonic() - last_move > self.REPAIR_STALL_SEC:
+                break
+            time.sleep(self.REPAIR_POLL_SEC)
+        version_after = str((installer.status() or {}).get("version") or "") if phase == "ready" else ""
+        return {**started, "phase": phase, "version_before": version_before, "version_after": version_after,
+                "downloaded": bool(install.get("total") or install.get("received")),
+                **({"install_error": str(install.get("error") or "")[:200]} if phase == "error" else {})}
+
+    #: 고치기 기다림 — 진행(단계 · 받은 바이트)이 이만큼 멈추면 접는다 · 전체 상한 · 묻는 간격.
+    REPAIR_STALL_SEC = 300.0
+    REPAIR_MAX_SEC = 45 * 60.0
+    REPAIR_POLL_SEC = 2.0
 
     def _restart_browser(self) -> dict[str, Any]:
         self.browser.stop()
@@ -727,8 +753,12 @@ class SelfCare:
             )
 
         # ★ **고장일 때만 고친다.** 멀쩡한 것을 재시작하면 그것이 곧 고장이다.
-        before = getattr(self, self._PROBES[organ])()
-        if before["state"] != "down":
+        probe = getattr(self, self._PROBES[organ])
+        before = probe()
+        if action == "repair_ollama" and before["state"] != "down":
+            probe = self._check_model
+            before = probe()
+        if before["state"] != "down" or (action == "repair_ollama" and before.get("healer") != action):
             return {
                 "action": "self_heal",
                 "healer": action,
@@ -758,7 +788,8 @@ class SelfCare:
             detail, error = {}, str(exc)[:200]
 
         # ★ 고쳤다는 말은 증거가 아니다. **다시 읽는다.**
-        after = getattr(self, self._PROBES[organ])()
+        # 재설치 성공은 서버 판 번호가 아니라 모델의 실제 응답으로 확인한다.
+        after = self._check_model() if action == "repair_ollama" and detail.get("ok") else probe()
         result = {
             "action": "self_heal",
             "healer": action,

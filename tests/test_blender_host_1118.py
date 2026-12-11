@@ -107,12 +107,15 @@ def test_gpl_scripts_never_import_our_code() -> None:
         assert "alture_jarvis" not in re.sub(r"(?m)#.*$", "", text), script.name
 
 
-# 12-09 일부러 바꿈(test_animator_rigs_1209): 따라가는 뼈대 고르기 · 뼈가 가리키는 축 재기 · 블로킹은 새 동작에 · 위팔 벌림(공통에 math) · 손님 판 주석에서 캐릭터 · 사람 이름 뺌.
+# 12-09 일부러 바꿈(test_animator_rigs_1209): 따라가는 뼈대 고르기 · 뼈가 가리키는 축 재기 · 블로킹은 새 동작에 · 위팔 벌림(공통에 math) · 손님 판 주석에서 캐릭터 · 사람 이름 뺌 · 두 손 무기 · 발 붙이기 · 매 프레임 몸 방향.
 # 옛 값 READ 50fa91e282d5 · FIX d7693c294c31 · BLOCK 61dd1d364dda — 엄마 파일 4개에서 옛 · 새 키 자리 자세 차 0.00001 이하.
+# 물결 A1: 블로킹에 133점 목·머리·손목·발목 방향과 비틀기를 추가했다.
+# 물결 A2: 영상 비교용 세계 좌표를 읽는 별도 스크립트의 판을 고정한다.
 @pytest.mark.parametrize("text, want", [
     ("READ_PY", "74c2904d1a49"),
     ("WRITE_FIX_PY", "7792671bd3d2"),
-    ("BLOCK_PY", "490f848852f6"),
+    ("BLOCK_PY", "c9006ad79b26"),
+    ("OVERLAY_PY", "247166172340"),
 ])
 def test_moved_animator_scripts_are_byte_identical(text: str, want: str) -> None:
     assert hashlib.sha256(getattr(bb, text).encode("utf-8")).hexdigest()[:12] == want

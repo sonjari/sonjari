@@ -151,7 +151,7 @@ def _official_url(url):
     return parsed.scheme == "https" and parsed.port in (443, None) and parsed.hostname in {
         "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
         "huggingface.co", "cdn-lfs.huggingface.co", "cdn-lfs.hf.co", "cdn-lfs-us-1.hf.co",
-        "cdn-lfs-eu-1.hf.co", "cas-bridge.xethub.hf.co",
+        "cdn-lfs-eu-1.hf.co", "cas-bridge.xethub.hf.co", "us.aws.cdn.hf.co",
     } and not parsed.username and not parsed.password
 
 
