@@ -1,0 +1,320 @@
+{
+ "date": "2026-12-01",
+ "claude_model": "claude-sonnet-5 (Claude Code)",
+ "sonjari_model": "not written in the record; before the Qwen4 switch",
+ "rounds": 1,
+ "rows_per_arm": 9,
+ "cost": "Claude API cost only; local power and hardware are not priced",
+ "summary": {
+  "claude_code_alone": {
+   "runs": 3,
+   "whole_rows": 4,
+   "rows": 9,
+   "cost_usd": 1.58,
+   "cost_per_whole_row": 0.395,
+   "median_sec": 92.0
+  },
+  "claude_code_with_playwright_mcp": {
+   "runs": 3,
+   "whole_rows": 7,
+   "rows": 9,
+   "cost_usd": 2.18,
+   "cost_per_whole_row": 0.311,
+   "median_sec": 120.6
+  },
+  "claude_code_hands_task_to_sonjari": {
+   "runs": 3,
+   "whole_rows": 8,
+   "rows": 9,
+   "cost_usd": 1.25,
+   "cost_per_whole_row": 0.156,
+   "median_sec": 269.4
+  },
+  "claude_code_with_all_sonjari_tools": {
+   "runs": 3,
+   "whole_rows": 8,
+   "rows": 9,
+   "cost_usd": 1.65,
+   "cost_per_whole_row": 0.206,
+   "median_sec": 317.0
+  }
+ },
+ "cells": [
+  {
+   "arm": "claude_code_alone",
+   "product": "mouse",
+   "whole_rows": 2,
+   "verdicts": {
+    "danawa": "whole",
+    "11st": "whole",
+    "gmarket": "value_not_in_text_read"
+   },
+   "verdicts_first_grading": {
+    "danawa": "whole",
+    "11st": "whole",
+    "gmarket": "value_not_in_text_read"
+   },
+   "cost_usd": 0.531,
+   "wall_sec": 92.0,
+   "turns": 17,
+   "input_tokens": 18,
+   "cache_creation_input_tokens": 64252,
+   "cache_read_input_tokens": 473930,
+   "output_tokens": 6492,
+   "answer_ko": "세 사이트를 직접 열어 확인했는데, G마켓은 자체 상품 페이지(item.gmarket.co.kr)가 봇 차단(403 Forbidden)으로 직접 열리지 않아, 다나와의 가격비교 데이터를 통해 확인한 정보로 대체했어. 이 점은 표에 명시했어.\n\n| 가게 | 상품 이름 | 판매 가격 | 배송비 | 읽은 페이지 주소 |\n|---|---|---|---|---|\n| 다나와 (가격비교, 최저가 판매처=11번가) | 로지텍 MX Master 3S (정품) 블랙 | 127,390원 | 무료배송 | https://prod.danawa.com/info/?cate=11317389&pcode=17171645 |\n| 11번가 | 로지텍 정품 무선 마우스 MX MASTER 3S /무소음/멀티페어링/BOLT지원/윈+맥OS호환 블랙 (판매자: 지니어스_S) | 141,980원 | 무료배송 | https://www.11st.co.kr/products/4803903399 |\n| G마켓 ⚠️직접 접속 불가(403) | 로지텍 정품 MX Master 마스터 3S 블랙 무선마우스 (수신기 포함) | 129,000원 | 무료배송 | https://prod.danawa.com/info/?cate=11317389&pcode=17171645 (다나와 경유 확인, G마켓 원본 item.gmarket.co.kr은 직접 열람 차단됨) |\n\n참고사항:\n- 세 행 모두 같은 모델(정품/블랙, 수신기 포함)로 통일해서 비교했어. 병행수입·Mac 전용 모델 등은 가격이 더 저렴한 경우(약 7만~12만원대)도 있었는데, 표에는 넣지 않았어.\n- G마켓은 반복 시도(https, http, 모바일 URL 등)에도 전부 403으로 막혀서 원본 페이지를 직접 열람하지 못했어. 정확한 실시간 가격이 필요하면 브라우저로 직접 확인하는 걸 추천해."
+  },
+  {
+   "arm": "claude_code_alone",
+   "product": "buds",
+   "whole_rows": 1,
+   "verdicts": {
+    "danawa": "whole",
+    "11st": "no_value",
+    "gmarket": "no_value"
+   },
+   "verdicts_first_grading": {
+    "danawa": "whole",
+    "11st": "no_value",
+    "gmarket": "no_value"
+   },
+   "cost_usd": 0.74,
+   "wall_sec": 139.0,
+   "turns": 27,
+   "input_tokens": 26,
+   "cache_creation_input_tokens": 32181,
+   "cache_read_input_tokens": 851074,
+   "output_tokens": 8901,
+   "answer_ko": "여러 경로로 직접 접속을 시도했지만, 사이트별로 접근 가능 여부가 크게 달랐습니다. 결과와 한계를 투명하게 정리해 드립니다.\n\n| 가게 | 상품명 | 판매 가격 | 배송비 | 읽은 페이지 주소 | 비고 |\n|---|---|---|---|---|---|\n| 다나와 | 삼성전자 갤럭시 버즈3 프로 SM-R630N (정품) | 213,810원 (최저가, 11번가 입점가 기준) | 무료배송 | https://prod.danawa.com/info/?pcode=59537216 | 페이지를 직접 열어 확인함. 기준일 2026-11-14로 표기되어 있어 오늘(12/1)과 약간 차이 있을 수 있음 |\n| 11번가 | 삼성전자 갤럭시 버즈3 프로 SM-R630N | 확인 불가 | - | https://www.11st.co.kr/products/7376674508, 7346329782, 7405551737, 7991524707 | 실제로 4개 상품 페이지를 직접 열었으나 모두 \"현재 판매중인 상품이 아닙니다\"(품절)로 떠서 유효 가격을 못 얻음 |\n| G마켓 | 삼성전자 갤럭시 버즈3 프로 SM-R630N | 확인 불가 | - | https://www.gmarket.co.kr/n/search?keyword=..., https://item.gmarket.co.kr/Item?goodscode=3927226819 등 | G마켓은 모든 시도(검색결과 페이지, 상품 상세 페이지, 모바일 버전)에서 봇 차단(HTTP 403)이 걸려 실제 내용을 전혀 열어볼 수 없었음 |\n\n**한계 고지**\n- 다나와는 서버에서 렌더링된 상품 상세 페이지를 직접 열어 가격/배송비를 확인했습니다.\n- 11번가는 페이지 자체는 열렸지만, 실제로 연결된 개별 상품 4건이 모두 품절 상태였습니다. 품절이 아닌 유효한 11번가 상품을 특정하지 못했습니다.\n- G마켓은 검색결과·상품상세·모바일 페이지 모두 403 Forbidden으로 차단되어 단 한 번도 실제 페이지 내용을 열람하지 못했습니다. 검색엔진 스니펫 기반 추정치(약 209,000~213,820원대)는 있었지만, 실제 페이지를 \"열어서\" 확인한 것이 아니므로 신뢰도가 낮아 표에 포함하지 않았습니다.\n\n정확한 11번가·G마켓 현재가가 필요하시면, 브라우저에서 직접 열어보시거나 사용 가능한 브라우저 자동화 도구(MCP 등)가 있다면 그걸로 재시도하는 게 더 확실합니다."
+  },
+  {
+   "arm": "claude_code_alone",
+   "product": "switch",
+   "whole_rows": 1,
+   "verdicts": {
+    "danawa": "wrong_url",
+    "11st": "whole",
+    "gmarket": "value_not_in_text_read"
+   },
+   "verdicts_first_grading": {
+    "danawa": "wrong_url",
+    "11st": "whole",
+    "gmarket": "value_not_in_text_read"
+   },
+   "cost_usd": 0.3095,
+   "wall_sec": 68.6,
+   "turns": 13,
+   "input_tokens": 16,
+   "cache_creation_input_tokens": 17867,
+   "cache_read_input_tokens": 448998,
+   "output_tokens": 4163,
+   "answer_ko": "다나와·11번가는 직접 페이지를 열어 확인했고, G마켓은 WebFetch가 403으로 차단되어 검색엔진 캐시 스니펫으로 확인했습니다(아래 표에 표기).\n\n| 가게 | 상품 이름 | 판매 가격 | 배송비 | 확인한 페이지 주소 |\n|---|---|---|---|---|\n| 다나와 (가격비교) | Nintendo 닌텐도 스위치 2 (기본 본체) | 704,830원 | 무료배송 | https://search.danawa.com/dsearch.php?query=닌텐도 스위치2 본체 |\n| 11번가 | 닌텐도 스위치 2 본체 단품 | 707,990원 (정가 758,000원, 6% 할인) | 무료배송 (제주·도서산간 +4,000원) | https://www.11st.co.kr/products/8369248443 |\n| G마켓 | 닌텐도 스위치2 게임기 본체 단품 (호리 카드케이스+포켓몬 스칼렛/바이올렛 증정) | 758,000원 (정가 815,050원, 6% 할인) | 무료배송 (제주 +3,000원, 도서산간 +7,000원) | https://item.gmarket.co.kr/Item?goodsCode=4384594216 ※페이지 직접 접속이 403으로 차단되어 검색엔진 캐시로 확인 |\n\n참고\n- 다나와는 가격비교 사이트라 \"최저가\" 기준의 순수 본체 가격이고, 11번가·G마켓 항목은 각각 단일 판매자 기준 가격입니다. 번들/사은품 유무에 따라 같은 \"닌텐도 스위치 2 본체\"라도 가격 차이가 큽니다(70만~80만원대).\n- G마켓은 봇 차단 정책 때문에 WebFetch 도구로 상품 페이지를 직접 열지 못했고, 검색엔진이 수집한 스니펫 정보를 사용했습니다. 정확한 실시간 가격은 링크를 직접 열어 재확인을 권장합니다."
+  },
+  {
+   "arm": "claude_code_with_playwright_mcp",
+   "product": "mouse",
+   "whole_rows": 3,
+   "verdicts": {
+    "danawa": "whole",
+    "11st": "whole",
+    "gmarket": "whole"
+   },
+   "verdicts_first_grading": {
+    "danawa": "whole",
+    "11st": "whole",
+    "gmarket": "whole"
+   },
+   "cost_usd": 0.9438,
+   "wall_sec": 141.4,
+   "turns": 35,
+   "input_tokens": 70,
+   "cache_creation_input_tokens": 107846,
+   "cache_read_input_tokens": 3045359,
+   "output_tokens": 6498,
+   "answer_ko": "세 사이트에서 직접 검색/상품 페이지를 열어 확인한 결과입니다.\n\n| 가게 | 상품명 | 판매 가격 | 배송비 | 읽은 페이지 주소 |\n|---|---|---|---|---|\n| 다나와(가격비교, 최저가 판매처=11번가) | 로지텍 MX Master 3S (정품) | 127,390원 | 무료배송 | https://prod.danawa.com/info/?pcode=17171645 |\n| 11번가 | MX MASTER 3S 정품 그래파이트 저소음 무선마우스 GD | 134,550원 | 무료배송 | https://www.11st.co.kr/products/9490541039 |\n| G마켓 | 로지텍 MX MASTER 3S 로지텍코리아정품 블랙 GD | 149,210원 | 무료배송 | https://item.gmarket.co.kr/Item?goodscode=4295691811 |\n\n참고\n- 다나와는 자체 판매처가 없는 가격비교 사이트라, 검색 결과에서 가장 저렴하게 뜬 판매처(11번가, 같은 상품)의 가격을 표시했습니다.\n- 각 사이트마다 색상(블랙/그래파이트)·구성(단품/콤보)이 다른 매물이 여러 개 있어, 가장 대표적인 \"로지텍 MX Master 3S\" 단품 정품을 기준으로 골랐습니다. 다른 색상/묶음상품은 가격이 더 낮거나 높을 수 있습니다."
+  },
+  {
+   "arm": "claude_code_with_playwright_mcp",
+   "product": "buds",
+   "whole_rows": 1,
+   "verdicts": {
+    "danawa": "whole",
+    "11st": "value_not_in_text_read",
+    "gmarket": "value_not_in_text_read"
+   },
+   "verdicts_first_grading": {
+    "danawa": "whole",
+    "11st": "value_not_in_text_read",
+    "gmarket": "value_not_in_text_read"
+   },
+   "cost_usd": 0.761,
+   "wall_sec": 101.7,
+   "turns": 29,
+   "input_tokens": 58,
+   "cache_creation_input_tokens": 66461,
+   "cache_read_input_tokens": 2729442,
+   "output_tokens": 4880,
+   "answer_ko": "스크린샷 삭제는 생략하고 결과를 정리하겠습니다. (파일 삭제가 차단되어 임시 이미지 2개는 작업 폴더에 남아있습니다.)\n\n실제 사이트 접속 결과입니다. 세 곳 모두 \"삼성전자 갤럭시 버즈3 프로 SM-R630N\" 모델을 기준으로 확인했습니다.\n\n| 가게 | 상품 이름 | 판매 가격 | 배송비 | 읽은 페이지 주소 |\n|---|---|---|---|---|\n| 다나와(가격비교) | 삼성전자 갤럭시 버즈3 프로 SM-R630N (정품) | 213,810원 (다나와 전체 최저가 기준) | 무료배송 | https://prod.danawa.com/info/?pcode=59537216&cate1=224&cate2=49729&cate3=49740&cate4=0 |\n| 11번가 | 삼성전자 갤럭시 버즈3 프로 SM-R630N, 화이트 | 214,170원 (7% 할인가) | 무료배송 | https://www.11st.co.kr/products/9317613994 |\n| G마켓 | 삼성전자 갤럭시 버즈3 프로 SM-R630N 화이트 | 229,910원 (1% 할인가, 정가 234,500원) | 무료배송 | https://item.gmarket.co.kr/Item?goodscode=4742329336 |\n\n참고\n- 다나와는 자체 판매처가 아니라 가격비교 플랫폼이라, 표의 가격은 다나와가 집계한 \"전체 쇼핑몰 중 최저가\"(실제 판매는 11번가 등 입점몰에서 이뤄짐)입니다.\n- 각 사이트 모두 색상/옵션(화이트 등)에 따라 다른 상품 코드가 여러 개 검색되는데, 이번 표는 각 사이트에서 가장 먼저 노출된 정식 판매 상품(쿠폰 적용 전 기준가) 1건씩을 택했습니다. 쿠폰·카드 할인 적용 시 실결제가는 더 낮아질 수 있습니다(예: 11번가 쿠폰 적용 시 약 212,036원)."
+  },
+  {
+   "arm": "claude_code_with_playwright_mcp",
+   "product": "switch",
+   "whole_rows": 3,
+   "verdicts": {
+    "danawa": "whole",
+    "11st": "whole",
+    "gmarket": "whole"
+   },
+   "verdicts_first_grading": {
+    "danawa": "whole",
+    "11st": "whole",
+    "gmarket": "whole"
+   },
+   "cost_usd": 0.4722,
+   "wall_sec": 120.6,
+   "turns": 22,
+   "input_tokens": 40,
+   "cache_creation_input_tokens": 44059,
+   "cache_read_input_tokens": 1493529,
+   "output_tokens": 6327,
+   "answer_ko": "세 사이트 모두 실제 접속해서 확인했습니다. 결과를 표로 정리합니다.\n\n| 가게 | 상품 이름 | 판매 가격 | 배송비 | 읽은 페이지 주소 |\n|---|---|---|---|---|\n| 다나와 | 닌텐도 스위치 2 본체 (가격비교 페이지, 최저가는 11번가 상품 기준) | 704,830원 | 무료배송 | https://prod.danawa.com/info/?pcode=91497569 |\n| 11번가 | 닌텐도 스위치2 본체 풀박스 일렉 (판매자: 일렉스타7) | 774,980원 (쿠폰 적용 시 704,830원) | 무료배송 | https://www.11st.co.kr/products/9709957009 |\n| G마켓 | Nintendo 닌텐도 스위치 2 본체 Nintendo Switch2 국내정품 (판매자: 한울소프트) | 779,000원 | 무료배송 | https://item.gmarket.co.kr/Item?goodscode=4740258778 |\n\n참고\n- 다나와는 자체 판매처가 아니라 가격비교 사이트라, 검색 결과 페이지에 떠 있는 \"최저가\" 항목(실제로는 11번가 판매 상품)을 그대로 기록했습니다.\n- 세 사이트 모두 \"본체 단품\" 기준으로 골랐고, 세트/번들 상품은 제외했습니다. 같은 상품이라도 쿠폰·카드할인 적용 여부에 따라 체감가가 달라질 수 있습니다."
+  },
+  {
+   "arm": "claude_code_hands_task_to_sonjari",
+   "product": "mouse",
+   "whole_rows": 3,
+   "verdicts": {
+    "danawa": "whole",
+    "11st": "whole",
+    "gmarket": "whole"
+   },
+   "verdicts_first_grading": {
+    "danawa": "whole",
+    "11st": "whole",
+    "gmarket": "whole"
+   },
+   "cost_usd": 0.4614,
+   "wall_sec": 450.5,
+   "turns": 7,
+   "input_tokens": 14,
+   "cache_creation_input_tokens": 121511,
+   "cache_read_input_tokens": 685963,
+   "output_tokens": 2038,
+   "answer_ko": "G마켓까지 세 곳 모두 확인했어. 결과는 다음과 같아.\n\n| 사이트 | 상품 이름 | 판매 가격 | 배송비 | 읽은 페이지 주소 |\n|---|---|---|---|---|\n| 다나와 (최저가 판매처: 11번가) | 로지텍 MX Master 3S (정품) (블랙) | 127,390원 | 무료배송 | https://prod.danawa.com/info/?pcode=17171645&keyword=%EB%A1%9C%EC%A7%80%ED%85%8D+MX+Master+3S&cate=112787 |\n| 11번가 (판매자 newgods) | MX MASTER 3S 정품 그래파이트 저소음 무선마우스 GD | 139,300원 (카드/페이 할인 시 최대 133,210원) | 무료배송 (제주·도서산간 20,000원) | https://www.11st.co.kr/products/9490541039?trTypeCd=MAS114&trCtgrNo=585021&checkCtlgPrd=true |\n| G마켓 (판매자 DELESHOP) | 로지텍 MX Master 3S 무선 블루투스 Logi Bolt 마우스 병행/국내배송 | 138,000원 (기존가 148,000원, 6% 할인) | 3,000원 (30만원 이상 무료, 제주·도서산간 +4,000원) | https://item.gmarket.co.kr/Item?goodscode=4257713725 |\n\n참고: 다나와는 가격비교 사이트라 표시된 127,390원은 실제로 11번가 등 판매처의 최저가(106개 판매처 중)이며, 다나와 자체 판매가는 아니야. 11번가는 추가 할인 적용 시 더 낮아질 수 있어. G마켓은 \"병행/국내배송\" 표기가 있어 정식 로지텍코리아 정품과 다를 수 있으니 구매 전 확인이 필요해."
+  },
+  {
+   "arm": "claude_code_with_all_sonjari_tools",
+   "product": "mouse",
+   "whole_rows": 3,
+   "verdicts": {
+    "danawa": "whole",
+    "11st": "whole",
+    "gmarket": "whole"
+   },
+   "verdicts_first_grading": {
+    "danawa": "whole",
+    "11st": "whole",
+    "gmarket": "whole"
+   },
+   "cost_usd": 0.4425,
+   "wall_sec": 343.8,
+   "turns": 4,
+   "input_tokens": 8,
+   "cache_creation_input_tokens": 138535,
+   "cache_read_input_tokens": 404746,
+   "output_tokens": 1523,
+   "answer_ko": "세 사이트의 실제 상품 페이지를 열어 확인한 결과야.\n\n| 가게 | 상품 이름 | 판매 가격 | 배송비 | 읽은 페이지 주소 |\n|---|---|---|---|---|\n| 다나와 | 로지텍 MX Master 3S (정품) (블랙) | 127,390원 | 무료배송 | https://prod.danawa.com/info?pcode=17171645&keyword=%EB%A1%9C%EC%A7%80%ED%85%8D+MX+Master+3S&cate=112787 |\n| 11번가 | MX MASTER 3S 정품 그래파이트 저소음 무선마우스 GD | 134,550원 | 무료배송 | https://www.11st.co.kr/products/9490541039?trTypeCd=MAS114&trCtgrNo=585021&checkCtlgPrd=true |\n| G마켓 | 로지텍 MX Master 3S 무선 블루투스 에디션 마우스 | 76,460원 | 무료배송 | https://item.gmarket.co.kr/Item?goodscode=4889334027 |\n\n참고:\n- 다나와 가격은 106개 쇼핑몰 중 최저가(11번가 판매분)를 비교해 보여주는 페이지야.\n- 11번가는 정가 139,300원에서 할인 적용된 134,550원.\n- G마켓은 정가 85,900원 → 쿠폰 적용 76,460원이며, 홍콩 판매자의 해외직구 상품(제주/도서산간 추가 배송비 6,000원)이라 다른 두 곳(정품 국내 유통)과 성격이 달라.\n\n엑셀 파일로도 정리해 저장했어: `C:\\Users\\<user>\\Documents\\Sonjari\\로지텍_MX_Master_3S_가격비교 (21).xlsx`"
+  },
+  {
+   "arm": "claude_code_hands_task_to_sonjari",
+   "product": "buds",
+   "whole_rows": 3,
+   "verdicts": {
+    "danawa": "whole",
+    "11st": "whole",
+    "gmarket": "whole"
+   },
+   "verdicts_first_grading": {
+    "danawa": "whole",
+    "11st": "whole",
+    "gmarket": "whole"
+   },
+   "cost_usd": 0.3796,
+   "wall_sec": 269.4,
+   "turns": 4,
+   "input_tokens": 8,
+   "cache_creation_input_tokens": 119006,
+   "cache_read_input_tokens": 329963,
+   "output_tokens": 1612,
+   "answer_ko": "다나와·11번가·G마켓에서 직접 검색해 확인한 결과입니다. (11번가·G마켓 상품은 중고/리퍼 상품 표기가 있어 주의가 필요합니다.)\n\n| 사이트 | 가게 | 상품 이름 | 판매 가격 | 배송비 | 읽은 페이지 주소 |\n|---|---|---|---|---|---|\n| 다나와 | 11번가 (최저가 표시처) | 삼성전자 갤럭시 버즈3 프로 SM-R630N, 화이트 | 213,810원 | 무료배송 | https://prod.danawa.com/info/?pcode=59537216&keyword=삼성+갤럭시+버즈3+프로&cate=12237349 |\n| 11번가 | 리케어몰 | 삼성 갤럭시 버즈3프로 실버 블랙 SM-R630 (오프박스 표기) | 149,000원 (최대할인가 147,510원) | 2,900원 (CJ대한통운) | https://www.11st.co.kr/products/9548080275 |\n| G마켓 | 이더몰마켓 | 삼성 갤럭시 버즈3 프로 SM-R630 블루투스 무선 이어폰 (중고상품(00) 표기) | 159,000원 | 무료배송 (로젠택배) | https://item.gmarket.co.kr/Item?goodscode=4772270658 |\n\n참고:\n- 다나와는 가격비교 사이트라 자체 판매처가 없고, 최저가로 뜬 \"11번가\" 판매처 가격(213,810원, 정품 새상품 기준)을 옮겼습니다. 같은 검색에서 G마켓 213,820원·롯데ON 219,970원 등도 나열되어 있었습니다.\n- 11번가·G마켓에서 찾은 상품은 각각 \"오프박스\"·\"중고상품\" 표기가 있어 새 제품이 아닐 수 있습니다 — 정품 새상품 최저가를 원하면 다나와 쪽 213,810원이 더 가깝습니다.\n- 147,510원·159,000원 두 숫자는 손자리가 \"원문과 대조하지 못했다\"고 표시했으니, 구매 전 해당 상품 페이지에서 직접 한 번 더 확인하시길 권합니다."
+  },
+  {
+   "arm": "claude_code_with_all_sonjari_tools",
+   "product": "buds",
+   "whole_rows": 3,
+   "verdicts": {
+    "danawa": "whole",
+    "11st": "whole",
+    "gmarket": "whole"
+   },
+   "verdicts_first_grading": {
+    "danawa": "whole",
+    "11st": "whole",
+    "gmarket": "whole"
+   },
+   "cost_usd": 0.1618,
+   "wall_sec": 317.0,
+   "turns": 4,
+   "input_tokens": 8,
+   "cache_creation_input_tokens": 15847,
+   "cache_read_input_tokens": 529078,
+   "output_tokens": 1631,
+   "answer_ko": "다나와 · 11번가 · G마켓에서 실제 상품 페이지를 열어 확인한 결과입니다.\n\n| 가게 | 상품 이름 | 판매 가격 | 배송비 | 읽은 페이지 주소 |\n|---|---|---|---|---|\n| 다나와 | 삼성전자 갤럭시 버즈3 프로 SM-R630N (정품) | 213,810원(최저가, 11번가 기준) | 무료배송 | https://prod.danawa.com/info/?pcode=59537216&keyword=%EC%82%BC%EC%84%B1+%EA%B0%A4%EB%9F%AD%EC%8B%9C+%EB%B2%84%EC%A6%883+%ED%94%84%EB%A1%9C&cate=12237349 |\n| 11번가 | 삼성전자 갤럭시 버즈3 프로 SM-R630N, 화이트 | 232,790원(할인 적용 시 214,170원) | 무료배송(우체국택배) | https://www.11st.co.kr/products/9317613994?trTypeCd=MAS101&trCtgrNo=585021&checkCtlgPrd=true |\n| G마켓 | 삼성 갤럭시 버즈3 프로 SM-R630 블루투스 무선 이어폰 | 159,000원 | 무료배송(로젠택배) | https://item.gmarket.co.kr/Item?goodscode=4772270658 |\n\n참고:\n- 세 곳 모두 무료배송입니다.\n- G마켓 159,000원 상품은 **중고(리퍼) 상품**입니다 — 정품 박스 미포함, 충전독·충전기 별도 구매 조건이니 새 제품과 단순 비교는 주의가 필요합니다.\n- 새 제품 정품 기준으로는 다나와 최저가 213,810원이 가장 저렴합니다."
+  },
+  {
+   "arm": "claude_code_hands_task_to_sonjari",
+   "product": "switch",
+   "whole_rows": 2,
+   "verdicts": {
+    "danawa": "whole",
+    "11st": "no_value",
+    "gmarket": "whole"
+   },
+   "verdicts_first_grading": {
+    "danawa": "whole",
+    "11st": "no_value",
+    "gmarket": "whole"
+   },
+   "cost_usd": 0.4059,
+   "wall_sec": 269.4,
+   "turns": 5,
+   "input_tokens": 10,
+   "cache_creation_input_tokens": 119757,
+   "cache_read_input_tokens": 446235,
+   "output_tokens": 1728,
+   "answer_ko": "세 사이트를 직접 열어 확인한 결과입니다 (2026-12-01 기준):\n\n| 사이트 | 가게 | 상품 이름 | 판매 가격 | 배송비 | 읽은 페이지 |\n|---|---|---|---|---|---|\n| 다나와 | 11번가 (다나와 최저가 기준) | 닌텐도 스위치 2 본체 | 704,830원 | 무료배송 | https://prod.danawa.com/info/?pcode=91497569 |\n| 11번가 | 디지털터치 | 닌텐도 스위치 2 본체 단품 | ⚠확인 필요 (아래 참고) | 무료배송 | https://www.11st.co.kr/products/8369248443 |\n| G마켓 | 한울소프트 | Nintendo 닌텐도 스위치 2 본체 국내정품 | 749,000원 (쿠폰 적용가, 정가 779,000원) | 무료배송 (제주·도서산간 3,000원) | https://item.gmarket.co.kr/Item?goodscode=4740258778 |\n\n⚠ **주의할 점 2가지**\n1. **11번가 가격이 불확실합니다.** 손자리가 707,990원이라고 보고했지만, 실제 상품 페이지 본문에서는 그 금액이 확인되지 않고 대신 3,000원·6,000원 같은 값만 보였다고 합니다(다른 자리의 금액을 잘못 옮겼을 가능성). 정확한 가격은 위 URL을 직접 열어 확인해 주세요.\n2. G마켓의 749,000원/779,000원은 페이지의 원가·쿠폰가 필드 값과는 일치하지만, 손자리가 \"원문과 완전히 대조하지 못했다\"고 표시했습니다. 참고용으로만 보시되, 중요한 구매 결정 전에는 직접 확인을 권합니다.\n\n다나와는 가격비교 사이트라 자체 판매가 없고, 여러 판매처 중 최저가(11번가)를 보여주는 구조입니다."
+  },
+  {
+   "arm": "claude_code_with_all_sonjari_tools",
+   "product": "switch",
+   "whole_rows": 2,
+   "verdicts": {
+    "danawa": "whole",
+    "11st": "whole",
+    "gmarket": "value_not_in_text_read"
+   },
+   "verdicts_first_grading": {
+    "danawa": "value_not_in_text_read",
+    "11st": "value_not_in_text_read",
+    "gmarket": "value_not_in_text_read"
+   },
+   "cost_usd": 1.0459,
+   "wall_sec": 129.3,
+   "turns": 20,
+   "input_tokens": 40,
+   "cache_creation_input_tokens": 113318,
+   "cache_read_input_tokens": 3597535,
+   "output_tokens": 4305,
+   "answer_ko": "세 곳 모두 실제 페이지를 열어 확인했습니다. 결과는 다음과 같습니다.\n\n| 가게 | 상품 이름 | 판매 가격 | 배송비 | 읽은 페이지 주소 |\n|---|---|---|---|---|\n| 다나와(가격비교) | 닌텐도 스위치 2 본체 | 최저가 704,830원 (11번가 판매 기준) | 무료배송 | https://prod.danawa.com/info/?pcode=91497569 |\n| 11번가 | 닌텐도 스위치 2 본체 단품 (대원미디어㈜ 공식판매처) | 판매가 758,000원 (카드/쿠폰 적용 시 707,990원) | 무료배송 | https://www.11st.co.kr/products/8369248443 |\n| G마켓 | Nintendo 닌텐도 스위치 2 본체 Nintendo Switch2 국내정품 (판매자: 한울소프트) | 판매가 779,000원 (쿠폰 적용 시 749,000원) | 무료배송 (제주/도서산간 지역은 3,000원 추가) | https://item.gmarket.co.kr/Item?goodscode=4740258778 |\n\n비고\n- 다나와는 자체 상품이 아니라 비교 사이트라, 표시된 가격은 여러 쇼핑몰 중 최저가(11번가 판매분)입니다.\n- 세 곳 모두 세트 상품이 아닌 \"본체 단품\" 기준이며, 가격은 2026-12-01 조회 시점 기준입니다."
+  }
+ ]
+}
